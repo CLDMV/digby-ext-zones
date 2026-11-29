@@ -26,8 +26,8 @@ export default defineConfig({
 		reporters: ["dot"],
 		coverage: {
 			provider: "custom",
-			// The v8 provider, with the query slothlet puts on composed leaves stripped from their coverage keys (see the file).
-			customProviderModule: path.resolve(root, ".configs/coverage-provider.mjs"),
+			// rummage's shared provider (CLDMV/rummage#1154): the v8 provider with slothlet's instance query kept out of the coverage keys — the code that ran stays the map's source, so a leaf that imports other files keeps its real per-line counts (see rummage docs/testing.md, "Coverage of composed leaves").
+			customProviderModule: fileURLToPath(import.meta.resolve("@cldmv/rummage/testing/coverage-provider")),
 			include: ["src/**"],
 			exclude: ["**/*.json"],
 			reporter: ["text", "html", "json-summary", "json"]
