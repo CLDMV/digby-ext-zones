@@ -33,6 +33,18 @@ import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { zoneValueOf } from "./records.mjs";
 import { snapshotOf, setSnapshot, snapshotNames, dropSnapshot } from "./state.mjs";
 
+/**
+ * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
+ * own, not a guess: `conflict` is the ifRevision race answer the framework's record apply throws (rummage
+ * `src/ext-host/records.mjs:403` — "This record changed after the change was made — review the change and apply it
+ * again"; the apply doc at records.mjs:650 names it the CAS answer), so the next pass can win the race. Every OTHER
+ * answer is a refusal: rummage's answer() accepts any short code (src/lib/records/answer.mjs:33-35) and marks every
+ * answer `retryable: false` (answer.mjs:56) — its storage-layer retryable errors (action-reverted, action-deadline,
+ * shutting-down: src/lib/storage/tx-gate.mjs:232/445, service.mjs:1182) carry no answer flag, so they classify as
+ * faults here anyway.
+ */
+const TRANSIENT_ANSWER_CODES = new Set(["conflict"]);
+
 /** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
@@ -82,6 +94,7 @@ let _queue = Promise.resolve();
 export async function compileAll({ query, apply, find, options = {}, snapshots = libSnapshots, log = defaultLog, zones } = {}) {
 	const run = () => compileAllOnce({ query, apply, find, options, snapshots, log, zones });
 	// The previous pass's failure must not poison the queue: the next pass runs whatever happened to the last one.
+	// catch-exempt: the queue chain — the pass reference is the queue's own runner; its body is compileAllOnce, whose catches are checked
 	const gated = _queue.then(run, run);
 	// catch-exempt: the queue chain — the previous pass's failure must not poison the next one
 	_queue = gated.then(
@@ -165,15 +178,27 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 			// land must not leave a snapshot ahead of the record.
 			snapshots.set(zone.name, snap);
 			results.push({ zone: zone.name, ok: true, serial: snap.serial, changed });
-			// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1)
+			// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)
 		} catch (err) {
-			// LOGGED, not silent (the r2 review's M1). CLASSIFIED (digby#59 part 3, the r2 review's S1): a REFUSAL —
-			// a ZoneError, the zone's data saying no — is reported with its code and the zone's next record write
-			// re-marks it. An OPERATIONAL FAULT — an apply rejection, a store error, a TypeError from a broken wire
-			// leaf, anything that is not a refusal — is reported fault:true and the TICK keeps the zone dirty with
-			// the backoff, exactly as for a rejected pass: a transient failure is retried until it clears, never
-			// forgotten the moment the pass resolves.
-			if (err instanceof ZoneError) {
+			// LOGGED, not silent (the r2 review's M1). CLASSIFIED (digby#59 part 3, the r2 reviews' S1 + the r3
+			// review's A1). A REFUSAL is the write's "no", reported with its code — the zone's next record write
+			// re-marks it, the tick never retries it: a ZoneError is one, and so is an ANSWER (rummage throws
+			// refusals as answers, `answer: true` — src/lib/records/answer.mjs:20-26: an answer is reverted, never
+			// retried and never parked; the reviewer's D2 showed a SERIAL_SERVER_WRITTEN answer on the hot-enable
+			// path looping a pass every 5 s forever). The TRANSIENT answers are the exception — a fault: `conflict`
+			// is rummage's own ifRevision race answer (src/ext-host/records.mjs:403, the apply doc at :650 —
+			// "review the change and apply it again"), a race the next pass can win; no other answer code is
+			// documented retryable (rummage's answer() accepts any short code, answer.mjs:33-35, and marks every
+			// answer retryable:false at :56 — zones' own transient list is deliberate, and rummage's storage-layer
+			// retryable errors — action-reverted, action-deadline, shutting-down — carry no answer flag, so they
+			// are faults here anyway). An OPERATIONAL FAULT is everything else — an apply rejection, a store
+			// error, a TypeError from a broken wire leaf, and WIRE_NOT_READY (a ZoneError, but the wire is not up
+			// yet — a transient state the retry can outlive). A fault is reported fault:true and the TICK keeps
+			// the zone dirty with the backoff, exactly as for a rejected pass.
+			const refusal =
+				(err instanceof ZoneError && err.code !== ZoneErrorCode.WIRE_NOT_READY) ||
+				(err?.answer === true && !TRANSIENT_ANSWER_CODES.has(err.code));
+			if (refusal) {
 				log(`the compile pass could not persist zone "${zone.name}" (${err.code}): ${err?.message ?? String(err)}`);
 				results.push({ zone: zone.name, ok: false, code: err.code, message: err?.message ?? String(err) });
 			} else {
@@ -198,9 +223,13 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
 				log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}) — status ${JSON.stringify(res?.status ?? null)}`);
 			}
-		// catch-exempt: the orphan-tombstone log — the sweep logs and moves on; the zone is gone either way
+			// catch-exempt: the orphan-sweep fault is reported fault:true — the removed zone stays dirty and the sweep is retried (B3)
 		} catch (err) {
+			// OPERATIONAL FAULT, not just a log line (digby#59 part 3, the r3 review's B3): the sweep's store fault
+			// is the REMOVED zone's — reported fault:true, so the tick keeps that zone dirty and the next pass
+			// (asked for its key) sweeps again, and a re-create is not refused ZONE_HAS_ORPHANS until reboot.
 			log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`);
+			results.push({ zone: rr.zone, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
 		}
 	}
 	if (orphans.length > 0) {

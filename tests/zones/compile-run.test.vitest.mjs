@@ -25,6 +25,8 @@ import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
 import { compileAll } from "../../src/lib/compile-run.mjs";
+import { compileTick } from "../../src/api/zones/zones.mjs";
+import { answer } from "@cldmv/rummage/answer";
 import { foldKey, zoneFingerprint } from "../../src/lib/compiler.mjs";
 import { clearSnapshots, setSnapshot, snapshotNames } from "../../src/lib/state.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
@@ -148,25 +150,37 @@ describe("the persisted compile pass", () => {
 		// And the snapshot was NOT recorded ahead of the record (the r2 review's S6): nothing is in the state.
 	});
 
-	it("RED — a refused serial write (the r1 review's swallowed SERIAL_SERVER_WRITTEN) reports and logs instead of vanishing", async () => {
-		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
-		s.apply = async (mutation) => {
-			s.applied.push(mutation);
-			const err = new Error("the serial is server-written — only the compile pass writes them");
-			err.code = "SERIAL_SERVER_WRITTEN";
-			err.answer = true;
-			throw err;
+	it("RED — a refused serial write (the r1 review's swallowed SERIAL_SERVER_WRITTEN) is a REFUSAL: reported with its code, runs once, the dirty state clears (A1)", async () => {
+		let t = 1_000_000;
+		const now = () => t;
+		const zones = [zoneRow()];
+		let calls = 0;
+		// The serial write's refusal reaches the pass as rummage throws it: an ANSWER (`answer: true` — the
+		// framework's record apply converts every validate refusal to one). An answer is the write's "no" —
+		// rummage reverts it and never retries it (src/lib/records/answer.mjs:20-26) — so the pass must report it
+		// with its code and NEVER retry it: the reviewer's D2 showed a SERIAL_SERVER_WRITTEN answer on the
+		// hot-enable path looping every 5 s forever.
+		const apply = async () => {
+			calls++;
+			throw answer("SERIAL_SERVER_WRITTEN", "the serial and the content fingerprint are server-written — only the compile pass writes them", { field: "serial" });
 		};
-		const { lines, log } = collectingLog();
-		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
-		expect(out[0].ok).toBe(false);
-		// An apply rejection is an OPERATIONAL FAULT under S1 (digby#59 part 3): reported fault:true with the
-		// rejection carried as `error` — not a refusal code — and the tick keeps the zone dirty and retries it,
-		// exactly as for a rejected pass.
-		expect(out[0].fault).toBe(true);
-		expect(out[0].code).toBeUndefined();
-		expect(out[0].message).toMatch(/server-written/);
-		expect(lines[0]).toMatch(/operational fault/);
+		const runs = [];
+		const run = async (zs) => {
+			const out = await compileAll({ query: async (type) => (type === "zone" ? zones : [rrsetRow()]).map((r) => ({ ...r })), apply, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...(zs ? { zones: zs } : {}) });
+			runs.push(out);
+			return out;
+		};
+		const tick = compileTick({ run, readRow: async () => null, now, log: () => {} });
+		await tick.tick();
+		expect(runs[0][0]).toMatchObject({ ok: false, code: "SERIAL_SERVER_WRITTEN" });
+		expect(runs[0][0].fault).toBeUndefined();
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		expect(runs.length).toBe(1); // a refusal is never retried — the D2 loop is gone
+		expect(calls).toBe(1);
+		expect(tick.isDirty()).toBe(false); // the zone's next record write re-marks it, the tick does not
 	});
 
 	it("a disabled zone compiles to its empty snapshot; the serial stands still and the fingerprint lands (the empty content's)", async () => {
@@ -372,7 +386,7 @@ describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
 		// at unit level in tests/zones/records.test.vitest.mjs).
 	});
 
-	it("a sweep whose tombstone is refused is logged and the pass goes on", async () => {
+	it("a sweep whose tombstone faults reports the removed zone faulted — the pass goes on (the r2 review's B3)", async () => {
 		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
 		s.zones.length = 0;
 		s.apply = async (mutation) => {
@@ -384,7 +398,9 @@ describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
 		};
 		const { lines, log } = collectingLog();
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
-		expect(out).toEqual([]); // no zone records left; the sweep's failure did not fail the pass
+		// The sweep's failure is the removed zone's now (B3): reported fault:true so the tick keeps the zone dirty
+		// and the sweep is retried — but the pass itself still goes on.
+		expect(out).toEqual([{ zone: "example.", ok: false, fault: true, error: expect.anything(), message: expect.stringMatching(/the source is written by its owner/) }]);
 		expect(lines.join("\n")).toMatch(/could not tombstone/);
 	});
 });

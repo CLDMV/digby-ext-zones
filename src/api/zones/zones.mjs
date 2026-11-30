@@ -99,6 +99,8 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 					dirty.retryAfter = 0;
 					return;
 				}
+				// Only the FAULTED zones are re-marked (digby#59 part 3, the r2 review's D6): a full pass's retry would
+				// recompile the healthy zones too, and a healthy zone's next record write re-marks it anyway.
 				for (const f of faulted) {
 					try {
 						dirty.zones.add(foldKey(f.zone));

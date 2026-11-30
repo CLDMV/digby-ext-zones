@@ -39,8 +39,8 @@ const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const EXEMPT = [
 	{ file: "compile-run.mjs", fn: "defaultLog", label: "the logger — a throwing logger must not take the pass down" },
 	{ file: "compile-run.mjs", fn: "compileAll", label: "the queue chain — the previous pass's failure must not poison the next one" },
-	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1)" },
-	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the orphan-tombstone log — the sweep logs and moves on; the zone is gone either way" },
+	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)" },
+	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the orphan-sweep fault is reported fault:true — the removed zone stays dirty and the sweep is retried (B3)" },
 	{ file: "zones.mjs", fn: "keepFaultedDirty", label: "the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen" },
 	{ file: "zones.mjs", fn: "tick", label: "the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff" },
 	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" }
