@@ -1,0 +1,195 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /tests/zones/validate-leaves.test.vitest.mjs
+ *	@Date: 2026-11-30T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-11-30T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The record model's validate leaves, at the unit layer — `src/api/records/rrset/validate.mjs` and
+ * `src/api/records/zone/validate.mjs` called directly, the store read behind a stub (`@cldmv/rummage/runtime`'s
+ * `self` mocked — there is no composed instance in a unit run) and the wire this suite's fake
+ * (`tests/setup-wire.mjs`). What the composed suites cannot drive lives here:
+ *
+ *   1. The parse catch RETHROWS a ZoneError (#59, S1): a ZoneError escaping the codec's seam is this package's own
+ *      wiring refusal (WIRE_NOT_READY), never a name-parse failure — the write fails with it instead of running the
+ *      rules with no store behind it (an rrset delete must fail, never be accepted). A plain parse failure stays the
+ *      one swallow: the leaf reads nothing and the lib rules' derivation refuses the write.
+ *   2. The unreadable stored record (rrset/validate.mjs's `priorKey` catch): a rename of a stored row whose own
+ *      names do not parse skips the departing read — the lib rules decide with what they have (#59 nit).
+ *   3. A zone write with no name reads nothing and the lib rules refuse it (the zone leaf's name branch, #59 nit).
+ */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The store read the leaves make, behind a stub each test points at its own rows.
+const state = vi.hoisted(() => ({ find: async () => [] }));
+vi.mock("@cldmv/rummage/runtime", () => ({ self: { host: { records: { find: (...args) => state.find(...args) } } } }));
+
+// The fake wire, captured before anything else evaluates — THIS suite's stand-in only (see tests/setup-wire.mjs).
+import "../setup-wire.mjs";
+
+import { validate as validateRrset } from "../../src/api/records/rrset/validate.mjs";
+import { validate as validateZone } from "../../src/api/records/zone/validate.mjs";
+import { TYPE, setWire } from "../../src/lib/codec.mjs";
+import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
+import { SELF_MODULE } from "../../src/lib/records.mjs";
+import { fakeWire } from "../helpers/fake-wire.mjs";
+
+const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
+
+/** A stored zone row (its fields plus the framework's own columns). */
+const zoneRow = (over = {}) => ({ id: "z1", rowVersion: 3, name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false, serial: 2026112501, ...over });
+
+/** A stored rrset row. */
+const rrsetRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.", name: "gw.example.", type: TYPE.A, view: null, ttl: null, records: [{ address: "10.0.0.1" }], comment: null, source: "manual", ...over });
+
+/** A writer with no verified caller and a module of its own (server-initiated work, the common leaf write). */
+const BY = { caller: null, module: SELF_MODULE };
+
+/** The wire whose name parse raises the seam's own wiring refusal — the shape a not-yet-captured surface reaches the codec as. */
+const brokenParseWire = () => ({
+	...fakeWire,
+	domain: {
+		...fakeWire.domain,
+		parse: () => {
+			throw new ZoneError(ZoneErrorCode.WIRE_NOT_READY, "no surface");
+		}
+	}
+});
+
+beforeEach(() => {
+	state.find = async () => [];
+	setWire(fakeWire);
+	fakeWire.calls.length = 0;
+});
+
+describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not a parse failure — #59 S1)", () => {
+	it("an rrset delete fails WIRE_NOT_READY when the codec's parse raises the wire's refusal — it is never accepted", async () => {
+		const calls = [];
+		state.find = async (...args) => {
+			calls.push(args);
+			return [];
+		};
+		setWire(brokenParseWire());
+		try {
+			let err;
+			try {
+				// The delete's own names (the record's) reach the leaf's parse — the wire's refusal escapes it.
+				await validateRrset({ op: "delete", id: "r1" }, rrsetRow(), BY);
+			} catch (e) {
+				err = e;
+			}
+			expect(err).toBeInstanceOf(ZoneError);
+			expect(err.code).toBe(ZoneErrorCode.WIRE_NOT_READY);
+			// Not accepted either way the caller looks at it: the leaf read nothing and produced no write.
+			expect(calls).toEqual([]);
+		} finally {
+			setWire(fakeWire);
+		}
+	});
+
+	it("a zone delete fails WIRE_NOT_READY when the codec's parse raises the wire's refusal — it is never accepted", async () => {
+		const calls = [];
+		state.find = async (...args) => {
+			calls.push(args);
+			return [];
+		};
+		setWire(brokenParseWire());
+		try {
+			let err;
+			try {
+				// A delete, not a create: the zone-value rules rethrow a seam ZoneError themselves, so a create fails
+				// with WIRE_NOT_READY whatever the leaf does — the leaf's own catch only shows on a write the lib
+				// runs with no store behind it, and a delete is exactly that write.
+				await validateZone({ op: "delete", id: "z1" }, zoneRow(), BY);
+			} catch (e) {
+				err = e;
+			}
+			expect(err).toBeInstanceOf(ZoneError);
+			expect(err.code).toBe(ZoneErrorCode.WIRE_NOT_READY);
+			expect(calls).toEqual([]); // not accepted: the leaf read nothing and produced no write
+		} finally {
+			setWire(fakeWire);
+		}
+	});
+
+	it("a plain parse failure stays the one swallow — the rrset leaf reads nothing and the lib rules' derivation refuses", async () => {
+		const calls = [];
+		state.find = async (...args) => {
+			calls.push(args);
+			return [];
+		};
+		let err;
+		try {
+			// A relative owner name: the fake's parse refuses it with a plain wire error, the leaf swallows it, reads
+			// nothing, and validateRrsetWrite's derivation refuses the write with its own answer — the ANSWER the leaf
+			// converts every refusal to.
+			await validateRrset({ op: "create", fields: { zone: "example.", name: "gw", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, BY);
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER });
+		expect(calls).toEqual([]); // the parse failure read nothing
+	});
+
+	it("a plain parse failure stays the one swallow — the zone leaf reads nothing and the lib rules refuse", async () => {
+		const calls = [];
+		state.find = async (...args) => {
+			calls.push(args);
+			return [];
+		};
+		let err;
+		try {
+			// A relative zone name: the fake's parse refuses it with a plain wire error, the leaf swallows it, reads
+			// nothing, and the lib's zone-value rules refuse the write with their own answer — the ANSWER the leaf
+			// converts every refusal to.
+			await validateZone({ op: "create", fields: { name: "example", kind: "primary", soa: SOA } }, null, BY);
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_ZONE });
+		expect(calls).toEqual([]); // the parse failure read nothing
+	});
+});
+
+describe("the unreadable stored record (the rrset leaf's priorKey catch — #59 nit)", () => {
+	it("a rename of a stored record whose own names do not parse skips the departing read — the lib rules decide with what they have", async () => {
+		const calls = [];
+		state.find = async (type, byFields) => {
+			calls.push(`${type}:${JSON.stringify(byFields)}`);
+			return type === "zone" ? [zoneRow()] : [];
+		};
+		// The write's own names parse (a rename inside the zone); the RECORD's stored name does not — the priorKey
+		// catch runs, no departing read is made, and the write goes through the rules with the arriving group only.
+		const out = await validateRrset({ op: "update", id: "r1", fields: { name: "gw2.example." } }, rrsetRow({ name: "relative" }), BY);
+		expect(out.fields.name).toBe("gw2.example.");
+		expect(calls).toEqual(['zone:{"key":"example."}', 'rrset:{"owner":"example.|gw2.example."}']); // two reads, no departing one
+	});
+});
+
+describe("the zone leaf's name branch (a write with no name — #59 nit)", () => {
+	it("a zone write with no name reads nothing and the lib rules refuse it", async () => {
+		const calls = [];
+		state.find = async (...args) => {
+			calls.push(args);
+			return [];
+		};
+		let err;
+		try {
+			await validateZone({ op: "create", fields: { kind: "primary", soa: SOA } }, null, BY);
+		} catch (e) {
+			err = e;
+		}
+		// The leaf converts the refusal to its ANSWER (a validation "no" goes back to the caller).
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_ZONE });
+		expect(calls).toEqual([]); // nothing was read — there is no name to read by
+	});
+});

@@ -382,8 +382,40 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	});
 });
 
+/** A partition answer whose `repository.findBy` rejects ASYNCHRONOUSLY (the store's own await, never a fault's throw)
+ * for the matching (type, field) read only — every other read passes through untouched. */
+function failFindBy(match, message) {
+	const hits = [];
+	return {
+		hits,
+		fault: {
+			answer: (part) =>
+				new Proxy(part, {
+					get(target, key) {
+						const v = Reflect.get(target, key, target);
+						if (key !== "repository") return typeof v === "function" ? v.bind(target) : v;
+						return new Proxy(v, {
+							get(rt, rk) {
+								const rv = Reflect.get(rt, rk, rt);
+								if (rk !== "findBy") return typeof rv === "function" ? rv.bind(rt) : rv;
+								return async (type, field, value, opts) => {
+									if (match(type, field)) {
+										hits.push(`${type}.${field}`);
+										await new Promise((r) => setTimeout(r, 1));
+										throw Object.assign(new Error(message), { code: "SQLITE_IOERR" });
+									}
+									return rv.call(rt, type, field, value, opts);
+								};
+							}
+						});
+					}
+				})
+		}
+	};
+}
+
 describe("a read that fails fails the write (fail closed — the r4 follow-up)", () => {
-	it("RED — the rrset leaf's store read rejecting fails the rrset write with that error; it is never accepted", async () => {
+	it("RED — the rrset leaf's store read failing with a SYNCHRONOUS throw (the fault's throw mode) fails the rrset write with that error; it is never accepted", async () => {
 		const remove = t.fault("host.records.find", { throw: "the zone store is unavailable" });
 		try {
 			const caught = await t.run(async () => {
@@ -409,7 +441,7 @@ describe("a read that fails fails the write (fail closed — the r4 follow-up)",
 		expect(after.status).toBe("applied");
 	});
 
-	it("RED — the zone leaf's store read rejecting fails the zone write with that error; it is never accepted", async () => {
+	it("RED — the zone leaf's store read failing with a SYNCHRONOUS throw (the fault's throw mode) fails the zone write with that error; it is never accepted", async () => {
 		const remove = t.fault("host.records.find", { throw: "the zone store is unavailable" });
 		try {
 			const caught = await t.run(async () => {
@@ -431,6 +463,66 @@ describe("a read that fails fails the write (fail closed — the r4 follow-up)",
 			remove();
 		}
 		const after = await t.api.zones.record.set({ name: "fc-zone.example.", kind: "primary", soa: SOA });
+		expect(after.status).toBe("applied");
+	});
+
+	it("RED — the rrset leaf's store read failing ASYNCHRONOUSLY (the repository's own rejection, never a fault's throw) fails the rrset write with that rejection; it is never accepted", async () => {
+		// The genuine shape: the store's own await rejects (SQLITE_IOERR-shaped), not a throw injected at the seam.
+		// Only the leaf's owner-group read rejects — the zone read passes through — and the write must fail with the
+		// store's rejection, never land.
+		const f = failFindBy((type, field) => type === "rrset" && field === "owner", "asyncfailclosed: the store's disk I/O error");
+		const remove = t.fault("store.partition", f.fault);
+		try {
+			const caught = await t.run(async () => {
+				try {
+					await self.host.records.apply({
+						recordType: "rrset",
+						op: "create",
+						id: UUID.TB().toString(),
+						fields: { zone: "example.", name: "asyncfailclosed.example.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.5" }], comment: null, source: "manual" }
+					});
+					return { applied: true };
+				} catch (err) {
+					return { applied: false, code: err?.code ?? null, message: String(err?.message ?? err) };
+				}
+			});
+			expect(caught.applied).toBe(false);
+			expect(caught.code).toBe("SQLITE_IOERR");
+			expect(caught.message).toMatch(/asyncfailclosed: the store's disk I\/O error/);
+			expect(f.hits).toEqual(["rrset.owner"]); // the owner-group read is the one that failed
+		} finally {
+			remove();
+		}
+		// The fault is gone: the same write applies now — the suite proves the REJECTION failed it, not the setup.
+		const after = await t.api.zones.record.set({ zone: "example.", name: "asyncfailclosed.example.", type: 1, records: [{ address: "10.0.0.5" }] });
+		expect(after.status).toBe("applied");
+	});
+
+	it("RED — the zone leaf's store read failing ASYNCHRONOUSLY (the repository's own rejection, never a fault's throw) fails the zone write with that rejection; it is never accepted", async () => {
+		const f = failFindBy((type, field) => type === "rrset" && field === "zone", "asyncfailclosed-zone: the store's disk I/O error");
+		const remove = t.fault("store.partition", f.fault);
+		try {
+			const caught = await t.run(async () => {
+				try {
+					await self.host.records.apply({
+						recordType: "zone",
+						op: "create",
+						id: UUID.TB().toString(),
+						fields: { name: "async-fc-zone.example.", kind: "primary", soa: SOA, disabled: false }
+					});
+					return { applied: true };
+				} catch (err) {
+					return { applied: false, code: err?.code ?? null, message: String(err?.message ?? err) };
+				}
+			});
+			expect(caught.applied).toBe(false);
+			expect(caught.code).toBe("SQLITE_IOERR");
+			expect(caught.message).toMatch(/asyncfailclosed-zone: the store's disk I\/O error/);
+			expect(f.hits).toEqual(["rrset.zone"]); // the zone's rrset read is the one that failed
+		} finally {
+			remove();
+		}
+		const after = await t.api.zones.record.set({ name: "async-fc-zone.example.", kind: "primary", soa: SOA });
 		expect(after.status).toBe("applied");
 	});
 

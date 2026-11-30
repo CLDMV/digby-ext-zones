@@ -419,7 +419,7 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// write's owner key IS the row's own, so the owner-group preview above already compiled the departing group with
 	// the row gone from it. The rename needs the old owner's rows, which the validate leaf fetches as a second keyed
 	// read (`deps.priorRowsOf`); without one — a unit store — the write's own zone read stands in, filtered to the
-// departing owner (the r4 review's nit 1), so the departing preview runs either way.
+	// departing owner (the r4 review's nit 1), so the departing preview runs either way.
 	const renamed = !isDelete && current && typeof current.name === "string" && ownerKey !== null && ownerKey !== rowOwnerKey(current);
 	if (renamed && zone && current) {
 		const priorKey = rowOwnerKey(current);
