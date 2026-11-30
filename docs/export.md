@@ -51,7 +51,9 @@ Rdata names (CNAME targets, MX exchanges, SOA mname/rname, NS targets) always re
 
 ## Import and export
 
-The io round (digby#14) rides this exporter: `self.zones.export.file(name, { view })` renders a stored zone from its **last good compiled snapshot** — `exportSnapshot(snapshotOf(name), { view })`, so the text is what the server serves now and can lag a fresh write by the compile tick's debounce. `self.zones.import.file(text, options)` persists a master file through the record store (the parsed values, the soa with its serial as parsed); `self.zones.import.parse(text)` is the pure parse this document's round-trip contract describes, and `self.zones.check(name)` reports a zone's refusals and warnings without writing. See docs/zones.md, "Import and export".
+The io round (digby#14) rides this exporter: `self.zones.export.file(name, { view })` renders a stored zone from its **last good compiled snapshot** — `exportSnapshot(snapshotOf(name), { view })`, so the text is what the server serves now and can lag a fresh write by the compile tick's debounce. `self.zones.import.file(text, options)` persists a master file through the record store (each rrset's records written as the canonical presentation strings the store holds, digby#61 — the parsed values normalized through the same `normalizeValue` the validate leaf applies; the soa with its serial as parsed); `self.zones.import.parse(text)` is the pure parse this document's round-trip contract describes, and `self.zones.check(name)` reports a zone's refusals and warnings without writing. See docs/zones.md, "Import and export" and "Stored form".
+
+The published `export.zone(zone, rrsets)` takes rows whose records are parsed values or the canonical presentation strings the store holds (a `get()` row carries strings, digby#61) — a string record is emitted as is, a value is formatted; sourced writers reading their rows back see the strings.
 
 ## Refusals
 
