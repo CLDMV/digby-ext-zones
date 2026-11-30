@@ -160,8 +160,13 @@ describe("the persisted compile pass", () => {
 		const { lines, log } = collectingLog();
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
 		expect(out[0].ok).toBe(false);
-		expect(out[0].code).toBeNull(); // a plain answer error is not a ZoneError — the message still names it
-		expect(lines[0]).toMatch(/SERIAL_SERVER_WRITTEN|server-written/);
+		// An apply rejection is an OPERATIONAL FAULT under S1 (digby#59 part 3): reported fault:true with the
+		// rejection carried as `error` — not a refusal code — and the tick keeps the zone dirty and retries it,
+		// exactly as for a rejected pass.
+		expect(out[0].fault).toBe(true);
+		expect(out[0].code).toBeUndefined();
+		expect(out[0].message).toMatch(/server-written/);
+		expect(lines[0]).toMatch(/operational fault/);
 	});
 
 	it("a disabled zone compiles to its empty snapshot; the serial stands still and the fingerprint lands (the empty content's)", async () => {

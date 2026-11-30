@@ -1,0 +1,134 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /tests/zones/compile-fault.test.vitest.mjs
+ *	@Date: 2026-11-30T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-11-30T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The compile pass's failure classification (S1, digby#59 part 3): a per-zone failure is either a
+ * REFUSAL — a ZoneError, the zone's data saying no — reported `{ ok: false, code }` as always, or an OPERATIONAL FAULT
+ * — an apply rejection, a store error, a TypeError, anything that is not a refusal — reported
+ * `{ ok: false, fault: true, error }` and logged, and the TICK keeps a faulted zone dirty with the existing 5 s
+ * backoff, exactly as for a rejected pass, so a transient failure is retried until it clears instead of being
+ * forgotten the moment the pass resolves (the reviewer's C1: one rejected serial write used to leave the zone
+ * compiled-never, `dirty false`, no snapshot, no retry). Unit layer: `compileAll` and `compileTick` over stubs.
+ */
+
+import { describe, expect, it } from "vitest";
+import { compileAll } from "../../src/lib/compile-run.mjs";
+import { compileTick } from "../../src/api/zones/zones.mjs";
+import { TYPE } from "../../src/lib/codec.mjs";
+import { fakeWire } from "../helpers/fake-wire.mjs";
+import "../setup-wire.mjs";
+
+const NOW = new Date(Date.UTC(2026, 10, 25));
+const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
+const zoneRow = (over = {}) => ({ id: "z1", rowVersion: 3, name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false, ...over });
+const nsRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.", name: "example.", type: TYPE.NS, view: null, ttl: null, records: [{ ns: "ns1.example." }], comment: null, source: "manual", ...over });
+
+/** A pass harness: stubbed query/apply over in-memory rows, the pass's results and runs recorded. */
+function passHarness({ apply }) {
+	const zones = [zoneRow()];
+	const rrsets = [nsRow()];
+	const runs = [];
+	const run = async (zs) => {
+		const out = await compileAll({
+			query: async (type) => (type === "zone" ? zones : rrsets).map((r) => ({ ...r })),
+			apply,
+			options: { now: NOW },
+			snapshots: new Map(),
+			log: () => {},
+			...(zs ? { zones: zs } : {})
+		});
+		runs.push(out);
+		return out;
+	};
+	return { zones, rrsets, runs, run };
+}
+
+describe("the pass classifies a per-zone failure: refusal or operational fault (S1)", () => {
+	it("an apply rejection is an operational fault — fault:true, logged, and the tick keeps the zone dirty and retries until it lands", async () => {
+		let t = 1_000_000;
+		const now = () => t;
+		let fail = true;
+		const applied = [];
+		const { zones, runs, run } = passHarness({
+			apply: async (m) => {
+				if (fail) {
+					fail = false;
+					throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+				}
+				applied.push(m);
+				const row = zones.find((z) => z.id === m.id);
+				if (row && m.fields) Object.assign(row, m.fields);
+				return { status: "applied" };
+			}
+		});
+		const tick = compileTick({ run, readRow: async () => null, now, log: () => {} });
+		await tick.tick(); // the boot tick: the serial write rejects once
+		const afterBoot = { result: runs[0][0], dirty: tick.isDirty() };
+		// The fault is REPORTED, not a refusal: ok:false, fault:true, and the tick keeps the zone dirty for the retry.
+		expect(afterBoot.result).toMatchObject({ ok: false, fault: true, zone: "example." });
+		expect(afterBoot.result.code).toBeUndefined();
+		expect(afterBoot.dirty).toBe(true);
+		// Six more ticks past the 5 s backoff: the retry runs, lands once the fault has cleared, and the zone compiles.
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		expect(runs.length).toBe(2); // the retry happened — the pass did not forget the faulted zone
+		expect(applied.length).toBe(1); // the serial write landed on the retry
+		expect(zones[0].serial).toBeTypeOf("number"); // the compiled serial is stored
+		expect(tick.isDirty()).toBe(false); // the retry cleared it
+	});
+
+	it("a refusal is NOT a fault — reported with its code, and the tick does not retry it", async () => {
+		let t = 1_000_000;
+		const now = () => t;
+		// A zone whose serialPolicy is not one of the known ones: compileZone refuses it, a ZoneError with a code.
+		const { run } = passHarness({ apply: async () => ({ status: "applied" }) });
+		const badZone = { ...zoneRow(), serialPolicy: "bogus" };
+		const out = await compileAll({
+			query: async (type) => (type === "zone" ? [badZone] : [nsRow()]).map((r) => ({ ...r })),
+			apply: async () => ({ status: "applied" }),
+			options: { now: NOW },
+			snapshots: new Map(),
+			log: () => {}
+		});
+		expect(out[0]).toMatchObject({ ok: false, code: "BAD_SERIAL_POLICY" });
+		expect(out[0].fault).toBeUndefined();
+		// The tick clears a refused zone: a refusal is the zone's data saying no — its next record write re-marks it.
+		const tick = compileTick({ run, readRow: async () => null, now, log: () => {} });
+		await tick.tick();
+		expect(tick.isDirty()).toBe(false);
+	});
+
+	it("a TypeError from the wire inside the compile is an operational fault, never a refusal code (N3 under S1)", async () => {
+		const original = fakeWire.domain.parse;
+		fakeWire.domain.parse = (name) => {
+			if (name === "www.example.") throw new TypeError("probe: wire leaf crashed on www.example.");
+			return original(name);
+		};
+		try {
+			const out = await compileAll({
+				query: async (type) => (type === "zone" ? [zoneRow()] : [nsRow(), nsRow({ id: "r2", name: "www.example.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })]).map((r) => ({ ...r })),
+				apply: async () => ({ status: "applied" }),
+				options: { now: NOW },
+				snapshots: new Map(),
+				log: () => {}
+			});
+			expect(out[0]).toMatchObject({ ok: false, fault: true });
+			expect(out[0].code).toBeUndefined();
+		} finally {
+			fakeWire.domain.parse = original;
+		}
+	});
+});

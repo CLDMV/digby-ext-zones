@@ -44,6 +44,7 @@ const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, 
 function defaultLog(message) {
 	try {
 		(console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`);
+		// catch-exempt: the logger — a throwing logger must not take the pass down
 	} catch {
 		/* a throwing logger must not take the pass down */
 	}
@@ -82,6 +83,7 @@ export async function compileAll({ query, apply, find, options = {}, snapshots =
 	const run = () => compileAllOnce({ query, apply, find, options, snapshots, log, zones });
 	// The previous pass's failure must not poison the queue: the next pass runs whatever happened to the last one.
 	const gated = _queue.then(run, run);
+	// catch-exempt: the queue chain — the previous pass's failure must not poison the next one
 	_queue = gated.then(
 		() => {},
 		() => {}
@@ -92,7 +94,7 @@ export async function compileAll({ query, apply, find, options = {}, snapshots =
 /**
  * The pass itself, serialized by {@link compileAll}.
  * @param {object} opts - as {@link compileAll}
- * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
+ * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
 async function compileAllOnce({ query, apply, find, options, snapshots, log, zones }) {
 	const zoneRows = await query("zone");
@@ -163,11 +165,21 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 			// land must not leave a snapshot ahead of the record.
 			snapshots.set(zone.name, snap);
 			results.push({ zone: zone.name, ok: true, serial: snap.serial, changed });
+			// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1)
 		} catch (err) {
-			// LOGGED, not silent (the r2 review's M1): a zone that refuses to compile is reported and its last good
-			// snapshot stands; a serial write that did not land is an operational fault someone has to see.
-			log(`the compile pass could not persist zone "${zone.name}"${err instanceof ZoneError ? ` (${err.code})` : ""}: ${err?.message ?? String(err)}`);
-			results.push({ zone: zone.name, ok: false, code: err instanceof ZoneError ? err.code : null, message: err?.message ?? String(err) });
+			// LOGGED, not silent (the r2 review's M1). CLASSIFIED (digby#59 part 3, the r2 review's S1): a REFUSAL —
+			// a ZoneError, the zone's data saying no — is reported with its code and the zone's next record write
+			// re-marks it. An OPERATIONAL FAULT — an apply rejection, a store error, a TypeError from a broken wire
+			// leaf, anything that is not a refusal — is reported fault:true and the TICK keeps the zone dirty with
+			// the backoff, exactly as for a rejected pass: a transient failure is retried until it clears, never
+			// forgotten the moment the pass resolves.
+			if (err instanceof ZoneError) {
+				log(`the compile pass could not persist zone "${zone.name}" (${err.code}): ${err?.message ?? String(err)}`);
+				results.push({ zone: zone.name, ok: false, code: err.code, message: err?.message ?? String(err) });
+			} else {
+				log(`the compile pass hit an operational fault persisting zone "${zone.name}" — it stays dirty and is retried: ${err?.message ?? String(err)}`);
+				results.push({ zone: zone.name, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
+			}
 		}
 	}
 	// A zone that is no longer stored (its record was tombstoned) loses its snapshot, and its orphaned rrsets are
@@ -186,6 +198,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
 				log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}) — status ${JSON.stringify(res?.status ?? null)}`);
 			}
+		// catch-exempt: the orphan-tombstone log — the sweep logs and moves on; the zone is gone either way
 		} catch (err) {
 			log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`);
 		}
