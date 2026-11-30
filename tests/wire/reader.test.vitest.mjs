@@ -526,7 +526,7 @@ describe("the lines option (R10, digby#14)", () => {
 
 	it("keeps each rrset's first line behind { lines: true } — a parallel array", () => {
 		const out = parseZoneFile(
-			["$ORIGIN x.test.", "$TTL 3600", "@ 3600 IN SOA ns admin 1 7200 900 1209600 300", "www A 1.2.3.4", "@ 3600 IN TXT (\"a\"", "  \"b\")", "gw A 1.2.3.5"].join("\n"),
+			["$ORIGIN x.test.", "$TTL 3600", "@ 3600 IN SOA ns admin 1 7200 900 1209600 300", "www A 192.0.2.4", "@ 3600 IN TXT (\"a\"", "  \"b\")", "gw A 192.0.2.5"].join("\n"),
 			{ lines: true }
 		);
 		// The multi-line TXT opens on line 5; the grouped continuation adds no entry.

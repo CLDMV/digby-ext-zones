@@ -25,6 +25,7 @@ import "../setup-wire.mjs";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import importParse from "../../src/api/zones/import/parse.mjs";
+import importFile from "../../src/api/zones/import/file.mjs";
 import compile from "../../src/api/zones/compile.mjs";
 import exportSnapshot from "../../src/api/zones/export/snapshot.mjs";
 import exportZone from "../../src/api/zones/export/zone.mjs";
@@ -47,6 +48,34 @@ const RRSETS = [
 beforeEach(() => {
 	setWire(fakeWire);
 	fakeWire.calls.length = 0;
+});
+
+describe("import.file's option shapes (note 4, digby#14)", () => {
+	// The shape refusals run BEFORE any store access, so the unit suite reaches them without a host: each answers
+	// invalid-request with the field it is about.
+	const TEXT = "example. 3600 IN SOA ns1.example. host.example. 1 2 3 4 5";
+
+	it("the text must be a non-empty string", async () => {
+		await expect(importFile(1)).rejects.toMatchObject({ code: "invalid-request", field: "text" });
+		await expect(importFile("")).rejects.toMatchObject({ code: "invalid-request", field: "text" });
+	});
+
+	it("mode is create or replace", async () => {
+		await expect(importFile(TEXT, { mode: "upsert" })).rejects.toMatchObject({ code: "invalid-request", field: "mode" });
+	});
+
+	it("dryRun is a boolean", async () => {
+		await expect(importFile(TEXT, { dryRun: "yes" })).rejects.toMatchObject({ code: "invalid-request", field: "dryRun" });
+	});
+
+	it("name is a non-empty string", async () => {
+		await expect(importFile(TEXT, { name: "" })).rejects.toMatchObject({ code: "invalid-request", field: "name" });
+		await expect(importFile(TEXT, { name: 7 })).rejects.toMatchObject({ code: "invalid-request", field: "name" });
+	});
+
+	it("views is an array of view names", async () => {
+		await expect(importFile(TEXT, { views: "office" })).rejects.toMatchObject({ code: "invalid-request", field: "views" });
+	});
 });
 
 describe("leaf shape", () => {
