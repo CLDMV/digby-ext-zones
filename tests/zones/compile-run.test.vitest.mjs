@@ -420,6 +420,30 @@ describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
 		expect(runs.length).toBe(1); // the reviewer's F9 loop is gone
 		expect(s.applied.length).toBe(1);
 	});
+
+	it("the sweep's log counts only the tombstones that LANDED — refusals and faults are named beside them (the r5 review's N2)", async () => {
+		const s = fakeStore({
+			zones: [],
+			rrsets: [rrsetRow({ id: "r1" }), rrsetRow({ id: "r2", name: "www.example." }), rrsetRow({ id: "r3", name: "mail.example." })]
+		});
+		// Three orphans of the removed zone: the first tombstone LANDS, the second is REFUSED, the third faults.
+		let calls = 0;
+		s.apply = async (mutation) => {
+			calls++;
+			if (calls === 2) {
+				const err = new Error("the source is written by its owner");
+				err.code = "BAD_SOURCE";
+				err.answer = true;
+				throw err;
+			}
+			if (calls === 3) throw new Error("the store is unreachable");
+			return { status: "tombstoned" };
+		};
+		const { lines, log } = collectingLog();
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
+		// The count is only what landed; the refusal and the fault are named, not folded into it.
+		expect(lines.join("\n")).toMatch(/1 orphaned rrset record tombstoned, 1 refused, 1 faulted \(their zone was removed/);
+	});
 });
 
 describe("the fingerprint is a digest at scale (the r3 review's M6)", () => {

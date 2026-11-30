@@ -24,33 +24,18 @@
  * list of `isWireError` gate sites, and pins the checker itself over small inline sources — including the reviewer's
  * evasion cases: a named-reference handler, a member handler, a conditional handler, a shadowed gate binding, a
  * `continue`/labelled `break` in an always-throw body, a `finally` that returns, and a punctuation-only exempt
- * reason. It also fails on a RegExp literal used as a property value inside `toMatchObject(...)` anywhere in tests/
- * (the r3 review's B2: such an assertion matches anything — the D11 finding).
+ * reason. The vacuous-matcher scan is the fleet's own guard now (tests/vitest-regex-guard.test.vitest.mjs over
+ * tests/helpers/vitest-regex-guard.mjs — one implementation for every digby repo), so this file checks catches only.
  */
 
 import { describe, expect, it } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { checkSource, collectExempts, findVacuousRegexMatchers, listSources } from "./helpers/catch-sites.mjs";
+import { checkSource, collectExempts, listSources } from "./helpers/catch-sites.mjs";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
-const TESTS = fileURLToPath(new URL(".", import.meta.url));
 const SRC_DIR = fileURLToPath(new URL("../src", import.meta.url));
-
-/** Every committed test file, for the vacuous-matcher scan. */
-function listTests() {
-	const files = [];
-	const walk = (dir) => {
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
-			const p = path.join(dir, entry.name);
-			if (entry.isDirectory()) walk(p);
-			else if (entry.name.endsWith(".test.vitest.mjs")) files.push(p);
-		}
-	};
-	walk(TESTS);
-	return files.sort();
-}
 
 /**
  * The pinned exemption list — every `// catch-exempt:` comment src/ may carry, as file + function + the reason's own
@@ -105,11 +90,6 @@ describe("every catch in src/ fails closed (the mechanical check)", () => {
 		const found = collectExempts(listSources(SRC));
 		const key = (e) => `${e.file} — ${e.fn} — ${e.label}`;
 		expect(found.map(key).sort()).toEqual(EXEMPT.map(key).sort());
-	});
-
-	it("no test asserts a message with a RegExp inside toMatchObject — such an assertion matches anything (B2, D11)", () => {
-		const violations = listTests().flatMap((file) => findVacuousRegexMatchers(file, readFileSync(file, "utf8")));
-		expect(violations, `vacuous matchers:\n${violations.join("\n")}`).toEqual([]);
 	});
 });
 
@@ -255,16 +235,5 @@ describe("the checker itself, over small inline sources", () => {
 	it("two catches on one line need one exemption each — the second is not covered (B1)", () => {
 		const src = "// catch-exempt: the logger — a throwing logger must not take the pass down\ntry { f(); } catch (e) { x = null; } try { g(); } catch { y = null; }";
 		expect(checkSource("x.mjs", src, SRC_DIR).violations).toHaveLength(1);
-	});
-});
-
-describe("the vacuous-matcher scan itself (B2)", () => {
-	it("a RegExp property value inside toMatchObject is flagged; a plain value is not", () => {
-		const bad = 'expect(x).toMatchObject({ ok: false, message: /nope/ });';
-		expect(findVacuousRegexMatchers("t.test.vitest.mjs", bad)).toHaveLength(1);
-		const good = 'expect(x).toMatchObject({ ok: false, name: "TypeError" });';
-		expect(findVacuousRegexMatchers("t.test.vitest.mjs", good)).toEqual([]);
-		const nested = 'expect(x).toMatchObject({ a: { m: /zzz/ } });';
-		expect(findVacuousRegexMatchers("t.test.vitest.mjs", nested)).toHaveLength(1);
 	});
 });
