@@ -101,7 +101,7 @@ describe("W1 — DANGLING_TARGET", () => {
 	it("a CNAME target that carries any data does not warn — even without an address", () => {
 		const out = clean([
 			rr("www.example.com.", TYPE.CNAME, [{ target: "text.example.com." }]),
-			rr("text.example.com.", 16, [new TextEncoder().encode("just text")])
+			rr("text.example.com.", 16, [{ strings: [new TextEncoder().encode("just text")] }])
 		]);
 		expect(warn(out, "DANGLING_TARGET")).toEqual([]);
 	});
@@ -109,7 +109,7 @@ describe("W1 — DANGLING_TARGET", () => {
 	it("an MX/NS/SRV target needs A/AAAA — other data is not enough", () => {
 		const out = clean([
 			rr("example.com.", 15, [{ preference: 10, exchange: "text.example.com." }]),
-			rr("text.example.com.", 16, [new TextEncoder().encode("just text")])
+			rr("text.example.com.", 16, [{ strings: [new TextEncoder().encode("just text")] }])
 		]);
 		expect(warn(out, "DANGLING_TARGET")).toHaveLength(1);
 		expect(warn(out, "DANGLING_TARGET")[0]).toMatchObject({ owner: "example.com.", type: 15, view: "all" });
@@ -265,5 +265,37 @@ describe("the entries name where the refusal came from", () => {
 		expect(out.ok).toBe(false);
 		expect(out.errors[0]).toMatchObject({ code: "CNAME_COEXISTENCE", owner: "www.example.com.", type: TYPE.CNAME, view: "office" });
 		expect(typeof out.errors[0].message).toBe("string");
+	});
+});
+
+describe("stored-string rows (digby#61 — the store holds canonical presentation strings, the parse happens here)", () => {
+	/** One STORED row: its records the canonical presentation strings the store holds. */
+	const srr = (name, type, records, over = {}) => ({ zone: "example.com.", name, type, view: null, ttl: 300, records, comment: null, source: "manual", ...over });
+
+	it("check on stored-string rows still yields W1 and W2", () => {
+		const out = checkZone(ZONE, [
+			srr("example.com.", TYPE.NS, ["ns1.example.com."]),
+			srr("ns1.example.com.", TYPE.A, ["192.0.2.1"]),
+			srr("dangling.example.com.", TYPE.CNAME, ["nowhere.example.com."]),
+			srr("alias.example.com.", TYPE.CNAME, ["www.example.com."]),
+			srr("www.example.com.", TYPE.A, ["192.0.2.10"]),
+			srr("example.com.", 15, ["10 alias.example.com."])
+		]);
+		expect(out.ok).toBe(true);
+		expect(warn(out, "DANGLING_TARGET")).toHaveLength(1);
+		expect(warn(out, "DANGLING_TARGET")[0]).toMatchObject({ owner: "dangling.example.com.", type: TYPE.CNAME, view: "all" });
+		expect(warn(out, "TARGET_IS_ALIAS")).toHaveLength(1);
+		expect(warn(out, "TARGET_IS_ALIAS")[0]).toMatchObject({ owner: "example.com.", type: 15, view: "all" });
+	});
+
+	it("a stored record that does not parse is COLLECTED as that group's error — reported, never thrown", () => {
+		const out = checkZone(ZONE, [
+			srr("example.com.", TYPE.NS, ["ns1.example.com."]),
+			srr("ns1.example.com.", TYPE.A, ["192.0.2.1"]),
+			srr("gw.example.com.", TYPE.A, ["not an address"])
+		]);
+		expect(out.ok).toBe(false);
+		expect(out.errors).toHaveLength(1);
+		expect(out.errors[0]).toMatchObject({ code: "BAD_RECORD", owner: "gw.example.com." });
 	});
 });

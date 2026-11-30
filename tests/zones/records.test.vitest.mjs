@@ -44,8 +44,8 @@ const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh:
 /** A stored zone row (its fields plus the framework's own columns). */
 const zoneRow = (over = {}) => ({ id: "z1", rowVersion: 3, name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false, serial: 2026112501, ...over });
 
-/** A stored rrset row. */
-const rrsetRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.", name: "gw.example.", type: TYPE.A, view: null, ttl: null, records: [{ address: "10.0.0.1" }], comment: null, source: "manual", ...over });
+/** A stored rrset row — its records the canonical presentation strings the store holds (digby#61). */
+const rrsetRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.", name: "gw.example.", type: TYPE.A, view: null, ttl: null, records: ["192.0.2.1"], comment: null, source: "manual", ...over });
 
 /** The injected store accessors, folding names the way the validate leaves do. */
 const store = (zones, rrsets) => ({
@@ -84,12 +84,15 @@ describe("the record model's normalization (not rules — the shape a stored rec
 
 	it("a partial update writes only the fields it names (plus the derived key and owner, recomputed from the merge)", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { records: ["192.0.2.9"] } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]));
-		expect(out.fields).toEqual({ records: ["rdata-parsed(1, 192.0.2.9)"], key: `example.|gw.example.|${TYPE.A}|null|manual`, owner: "example.|gw.example." });
+		expect(out.fields).toEqual({ records: ["192.0.2.9"], key: `example.|gw.example.|${TYPE.A}|null|manual`, owner: "example.|gw.example." });
 	});
 
-	it("rdata presentation strings are parsed by the codec's presentation parser; values are checked by formatting", () => {
+	it("a write's rdata — presentation strings or values — normalizes to the canonical presentation strings the store holds (digby#61)", () => {
 		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.example.", type: TYPE.A, records: ["192.0.2.1", { address: "192.0.2.2" }] } }, null, by(), store([zoneRow()], []));
-		expect(out.fields.records).toEqual(["rdata-parsed(1, 192.0.2.1)", { address: "192.0.2.2" }]);
+		// Both forms normalize to STRINGS — the stored form is always strings, never a parsed value. The fake's format
+		// of a value is its own rendering; the canonical-equality of the two forms is the real wire's (the design's
+		// R4 — tests/zones/rdata.test.vitest.mjs asserts value and text normalize to ONE string there).
+		expect(out.fields.records).toEqual(["192.0.2.1", `rdata(${TYPE.A}, ${JSON.stringify({ address: "192.0.2.2" })})`]);
 	});
 
 	it("rdata the codec refuses is a BAD_RECORD with the wire failure as cause", () => {
@@ -307,10 +310,11 @@ describe("rule: the derived keys fold the zone (the r2 review's S1 — case is o
 	});
 });
 
-describe("rule: a type change re-checks the rdata against the NEW type (the r2 review's S2)", () => {
-	it("RED — an A rrset cannot become a CNAME carrying its A rdata: the stored records ride the write and the codec refuses them as the new type", () => {
+describe("rule: a type change re-checks the stored rdata against the NEW type (the r2 review's S2, digby#61)", () => {
+	it("RED — an A rrset cannot become a CNAME carrying its A rdata: the stored strings are parsed with the CURRENT type, then formatted as the new type", () => {
 		// The fake wire's formatter accepts anything, so this proof swaps in one that answers as the real codec does —
-		// an A value formatted as a CNAME is a refusal (the real codec's verdict is the wire suites').
+		// a parsed A value formatted as a CNAME is a refusal (the real codec's verdict is the wire suites',
+		// tests/zones/rdata.test.vitest.mjs drives A→TXT and MX→TXT on the real wire).
 		setWire({ ...fakeWire, rdata: { ...fakeWire.rdata, format: (type, value) => (type === TYPE.A && value?.address ? "formatted" : (() => { throw new FakeWireError("BAD_RDATA", "not an A value"); })()) } });
 		try {
 			expectRefusal(
@@ -322,9 +326,9 @@ describe("rule: a type change re-checks the rdata against the NEW type (the r2 r
 		}
 	});
 
-	it("an A rrset whose stored rdata parses as the new type carries the same records through", () => {
+	it("the stored strings that fit the new type ride it as the canonical strings they are", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { type: TYPE.A } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]));
-		expect(out.fields.records).toEqual([{ address: "10.0.0.1" }]);
+		expect(out.fields.records).toEqual(["192.0.2.1"]);
 	});
 });
 

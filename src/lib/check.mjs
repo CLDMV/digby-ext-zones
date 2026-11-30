@@ -37,19 +37,25 @@
  *            snapshot has already dropped the overridden entry). Informational.
  *
  * `forward` and `stub` zones carry no record content (the Q4 decision): the check is only that the zone value
- * validates. Pure over values — the check leaf (`src/api/zones/check.mjs`) hands it the stored rows as values, and
- * the import's pre-check (`src/lib/import.mjs`) the would-be merged state.
+ * validates. Pure over values — the check leaf (`src/api/zones/check.mjs`) hands it the stored rows (their records
+ * the strings the store holds; the parse happens here, per group), and the import's pre-check (`src/lib/import.mjs`)
+ * the would-be merged state.
  */
 
 import { TYPE, typeToString } from "./codec.mjs";
 import { ZoneError } from "./errors.mjs";
 import { IMPLICIT_VIEW, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
+import { parseStoredRrset } from "./records.mjs";
 
 /**
  * Check one zone: errors for every refusal the compiler raises (the first per owner group), warnings for the four
  * soft findings when there are none. The result is a value, never a throw — a data problem is the report, not a fault.
+ *
+ * The rows arrive as stored rows (their records the canonical presentation strings the store holds, digby#61) or as
+ * parsed values (the import pre-check's merge); each group's compile converts them first, inside its `collect`, so a
+ * stored record that does not parse is COLLECTED as that group's error — reported, never thrown.
  * @param {object} zone - the zone value (see `zoneValueOf`)
- * @param {object[]} [rrsets] - the zone's rrset values
+ * @param {object[]} [rrsets] - the zone's rrset values or stored rows
  * @returns {{ zone: string|undefined, ok: boolean, errors: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, warnings: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }> }}
  */
 export function checkZone(zone, rrsets) {
@@ -74,17 +80,19 @@ export function checkZone(zone, rrsets) {
 	}
 	// The apex group with the completeness rules; every other group in preview. The FIRST refusal per group is the
 	// report (R9) — the compiler stops at its first, and one honest refusal per owner is what the operator fixes by.
-	const apex = collect(result, () => compileZone(checked, groups.get(zoneKey) ?? [], null, {}));
+	// Each group's rows are converted to values first (parseGroup, inside the collect): a stored record that does not
+	// parse is that group's error, collected — never thrown (digby#61).
+	const apex = collect(result, () => compileZone(checked, parseGroup(groups.get(zoneKey) ?? []), null, {}));
 	if (!apex.ok) result.ok = false; // the apex group's refusal is one of the report, not the end of it
 	for (const [key, group] of groups) {
 		if (key === zoneKey) continue;
-		const other = collect(result, () => compileZone(checked, group, null, { preview: true }));
+		const other = collect(result, () => compileZone(checked, parseGroup(group), null, { preview: true }));
 		if (!other.ok) result.ok = false; // one refusal per group, every group heard (R9)
 	}
 	// The warnings wait for the errors (R9) — and so does the full compile: with a refusal already collected, the
 	// compile would only repeat the first group's (it stops there), so the report is already complete.
 	if (result.errors.length === 0) {
-		const full = collect(result, () => compileZone(checked, Array.isArray(rrsets) ? rrsets : [], null, {}));
+		const full = collect(result, () => compileZone(checked, parseGroup(Array.isArray(rrsets) ? rrsets : []), null, {}));
 		if (!full.ok) {
 			result.ok = false;
 			return result;
@@ -93,6 +101,17 @@ export function checkZone(zone, rrsets) {
 		overrideWarnings(result, checked, rrsets);
 	}
 	return result;
+}
+
+/**
+ * One group's rows as the compile takes them: the stored presentation strings parsed, parsed values passing through
+ * (`parseStoredRrset` takes both forms, digby#61). Always called inside a `collect`, so a record that does not parse
+ * joins the report's errors instead of escaping the check.
+ * @param {object[]} group - the owner group's rows
+ * @returns {object[]}
+ */
+function parseGroup(group) {
+	return group.map((rrset) => parseStoredRrset(rrset));
 }
 
 /**

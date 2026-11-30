@@ -32,7 +32,7 @@ import { exportZone } from "../../src/lib/export.mjs";
 import { parseZoneFile } from "../../src/lib/reader.mjs";
 import { foldKey } from "../../src/lib/compiler.mjs";
 import { zoneValueOf } from "../../src/lib/records.mjs";
-import { TYPE } from "../../src/lib/codec.mjs";
+import { TYPE, formatRdata } from "../../src/lib/codec.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8");
@@ -124,7 +124,8 @@ describe("the merge (R3)", () => {
 		expect(out.plan).toEqual({ zone: "create", create: 4, update: 0, remove: 0, unchanged: 0, sourced: 0 });
 		const www = store.rrsets.find((r) => r.name === "www.m.example.com.");
 		expect(www.ttl).toBe(300);
-		expect(www.records).toEqual([{ address: "192.0.2.10" }, { address: "192.0.2.11" }]);
+		// The stored form (digby#61): the records the store holds are the canonical presentation strings.
+		expect(www.records).toEqual(["192.0.2.10", "192.0.2.11"]);
 	});
 
 	it("a differing TTL inside one merged rrset warns TTL_MERGED with the owner, the type and the group's first line", async () => {
@@ -248,11 +249,12 @@ describe("the replace diff (R6)", () => {
 		const wwwRow = store.rrsets.find((r) => r.name === "www.example.com.");
 		const update = batch.items[33];
 		// The update named only the three fields — the row's zone, name, type, view and source stand.
-		expect(update.fields).toEqual({ ttl: 3600, records: [{ address: "192.0.2.120" }], comment: null });
+		// An update writes the canonical presentation strings (digby#61).
+		expect(update.fields).toEqual({ ttl: 3600, records: ["192.0.2.120"], comment: null });
 		expect(update.id).toBe(wwwRow.id);
 		expect(update.ifRevision).toBe(1);
 		// The replace landed: the store's www carries the file's value, host1 is gone, host9 exists.
-		expect(wwwRow.records).toEqual([{ address: "192.0.2.120" }]);
+		expect(wwwRow.records).toEqual(["192.0.2.120"]);
 		expect(store.rrsets.find((r) => r.name === "host1.example.com.")).toBeUndefined();
 		expect(store.rrsets.find((r) => r.name === "host9.example.com.")).toBeTruthy();
 	});
@@ -264,7 +266,7 @@ describe("the replace diff (R6)", () => {
 		await store.apply({
 			recordType: "rrset", op: "batch",
 			items: [
-				{ op: "create", id: "m1", fields: { zone: "example.com.", name: "multi.example.com.", type: TYPE.A, view: null, ttl: 300, records: [{ address: "192.0.2.71" }, { address: "192.0.2.72" }], comment: null, source: "manual" } }
+				{ op: "create", id: "m1", fields: { zone: "example.com.", name: "multi.example.com.", type: TYPE.A, view: null, ttl: 300, records: ["192.0.2.71", "192.0.2.72"], comment: null, source: "manual" } }
 			]
 		});
 		const text = [
@@ -288,7 +290,7 @@ describe("the replace diff (R6)", () => {
 		await importZoneFile(BASE, {}, store);
 		await store.apply({
 			recordType: "rrset", op: "create", id: "dyn1",
-			fields: { zone: "example.com.", name: "dyn.example.com.", type: TYPE.A, view: null, ttl: 300, records: [{ address: "192.0.2.50" }], comment: null, source: "machines" }
+			fields: { zone: "example.com.", name: "dyn.example.com.", type: TYPE.A, view: null, ttl: 300, records: ["192.0.2.50"], comment: null, source: "machines" }
 		});
 		const text = [
 			"$ORIGIN example.com.",
@@ -310,7 +312,7 @@ describe("the replace diff (R6)", () => {
 		await importZoneFile(BASE, {}, store);
 		await store.apply({
 			recordType: "rrset", op: "create", id: "dyn1",
-			fields: { zone: "example.com.", name: "dyn.example.com.", type: TYPE.A, view: null, ttl: 300, records: [{ address: "192.0.2.50" }], comment: null, source: "machines" }
+			fields: { zone: "example.com.", name: "dyn.example.com.", type: TYPE.A, view: null, ttl: 300, records: ["192.0.2.50"], comment: null, source: "machines" }
 		});
 		const text = [
 			"$ORIGIN example.com.",
@@ -467,14 +469,17 @@ describe("the round trip", () => {
 		const zoneRow = store.zones[0];
 		const text = exportZone(zoneValueOf(zoneRow), store.rrsets.filter((r) => r.view === null));
 		const reparsed = parseZoneFile(text);
-		// Merge both sides by (folded name, type) and compare: the stored rows carry exactly what the file's parse did.
+		// Merge both sides by (folded name, type) and compare canonically: the stored rows are the strings, the reparse the values they format back from.
 		const keyOf = (r) => `${foldKey(r.name)}|${r.type}`;
+		// Both sides compared through the canonical presentation strings (digby#61): the stored rows ARE the strings,
+		// the reparse holds the parsed values the export text's rdata formats back to.
+		const canonical = (type, v) => (typeof v === "string" ? v : formatRdata(type, v));
 		const merge = (rrsets) => {
 			const byKey = new Map();
 			for (const r of rrsets) {
 				const k = keyOf(r);
 				if (!byKey.has(k)) byKey.set(k, { name: r.name, type: r.type, ttl: r.ttl, comment: r.comment, records: [] });
-				byKey.get(k).records.push(...r.records);
+				byKey.get(k).records.push(...r.records.map((v) => canonical(r.type, v)));
 			}
 			return [...byKey.values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
 		};

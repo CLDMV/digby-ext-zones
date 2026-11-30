@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { TYPE, formatName, isNameParseFailure, isWireError, parseName } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
+import { parseStoredRrset } from "./records.mjs";
 
 /** The rrset source values (#14). `manual` outranks the others inside one view. */
 export const SOURCES = Object.freeze(["manual", "machines", "transfer", "acme"]);
@@ -54,7 +55,9 @@ function glueTypes() {
  * Compile one zone into its frozen, per-view snapshot.
  *
  * @param {object} zone - the zone value (#14): `name`, `kind`, `views[]`, `soa`, `serialPolicy`, `defaultTtl`, `disabled`, ...
- * @param {object[]} rrsets - the rrset values belonging to this zone (#14)
+ * @param {object[]} rrsets - the rrset values belonging to this zone (#14); the records may be parsed values or the
+ *   canonical presentation strings the store holds — on the SERVED path (never a preview, never a disabled zone) they
+ *   are converted to values (digby#61, `parseStoredRrset`)
  * @param {object|null} [previous] - the previous snapshot for this zone, or null on first compile
  * @param {{ now?: Date|number, preview?: boolean }} [options] - `now` pins the clock for the `date` serial policy
  *   (tests); default the real clock. `preview: true` (the r4 review's M8) relaxes ONLY the completeness checks — a
@@ -86,6 +89,17 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// refused in a disabled zone exactly as in an enabled one. (Secondary and forward zones start disabled under the
 	// plan; their records were otherwise building up unchecked.)
 	for (let i = 0; i < rrsetList.length; i++) validateRrset(zone, zoneLabels, zoneKey, hasViews, viewNames, rrsetList[i], i);
+
+	// THE STORED-FORM PARSE (digby#61): on the SERVED path only. The store holds each rrset's records as canonical
+	// presentation strings (the record fields live in a JSON column, where bytes would silently round-trip as
+	// `{"0":…}` objects), and the per-view compile below works on parsed values — so the rows are converted here,
+	// after the per-rrset validation and before the per-view compile. The PREVIEW and the DISABLED-ZONE compile stay
+	// CONTENT-BLIND: they judge shape and merged structure (the CNAME counts, the view tags, the kind rules), never
+	// record content, so they compile the rows as stored and parse nothing — a zone-shape write costs no parse of
+	// the zone, and the content rules a preview runs do not read rdata. A stored row whose records do not parse
+	// (only data written outside the validate leaf can put one there) refuses BAD_RECORD here: the compile pass
+	// classifies that a refusal and that zone alone stands down, `check` reports it, and deleting the row is allowed.
+	const served = preview || zone.disabled ? rrsetList : rrsetList.map((rr) => parseStoredRrset(rr));
 
 	if (zone.disabled) {
 		// The per-view content rules (the CNAME exclusivity per view, on the merged data) run for a disabled zone too;
@@ -138,7 +152,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	}
 
 	const views = {};
-	for (const view of viewNames) views[view] = compileView(zone, zoneKey, view, rrsetList, soa);
+	for (const view of viewNames) views[view] = compileView(zone, zoneKey, view, served, soa);
 
 	const serial = nextSerial(zone, views, previous, now);
 

@@ -24,8 +24,11 @@
  * the ones a write allows through (a zone is built record by record; the completeness rules stay the served compile's).
  * What this file adds on top of the compiler are the record-model rules the compiler cannot see: the source write
  * rules (`by.module`), the server-written serial, the SOA that lives on the zone value, the no-rename rule, the
- * rrset's own immovable zone (the r4 review's M10), and the normalization (rdata parsed by the codec's presentation
- * parser, the derived unique `key` and `owner`).
+ * rrset's own immovable zone (the r4 review's M10), and the normalization — a write's rdata arrives as presentation
+ * strings or as parsed values and is normalized to the CANONICAL PRESENTATION STRINGS the store holds (digby#61: the
+ * JSON record column carries strings, so bytes round-trip losslessly), beside the derived unique `key` and `owner`.
+ * {@link parseStoredRrset} is the one conversion back: stored strings into parsed values, where the compiler consumes
+ * them (its served path) and the check reports them.
  *
  * The functions are PURE over injected store accessors (`zoneOf`, `rrsetsOf`) so the unit suite runs them with no host;
  * the validate leaves wire the accessors to `self.host.records.query`. Every refusal is a `ZoneError` — the validate
@@ -308,8 +311,9 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 /**
  * Validate an RRSET write (the `rrset` record type's rules). Returns the normalized fields to write, or `undefined`
  * for a delete. A partial update writes only the fields it names (plus the derived `key`, which the store's unique
- * constraint reads); a create is normalized to the full shape. The rdata values are parsed by the codec's presentation
- * parser — a presentation string arrives as parsed rdata, a value is checked by formatting it.
+ * constraint reads); a create is normalized to the full shape. The rdata is normalized to the canonical presentation
+ * strings the store holds (digby#61) — a presentation string or a value is accepted, and the stored form is always
+ * strings; a type change parses the stored strings with the CURRENT type first, then formats them as the new type.
  *
  * @param {object} mutation - the record mutation
  * @param {object|null} current - the record as it stands (flattened), null on a create
@@ -498,9 +502,19 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// preview go by.
 	if (!isDelete) {
 		// A type change re-checks the rdata against the NEW type (the r2 review's S2): an A rrset cannot become a
-		// CNAME carrying its A rdata — the stored records ride the write and are normalized as the new type's.
-		if (out.type !== undefined && out.records === undefined && Array.isArray(current?.records)) out.records = current.records;
-		if (out.records !== undefined) out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone ?? merged.zone, owner: out.name });
+		// CNAME carrying its A rdata. Since digby#61 the stored records are canonical presentation STRINGS, so a
+		// change that rides them parses them with the CURRENT type first (parseStoredRrset) and then formats each
+		// parsed value as the new type (normalizeValue) — A→TXT and MX→TXT are refused BAD_RECORD, exactly the
+		// refusals the data earned when it was written, and any other re-check runs as before. A write that names
+		// records of its own is normalized as the (new) type's, whatever the change.
+		const ridesStored = out.type !== undefined && out.records === undefined && Array.isArray(current?.records);
+		if (ridesStored) {
+			const ctx = { zone: out.zone ?? merged.zone, owner: out.name };
+			const parsed = parseStoredRrset({ zone: merged.zone, name: merged.name, type: current.type, records: current.records }).records;
+			out.records = parsed.map((value) => normalizeValue(out.type, value, ctx));
+		} else if (out.records !== undefined) {
+			out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone ?? merged.zone, owner: out.name });
+		}
 		const derived = deriveRrsetKeys(merged);
 		out.key = derived.key;
 		out.owner = derived.owner;
@@ -576,13 +590,13 @@ function rowOwnerKey(row) {
 }
 
 /**
- * Normalize an rrset's rdata values: a presentation string is parsed by the codec's presentation parser (the plan's
- * "rdata parsed by the codec's presentation parser"); a value is checked by formatting it — the wire refuses a value it
- * cannot carry. The parsed/check values are what the record stores.
+ * Normalize an rrset's rdata values into the canonical presentation strings the record stores (digby#61): every
+ * element goes through {@link normalizeValue}, so a write may carry presentation strings or parsed values and the
+ * stored form is always strings — equal data always gives equal strings whatever form or spelling arrived.
  * @param {number} type - the rrset's type number
  * @param {unknown} records - the rrset's records value
  * @param {{ zone?: string, owner?: string }} [ctx]
- * @returns {unknown[]}
+ * @returns {string[]}
  */
 function normalizeRdata(type, records, ctx = {}) {
 	if (!Array.isArray(records) || records.length === 0) {
@@ -595,17 +609,21 @@ function normalizeRdata(type, records, ctx = {}) {
 }
 
 /**
- * Normalize ONE rdata value (see {@link normalizeRdata}): a presentation string is parsed; a value is checked by
- * formatting it — the wire refuses a value it cannot carry. The parsed/check value is what the record stores.
+ * Normalize ONE rdata value into its CANONICAL PRESENTATION STRING (digby#61 — the form the store holds): a
+ * presentation string is parsed and re-formatted (`formatRdata(type, parseRdata(type, value))`), so equal data always
+ * gives equal strings whatever spelling arrived; a value is checked by formatting it, and the formatted text is what
+ * is stored. Parse and format failures keep their refusal (BAD_RECORD with the field); the catches are the checker's
+ * pinned N3 gates. Exported for the import (digby#14): the reader's parsed values become the stored strings through
+ * THIS function — never a second formatter.
  * @param {number} type - the rrset's type number
  * @param {unknown} value - one record value (a presentation string, or a structured value)
  * @param {{ zone?: string, owner?: string }} ctx
- * @returns {unknown}
+ * @returns {string} the canonical presentation text
  */
-function normalizeValue(type, value, ctx = {}) {
+export function normalizeValue(type, value, ctx = {}) {
 	if (typeof value === "string") {
 		try {
-			return parseRdata(type, value);
+			return formatRdata(type, parseRdata(type, value));
 		} catch (err) {
 			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is
 			// mapped to the refusal the rdata error is; anything else propagates — a wire bug is never a
@@ -615,14 +633,67 @@ function normalizeValue(type, value, ctx = {}) {
 		}
 	}
 	try {
-		formatRdata(type, value);
+		return formatRdata(type, value);
 	} catch (err) {
 		// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to
 		// the refusal the rdata error is; anything else propagates — a wire bug is never a caller's BAD_RECORD.
 		if (!isWireError(err)) throw err;
 		refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) is not a value the wire can carry: ${JSON.stringify(value)}`, { ...ctx, cause: err });
 	}
-	return value;
+}
+
+/**
+ * The STORED FORM of an rrset's `records` is canonical presentation text (digby#61): the record fields live in a JSON
+ * column, and parsed values that carry bytes — the TXT/SPF character-strings, a CAA value, the SSHFP/TLSA/DS/DNSKEY
+ * digests and keys, the SVCB params, the RFC 3597 generic `data` — round-trip through it as `{"0":…}` objects,
+ * silently. Strings survive it, so strings are what the store holds; this converts one stored row back to what the
+ * compiler, the check and the exporter work on. A STRING record is parsed by the codec's presentation parser; an
+ * already-parsed VALUE (a reader parse, a peer's value) passes through unchanged — checked, like every value, by
+ * formatting it. Anything else — a string that does not parse, a stored non-string the wire cannot carry (the legacy
+ * object shape) — refuses BAD_RECORD naming the owner and type: only data written outside the validate leaf can put
+ * one there. Nothing is deployed, so there is no migration — a legacy object is refused, not converted (docs/zones.md,
+ * "Stored form").
+ *
+ * Called on the SERVED path only (the design's R1): inside `compileZone` after the per-rrset validation — the preview
+ * and the disabled-zone compile stay content-blind, they judge shape and merged structure, never record content — and
+ * inside `checkZone`, where a failure is COLLECTED as an error, never thrown. The published `compile` leaf and the
+ * import pre-check hand it either form.
+ * @param {object} row - a stored rrset row (its fields plus the framework's own columns)
+ * @returns {object} the row with `records` parsed (values passing through as they are)
+ * @throws {import("./errors.mjs").ZoneError} BAD_RECORD when a record does not parse or is not a value the wire carries
+ */
+export function parseStoredRrset(row) {
+	const ctx = { zone: row?.zone, owner: row?.name, type: row?.type };
+	if (!Array.isArray(row?.records) || row.records.length === 0) {
+		refuse(ZoneErrorCode.BAD_RECORD, `the stored records of "${row?.name ?? "?"}" (${row?.type}) are not a non-empty array (got ${JSON.stringify(row?.records)})`, ctx);
+	}
+	const records = new Array(row.records.length);
+	for (let i = 0; i < row.records.length; i++) {
+		const value = row.records[i];
+		if (typeof value === "string") {
+			try {
+				records[i] = parseRdata(row.type, value);
+				continue;
+			} catch (err) {
+				// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is the
+				// stored record the codec refuses — BAD_RECORD naming the owner and type; anything else propagates,
+				// never mislabelled.
+				if (!isWireError(err)) throw err;
+				refuse(ZoneErrorCode.BAD_RECORD, `the stored records of "${row?.name ?? "?"}" (${row?.type}) do not parse: ${JSON.stringify(value)}`, { ...ctx, cause: err });
+			}
+		}
+		try {
+			// An already-parsed value passes through (a reader parse, a peer's value) — checked by formatting it,
+			// the same verdict every value gets on the write path. A non-string that fails it is the legacy object
+			// a JSON column made of bytes.
+			formatRdata(row.type, value);
+		} catch (err) {
+			if (!isWireError(err)) throw err;
+			refuse(ZoneErrorCode.BAD_RECORD, `the stored records of "${row?.name ?? "?"}" (${row?.type}) are not a value the wire can carry (a legacy object?): ${JSON.stringify(value)}`, { ...ctx, cause: err });
+		}
+		records[i] = value;
+	}
+	return { ...row, records };
 }
 
 /**

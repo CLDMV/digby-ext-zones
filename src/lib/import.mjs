@@ -26,9 +26,10 @@
  *     the `name` option must fold to the file's origin (`IMPORT_NAME_MISMATCH` otherwise);
  *   - the diff (replace only, R6) matches the file's rrsets against the stored rows by the derived unique key —
  *     removes first (a stored manual view-null rrset absent from the file), then updates (an update names only `ttl`,
- *     `records` and `comment`, and carries `ifRevision`), then creates (`UUID.TB()` ids, as record.set does). Records
- *     compare canonically — each record formatted through the codec, the sorted strings compared. A stored SOURCED
- *     view-null rrset the file equals is skipped and counted `sourced` in the plan — never a manual override (R5);
+ *     `records` and `comment`, and carries `ifRevision`), then creates (`UUID.TB()` ids, as record.set does). Both
+ *     sides are the canonical presentation strings the store holds (digby#61), so the compare is the sorted strings'
+ *     plain equality. A stored SOURCED view-null rrset the file equals is skipped and counted `sourced` in the plan —
+ *     never a manual override (R5);
  *   - the soa is stored exactly as parsed, serial included (R4); a replace compares it WITHOUT its serial; the
  *     file's serial is reported as `fileSerial` and never written to the zone record (that serial is server-written);
  *   - THE PRE-CHECK (R1): the final merged state — the zone value with the diff applied, every surviving stored row,
@@ -45,11 +46,11 @@
 
 import { UUID } from "@cldmv/rummage/uuid";
 import { isAnswer } from "@cldmv/rummage/answer";
-import { formatRdata, isNameParseFailure, typeToString } from "./codec.mjs";
+import { isNameParseFailure, typeToString } from "./codec.mjs";
 import { foldKey } from "./compiler.mjs";
 import { checkZone } from "./check.mjs";
 import { parseZoneFile } from "./reader.mjs";
-import { rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { normalizeValue, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** The rrset cap an import's merged file may carry until digby#58's indexed lookups lift it (R2). */
@@ -98,6 +99,13 @@ export async function importZoneFile(text, options = {}, deps) {
 
 	// The merge first (R3), then the cap (R2) — the cap is about the merged file, before anything is read or written.
 	const { merged, warnings, lineOf } = mergeRrsets(parsed.rrsets, parsed.lines ?? []);
+	// THE STORED FORM (digby#61): the store holds each rrset's records as canonical presentation strings, so the
+	// reader's parsed values become them here — through the same normalize the validate leaf applies (normalizeValue,
+	// never a second formatter), so the diff's compare and the writes work on exactly the strings the store carries.
+	// The zone value's soa stays parsed: it is a value with names and numbers, no bytes.
+	for (const rrset of merged) {
+		rrset.records = rrset.records.map((value) => normalizeValue(rrset.type, value, { zone: zoneName, owner: rrset.name }));
+	}
 	if (merged.length > IMPORT_RRSET_CAP) {
 		refuse(
 			ZoneErrorCode.IMPORT_TOO_LARGE,
@@ -310,8 +318,9 @@ function keyOfRow(row) {
 }
 
 /**
- * Does the stored row equal the file's rrset? The ttl and the comment plainly; the records canonically — each record
- * formatted through the codec, the sorted strings compared (R6).
+ * Does the stored row equal the file's rrset? The ttl and the comment plainly; the records as the canonical
+ * presentation strings both sides now are (digby#61 — the stored form, and the merged file's, converted through the
+ * same normalize) — the sorted strings' plain equality (R6).
  * @param {object} row - the stored row
  * @param {object} rrset - the file's merged rrset
  * @returns {boolean}
@@ -319,14 +328,14 @@ function keyOfRow(row) {
 function rowEqual(row, rrset) {
 	if ((row.ttl ?? null) !== (rrset.ttl ?? null)) return false;
 	if ((row.comment ?? null) !== (rrset.comment ?? null)) return false;
-	const a = canonicalRecords(row.type, row.records);
-	const b = canonicalRecords(rrset.type, rrset.records);
+	const a = sortedRecords(row.records);
+	const b = sortedRecords(rrset.records);
 	return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-/** The canonical strings of one rrset's records — the comparison R6 names. */
-function canonicalRecords(type, records) {
-	return (Array.isArray(records) ? records : []).map((record) => formatRdata(type, record)).sort();
+/** One rrset's records as a sorted copy — both sides are already canonical strings (digby#61). */
+function sortedRecords(records) {
+	return (Array.isArray(records) ? records : []).slice().sort();
 }
 
 /**

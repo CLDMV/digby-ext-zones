@@ -18,8 +18,11 @@
  * what deliberately does not round-trip through text are documented in `docs/export.md`; that document and this file are
  * meant to be read together.
  *
- * Every rdata value is rendered by the codec's `formatRdata`, which validates by encoding and re-decoding before
- * formatting (CLDMV/digby#37). A wire failure — a name that does not parse, rdata the formatter refuses — is wrapped in
+ * Every rdata VALUE is rendered by the codec's `formatRdata`, which validates by encoding and re-decoding before
+ * formatting (CLDMV/digby#37). A record that is already a STRING — the canonical presentation text the store holds
+ * (digby#61), what `get()` rows carry — is emitted as is: it is the codec's own canonical form, so formatting it again
+ * would be the same text; the published `export.zone` therefore takes `get()` rows beside parsed values. A wire
+ * failure — a name that does not parse, rdata the formatter refuses — is wrapped in
  * the exporter's own `ZoneError` with the wire failure underneath as `cause`: the package's error contract (errors.mjs)
  * holds everywhere, and the seam's `isWireError` predicate is how the wire failure is recognized (the wire's error class
  * is not a leaf). Refusals that are the exporter's own judgment (a view tag, no SOA, a bad type number) are `ZoneError`s
@@ -42,7 +45,9 @@ import { ZoneErrorCode, refuse } from "./errors.mjs";
  * the group.
  *
  * @param {object} zone - the zone value; `name` must be absolute, `soa` must carry the SOA rdata
- * @param {object[]} [rrsets] - the zone's rrset values (view-null; a view tag is refused — per-view text is exportSnapshot's job)
+ * @param {object[]} [rrsets] - the zone's rrset values (view-null; a view tag is refused — per-view text is exportSnapshot's job).
+ *   A record may be a parsed value or the canonical presentation string the store holds (digby#61) — a string is
+ *   emitted as is, a value is formatted
  * @returns {string} the master file, with a trailing newline
  * @throws {import("./errors.mjs").ZoneError} BAD_ZONE / APEX_SOA_REQUIRED / BAD_VIEW / BAD_RECORD / BAD_TTL for the
  *   exporter's own refusals; a wire failure underneath (an unparseable zone or owner name, rdata the formatter refuses)
@@ -198,7 +203,9 @@ function checkRrset(zone, rrset) {
 /**
  * Append one rrset as a group of record lines: the owner and type fixed, the TTL token omitted when the ttl equals the
  * effective default (the reader then inherits it back) or is null/undefined, each record's rdata on its own line, and
- * the comment on the line that opens the group (the reader attaches a group's comment to its first record).
+ * the comment on the line that opens the group (the reader attaches a group's comment to its first record). A record
+ * that is already a STRING is the canonical presentation text the store holds (digby#61) — emitted as is; a value is
+ * formatted by the codec.
  * @param {string[]} lines
  * @param {string} owner
  * @param {number} type
@@ -213,7 +220,10 @@ function emitRrset(lines, owner, type, ttl, def, records, comment, ctx = {}) {
 	const mnemonic = typeToString(type);
 	records.forEach((data, i) => {
 		const note = i === 0 && comment ? ` ; ${comment}` : "";
-		const rdata = wireFormatRdata(ZoneErrorCode.BAD_RECORD, `rdata for "${owner} ${mnemonic}" does not format`, { ...ctx, owner, type }, type, data);
+		const rdata =
+			typeof data === "string"
+				? data
+				: wireFormatRdata(ZoneErrorCode.BAD_RECORD, `rdata for "${owner} ${mnemonic}" does not format`, { ...ctx, owner, type }, type, data);
 		lines.push(`${owner}${ttlToken} ${mnemonic} ${rdata}${note}`);
 	});
 }

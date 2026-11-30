@@ -19,7 +19,10 @@
  * zero-arg data leaves answering frozen tables, and `errors.is` as the error predicate (the wire's error class is not a
  * leaf). The stubs are behaviour-free and record their calls; the only name handling the compiler suite needs is plain,
  * unescaped, absolute names (the fixtures never use escapes, wildcards only as whole labels). It has no codec logic of
- * its own: the real-codec suites in `tests/wire/` run against the real codec through the seam (`tests/helpers/real-wire.mjs`), and the composed-host suite against the wire extension's own surface — never this stand-in.
+ * its own: the real-codec suites in `tests/wire/` run against the real codec through the seam (`tests/helpers/real-wire.mjs`), and the composed-host suite against the wire extension's own surface — never this stand-in. Its rdata
+ * parse/format ARE a round trip (digby#61): parse answers `{ fake: text }` and format echoes a value's `fake` back, so
+ * the canonical form of a string is itself and the unit suites can write stored rows as the strings the store holds;
+ * the canonical-form and idempotence assertions run on the real wire.
  */
 
 const encoder = new TextEncoder();
@@ -128,10 +131,15 @@ export const fakeWire = {
 	rdata: {
 		parse: (type, text) => {
 			log("rdata.parse", [type, text]);
-			return `rdata-parsed(${type}, ${text})`;
+			// A true round trip (digby#61): parse answers a value that formats back to the very text —
+			// format(parse(text)) === text, so normalize(normalize(x)) === normalize(x) and the canonical form of a
+			// string is itself. The canonical-form and idempotence assertions run on the REAL wire; this keeps the
+			// fake's contract (a parse's output is a format's input) instead of a one-way string.
+			return { fake: text };
 		},
 		format: (type, data) => {
 			log("rdata.format", [type, data]);
+			if (data !== null && typeof data === "object" && typeof data.fake === "string") return data.fake;
 			return `rdata(${type}, ${JSON.stringify(data)})`;
 		},
 		encode: (type, data) => {

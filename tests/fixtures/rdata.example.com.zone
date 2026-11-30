@@ -1,0 +1,14 @@
+; The stored-form fixture (digby#61): the byte-carrying types the io-round fixtures had to avoid while the
+; record column still held parsed values — the store now holds canonical presentation STRINGS, so these
+; round-trip through the JSON column losslessly and T1 re-enables them. RFC 2606 names and documentation
+; ranges only; hex in the canonical (upper) case the codec formats.
+$ORIGIN rdata.example.com.
+$TTL 300
+@ SOA ns1.rdata.example.com. hostmaster.rdata.example.com. 2026010101 7200 900 1209600 300
+@ NS ns1.rdata.example.com.
+ns1 A 192.0.2.1
+txt 300 TXT "hello world" "say \"hi\"" "trailing space "
+caa 300 CAA 0 issue "letsencrypt.org"
+ssh 300 SSHFP 1 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+_tlsa 300 TLSA 3 1 1 DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF
+gen 300 TYPE65534 \# 4 DEADBEEF
