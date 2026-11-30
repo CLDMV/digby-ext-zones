@@ -1,0 +1,34 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /src/api/zones/recompile.mjs
+ *	@Date: 2026-11-29T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-11-29T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * Slothlet leaf — exposed at `self.zones.recompile()`: run the persisted compile pass now — every stored zone compiled
+ * from its rrset records, the snapshots recorded, and the serial the compiler computed (`nextSerial`) written back onto
+ * each zone record whose content changed. The root leaf's debounce on `data:changed` runs the same pass; this leaf is
+ * the explicit trigger (and the test seam that fires it deterministically). Not peer-published: the compile runs as
+ * this package's own work, like the scheduler job it shares the code with.
+ */
+
+import { self } from "@cldmv/rummage/runtime";
+import { compileAll } from "../../lib/compile-run.mjs";
+
+/**
+ * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
+ */
+export default async function recompile() {
+	return compileAll({
+		query: (type) => self.host.records.query(type),
+		apply: (mutation) => self.host.records.apply(mutation)
+	});
+}

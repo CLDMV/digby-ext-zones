@@ -36,6 +36,17 @@ export default {
 	// The DNS wire codec lives in the wire extension; the root leaf captures its surface
 	// (self.wire) into the codec seam at activate (src/lib/codec.mjs). Built by CLDMV/digby#42.
 	requires: ["@cldmv/digby-ext-wire"],
+	// The validated zone/rrset store (CLDMV/digby#55, the plan's §6.4): the two record types the ext-host composes
+	// under the shared `records` namespace, their rules as leaves at src/api/records/<type>/validate.mjs. The store
+	// partition is this package's own; the framework's record apply performs every write (its CAS/merge policy, the
+	// record's history) inside the one action the write is. Server-wide configuration, one per scope: `global`.
+	records: {
+		zone: { scope: "global", title: "{name}", unique: ["name"] },
+		rrset: { scope: "global", title: "{name}", unique: ["key"] }
+	},
+	// The debounced compile (the root leaf's activate) hears the framework's content-free change announcements —
+	// every write to the `zone`/`rrset` records, and any other extension's data changes are filtered out by type.
+	subscribes: ["data:changed"],
 	// The peer-callable surface (rummage composes default-deny — without an entry a peer's
 	// self.<mount>.<leaf> call is refused with PERMISSION_DENIED): the four leaves another
 	// extension may call, the same four the compose suite exercises as a peer through t.run.

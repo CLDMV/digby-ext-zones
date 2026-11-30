@@ -17,6 +17,18 @@ import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 // import { eq } from "@cldmv/rummage/storage";
 // import { someTable } from "../../../sql/schema.mjs";
 import { setWire } from "../../lib/codec.mjs";
+import { compileAll } from "../../lib/compile-run.mjs";
+import { clearSnapshots } from "../../lib/state.mjs";
+
+/** How long a burst of record writes is quiet before the debounced compile runs (the pass reads the store once). */
+const DEBOUNCE_MS = 250;
+/** The scheduler job names — the harness fires them by name, and `deactivate` cancels the pending one. */
+const BOOT_JOB = "digby-ext-zones.compile.boot";
+const CHANGED_JOB = "digby-ext-zones.compile.changed";
+
+/** This activation's teardown: the data:changed subscription, the pending debounced compile. */
+const _offs = [];
+let _pending = null;
 
 export function activate(context) {
 	// Wire this extension's settings declaration to its storage scope so the
@@ -71,6 +83,43 @@ export function activate(context) {
 	// setWire fails fast on a wrong-shaped surface (a missing or mistyped leaf), BEFORE replacing the capture.
 	setWire(wire);
 
+	// THE PERSISTED COMPILE, DEBOUNCED ON data:changed (CLDMV/digby#55). Every write to the `zone`/`rrset` records is
+	// announced content-free on the framework bus after it commits; a burst of writes coalesces into one compile pass
+	// (every stored zone compiled from its rrsets, the serial the compiler computed written back — src/lib/compile-run.mjs).
+	// The debounce rides the HOST SCHEDULER (`self.host.scheduler.once`, cancelled and re-registered per change), never an
+	// ad-hoc timer: the host cancels its jobs at shutdown and tears the extension down, so nothing leaks into the tests.
+	// Everything the job and the listener touch is captured here at entry — `self` is in-call-only, a stored closure has
+	// none — and the pass runs as this package's own work (the job registered at activate carries its server principal;
+	// the compile's serial write is the one writer the zone validate admits).
+	clearSnapshots();
+	const recordsQuery = self.host.records.query;
+	const recordsApply = self.host.records.apply;
+	const schedulerOnce = self.host.scheduler.once;
+	const run = () =>
+		compileAll({
+			query: (type) => recordsQuery(type),
+			apply: (mutation) => recordsApply(mutation)
+		});
+	const schedule = (delay, name) => {
+		_pending?.cancel();
+		_pending = schedulerOnce(delay, () => {
+			_pending = null;
+			return run();
+		}, { name });
+	};
+	const changed = self.slothlet.event.on("data:changed", (frame) => {
+		if (frame?.type === "zone" || frame?.type === "rrset") schedule(DEBOUNCE_MS, CHANGED_JOB);
+	});
+	_offs.push(changed.off);
+	/* v8 ignore next 3 -- defensive mount-time guard: the manifest pins `subscribes: ["data:changed"]`
+	   (tests/manifest.test.vitest.mjs), so the "allow" level is what a booted host answers; the branch exists only
+	   for the host that boots with the declaration dropped, where hearing nothing is the failure to name. */
+	if (changed.level !== "allow") {
+		throw new Error(`digby-ext-zones: the 'data:changed' payload is not delivered to this package (level '${changed.level}') — the manifest must declare it in 'subscribes'`);
+	}
+	// The first compile from the store at boot: the snapshots a consumer reads exist without waiting for a first write.
+	schedule(0, BOOT_JOB);
+
 	// Reading own settings (fast — the storage tier directly, no access check for self):
 	// const theme = await context.storage.settings.get("theme");
 	// Reading own custom tables:
@@ -82,5 +131,8 @@ export function activate(context) {
 }
 
 export function deactivate() {
-	// Tear down anything not auto-disposed.
+	// Tear down anything not auto-disposed: the data:changed subscription and the pending debounced compile.
+	while (_offs.length) _offs.pop()?.();
+	_pending?.cancel();
+	_pending = null;
 }

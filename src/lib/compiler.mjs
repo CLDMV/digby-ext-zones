@@ -353,11 +353,12 @@ function compileView(zone, zoneKey, view, rrsetList, soa) {
 /**
  * The snapshot's node key for a name: the codec's canonical form (escape-normalized, absolute) with ASCII case folded.
  * For ordinary names that is simply the lowercase absolute name — `formatName` only ever emits `\DDD`-style escapes, so
- * lowercasing the whole string folds exactly the letters.
+ * lowercasing the whole string folds exactly the letters. Also the record model's key form (the derived unique `key` of
+ * an rrset, the snapshot-state's per-zone key, the case-insensitive zone lookups), so one spelling answers everywhere.
  * @param {string} name
  * @returns {string}
  */
-function foldKey(name) {
+export function foldKey(name) {
 	return formatName(parseName(name)).toLowerCase();
 }
 
