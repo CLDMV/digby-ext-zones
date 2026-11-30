@@ -31,6 +31,7 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey } from "../../../lib/compiler.mjs";
+import { ZoneError } from "../../../lib/errors.mjs";
 import { rrsetOwnerOf, toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
 
 /**
@@ -49,17 +50,20 @@ export async function validate(mutation, current, by) {
 	if (typeof zoneName === "string" && zoneName.length > 0 && typeof ownerName === "string" && ownerName.length > 0) {
 		// The write's names parse first — the ONE failure this leaf swallows: a zone or owner name that does not
 		// parse reads nothing, and the lib rules refuse the write with their own answer (the derived key's parse
-		// refusal). Everything else FAILS THE WRITE (the r4 review's S-r4-1): the reads sit OUTSIDE every swallow
-		// below, so a read that fails — a rejected one, or one that throws where it is made — propagates, and the
-		// write fails with it. A plain Error inside a record write is a code fault the journal parks, which is
-		// exactly right: running the rules with no store behind them would skip the zone-existence check and both
-		// previews, and a write the previews never saw must not land.
+		// refusal). A ZoneError escaping the seam is NOT that failure — it is this package's own wiring refusal
+		// (WIRE_NOT_READY), and it is rethrown the way the lib's normalization catch rethrows one. Everything else
+		// FAILS THE WRITE (the r4 review's S-r4-1): the reads sit OUTSIDE every swallow below, so a read that fails
+		// — a rejected one, or one that throws where it is made — propagates, and the write fails with it. A plain
+		// Error inside a record write is a code fault the journal parks, which is exactly right: running the rules
+		// with no store behind them would skip the zone-existence check and both previews, and a write the previews
+		// never saw must not land.
 		let zoneKey = null;
 		let ownerKey = null;
 		try {
 			zoneKey = foldKey(zoneName);
 			ownerKey = rrsetOwnerOf({ zone: zoneName, name: ownerName });
-		} catch {
+		} catch (err) {
+			if (err instanceof ZoneError) throw err;
 			zoneKey = null; // an unparseable name: the leaf reads nothing, the lib rules' derivation refuses the write
 		}
 		if (zoneKey !== null) {

@@ -22,8 +22,10 @@ import { compileAll } from "../../lib/compile-run.mjs";
 import { clearSnapshots } from "../../lib/state.mjs";
 
 /** The compile cadence (the r4 review's M11): the tick is a real DEBOUNCE with a maximum wait — a dirty zone compiles
- * once it has been quiet for `QUIET_MS`, and no later than `MAX_WAIT_MS` after its first unserved mark,
- * even under constant writes. So a sustained import compiles a zone at most once every 5 s (one serial bump, one zone
+ * once the writes have been quiet for `QUIET_MS`, and no later than `MAX_WAIT_MS` after the first unserved mark, even
+ * under constant writes. The quiet window is GLOBAL (DB4): one shared debounce over the org's writes, not one per
+ * zone — a mark on any zone stamps it, so a zone whose own writes stopped can still wait the full 5 s while another
+ * zone keeps being written. So a sustained import compiles a zone at most once every 5 s (one serial bump, one zone
  * version, one push to the org), not once per 250 ms poll. */
 const QUIET_MS = 250;
 /** The debounce's maximum wait: how long after a zone's first UNSERVED mark its compile may still be held off, quiet
@@ -39,9 +41,11 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
 /**
  * The tick the changed job runs: one pass when something changed — ONLY the zones the change announcements named
  * (the r3 review's M7.6; the full pass stays the authority at boot and on `recompile`) — and only when the DEBOUNCE
- * says so (the r4 review's M11): a dirty zone compiles once it has been quiet for `QUIET_MS`, and no later than
- * `MAX_WAIT_MS` after its first UNSERVED mark — so a burst of writes coalesces into one compile a quiet 250 ms
- * later, and a sustained import cannot compile more often than once every 5 s. The dirty state is cleared only when a
+ * says so (the r4 review's M11): a dirty zone compiles once the writes have been quiet for `QUIET_MS`, and no later
+ * than `MAX_WAIT_MS` after the first UNSERVED mark — the quiet window is GLOBAL (DB4), one shared debounce over the
+ * org's writes rather than one per zone, so a zone whose own writes stopped can still wait the full 5 s while another
+ * zone keeps being written. A burst of writes coalesces into one compile a quiet 250 ms later, and a sustained import
+ * cannot compile more often than once every 5 s. The dirty state is cleared only when a
  * pass SUCCEEDS: a pass that rejects (a store not ready, an apply that throws) stays dirty and is retried by the next
  * tick, at most one retry every `RETRY_MS` while it keeps failing, the failure logged (the r3 review's S-new-5 —
  * the old tick cleared the flag first, so a failed pass waited for the next record write). A zone the pass REPORTS
