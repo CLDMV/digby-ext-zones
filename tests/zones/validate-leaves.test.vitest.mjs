@@ -25,7 +25,8 @@
  *      them, never runs the rules with no store behind it (an rrset delete must fail, never be accepted).
  *   2. The unreadable stored record (rrset/validate.mjs's `priorKey` catch): a rename of a stored row whose own
  *      names do not parse skips the departing read — the lib rules decide with what they have (#59 nit).
- *   3. A zone write with no name reads nothing and the lib rules refuse it (the zone leaf's name branch, #59 nit).
+ *   3. A zone write with no name reads nothing and the lib rules refuse it (the zone leaf's name branch, #59 nit);
+ *      an rrset write with no names does the same (the rrset leaf's names branch, #59 part 3).
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -233,5 +234,27 @@ describe("the parse catch is fail closed — only a name-parse failure is swallo
 		} finally {
 			setWire(fakeWire);
 		}
+	});
+
+	it("an rrset write with no names reads nothing and the lib rules refuse it (the rrset leaf's names branch)", async () => {
+		let err;
+		try {
+			// Neither a zone nor a name reaches the leaf (a create with neither field): the names branch is skipped,
+			// nothing is read, and the lib rules refuse the write with their own answer.
+			await validateRrset({ op: "create", fields: { type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, BY);
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER, message: /an rrset names its zone/ });
+	});
+
+	it("an rrset write with a zone but no name is refused the same way (the names branch, the owner half)", async () => {
+		let err;
+		try {
+			await validateRrset({ op: "create", fields: { zone: "example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, BY);
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER, message: /an rrset needs a name/ });
 	});
 });
