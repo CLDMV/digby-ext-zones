@@ -99,19 +99,20 @@ export async function importZoneFile(text, options = {}, deps) {
 
 	// The merge first (R3), then the cap (R2) — the cap is about the merged file, before anything is read or written.
 	const { merged, warnings, lineOf } = mergeRrsets(parsed.rrsets, parsed.lines ?? []);
-	// THE STORED FORM (digby#61): the store holds each rrset's records as canonical presentation strings, so the
-	// reader's parsed values become them here — through the same normalize the validate leaf applies (normalizeValue,
-	// never a second formatter), so the diff's compare and the writes work on exactly the strings the store carries.
-	// The zone value's soa stays parsed: it is a value with names and numbers, no bytes.
-	for (const rrset of merged) {
-		rrset.records = rrset.records.map((value) => normalizeValue(rrset.type, value, { zone: zoneName, owner: rrset.name }));
-	}
 	if (merged.length > IMPORT_RRSET_CAP) {
 		refuse(
 			ZoneErrorCode.IMPORT_TOO_LARGE,
 			`the file carries ${merged.length} rrsets; the import cap is ${IMPORT_RRSET_CAP} until digby#58 lifts it`,
 			{ zone: zoneName, field: "text" }
 		);
+	}
+	// THE STORED FORM (digby#61): the store holds each rrset's records as canonical presentation strings, so the
+	// reader's parsed values become them here — through the same normalize the validate leaf applies (normalizeValue,
+	// never a second formatter), so the diff's compare and the writes work on exactly the strings the store carries.
+	// The zone value's soa stays parsed: it is a value with names and numbers, no bytes. Below the cap (R2) — a file
+	// past the cap is refused before any per-record work.
+	for (const rrset of merged) {
+		rrset.records = rrset.records.map((value) => normalizeValue(rrset.type, value, { zone: zoneName, owner: rrset.name }));
 	}
 
 	const current = await deps.zoneOf(zoneName);

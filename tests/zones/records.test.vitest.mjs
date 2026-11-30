@@ -310,11 +310,11 @@ describe("rule: the derived keys fold the zone (the r2 review's S1 — case is o
 	});
 });
 
-describe("rule: a type change re-checks the stored rdata against the NEW type (the r2 review's S2, digby#61)", () => {
+describe("rule: a type change re-checks the stored rdata against the NEW type (the r2 review's S2 + M1, digby#61)", () => {
 	it("RED — an A rrset cannot become a CNAME carrying its A rdata: the stored strings are parsed with the CURRENT type, then formatted as the new type", () => {
 		// The fake wire's formatter accepts anything, so this proof swaps in one that answers as the real codec does —
 		// a parsed A value formatted as a CNAME is a refusal (the real codec's verdict is the wire suites',
-		// tests/zones/rdata.test.vitest.mjs drives A→TXT and MX→TXT on the real wire).
+		// tests/zones/rdata.test.vitest.mjs drives A→TXT and MX→TXT on the real wire, unit AND composed).
 		setWire({ ...fakeWire, rdata: { ...fakeWire.rdata, format: (type, value) => (type === TYPE.A && value?.address ? "formatted" : (() => { throw new FakeWireError("BAD_RDATA", "not an A value"); })()) } });
 		try {
 			expectRefusal(
@@ -326,9 +326,26 @@ describe("rule: a type change re-checks the stored rdata against the NEW type (t
 		}
 	});
 
-	it("the stored strings that fit the new type ride it as the canonical strings they are", () => {
+	it("RED — the rule keys on the TYPE CHANGING, not on the records being absent: records element-wise the stored ones ride the re-check (the shape record.set's merge sends, the r2 review's M1)", () => {
+		// record.set merges the stored row into the write, so fields.records IS the stored records — the leaf-merge
+		// shape the r1 rule (keyed on records === undefined) missed. The same refusal fires with the stored records
+		// riding the write.
+		const out = { ...rrsetRow() };
+		setWire({ ...fakeWire, rdata: { ...fakeWire.rdata, format: (type, value) => (type === TYPE.A && value?.address ? "formatted" : (() => { throw new FakeWireError("BAD_RDATA", "not an A value"); })()) } });
+		try {
+			expectRefusal(
+				() => validateRrsetWrite({ op: "update", fields: { type: TYPE.CNAME, records: out.records } }, out, by(), store([zoneRow()], [out])),
+				ZoneErrorCode.BAD_RECORD
+			);
+		} finally {
+			setWire(fakeWire);
+		}
+	});
+
+	it("an update that names the SAME type and no records writes no records field — the stored ones stand untouched", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { type: TYPE.A } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]));
-		expect(out.fields.records).toEqual(["192.0.2.1"]);
+		expect(out.fields.records).toBeUndefined();
+		expect(out.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|manual`);
 	});
 });
 

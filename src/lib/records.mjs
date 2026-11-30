@@ -501,16 +501,25 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// rrset's (zone, owner) alone (the r3 review's M7.1) — the folded key the owner-group reads and the owner-local
 	// preview go by.
 	if (!isDelete) {
-		// A type change re-checks the rdata against the NEW type (the r2 review's S2): an A rrset cannot become a
-		// CNAME carrying its A rdata. Since digby#61 the stored records are canonical presentation STRINGS, so a
-		// change that rides them parses them with the CURRENT type first (parseStoredRrset) and then formats each
-		// parsed value as the new type (normalizeValue) — A→TXT and MX→TXT are refused BAD_RECORD, exactly the
-		// refusals the data earned when it was written, and any other re-check runs as before. A write that names
-		// records of its own is normalized as the (new) type's, whatever the change.
-		const ridesStored = out.type !== undefined && out.records === undefined && Array.isArray(current?.records);
+		// A type change re-checks the rdata against the NEW type (the r2 review's S2, the r3 review's M3): the
+		// stored records — whether they ride the write because it names none, or because its records are
+		// element-wise the stored ones (record.set MERGES the stored row into the write, so fields.records IS the
+		// stored records; a direct by-id update can carry them too) — are parsed with the CURRENT type first
+		// (parseStoredRrset) and then formatted as the new type (normalizeValue): A→TXT and MX→TXT are refused
+		// BAD_RECORD, exactly the refusals the data earned when it was written. The rule keys on the TYPE
+		// CHANGING, never on the records being absent — keyed on absence, the leaf's merge would re-normalize the
+		// stored strings as the new type and accept the change (the r2 review's M1: "192.0.2.1" is a valid bare
+		// TXT word). A write that supplies DIFFERENT records together with the change normalizes those as the new
+		// type, as before — and so does every write that does not change the type.
+		const typeChanged = out.type !== undefined && out.type !== current?.type;
+		const ridesStored =
+			typeChanged &&
+			Array.isArray(current?.records) &&
+			(out.records === undefined ||
+				(Array.isArray(out.records) && out.records.length === current.records.length && out.records.every((value, i) => value === current.records[i])));
 		if (ridesStored) {
 			const ctx = { zone: out.zone ?? merged.zone, owner: out.name };
-			const parsed = parseStoredRrset({ zone: merged.zone, name: merged.name, type: current.type, records: current.records }).records;
+			const parsed = parseStoredRrset({ zone: merged.zone, name: merged.name, type: current.type, records: out.records ?? current.records }).records;
 			out.records = parsed.map((value) => normalizeValue(out.type, value, ctx));
 		} else if (out.records !== undefined) {
 			out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone ?? merged.zone, owner: out.name });

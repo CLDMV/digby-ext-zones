@@ -35,9 +35,10 @@ import "../helpers/real-wire.mjs";
 import { describe, expect, it } from "vitest";
 import { compileAll } from "../../src/lib/compile-run.mjs";
 import { checkZone } from "../../src/lib/check.mjs";
+import { exportZone } from "../../src/lib/export.mjs";
 import { normalizeValue, parseStoredRrset, validateRrsetWrite, SELF_MODULE } from "../../src/lib/records.mjs";
 import { foldKey } from "../../src/lib/compiler.mjs";
-import { parseRdata, TYPE } from "../../src/lib/codec.mjs";
+import { isWireError, parseRdata, TYPE } from "../../src/lib/codec.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -100,7 +101,7 @@ describe("parseStoredRrset — the one conversion from the stored strings (pure,
 describe("the canonical form — idempotence for every stored-fixture type, text and value form (S3)", () => {
 	const CASES = [
 		[TYPE.TXT, '"hello world" "say \\"hi\\"" "trailing space "', { strings: [enc("hello world"), enc('say "hi"'), enc("trailing space ")] }],
-		[TYPE.CAA, '0 issue "letsencrypt.org"', { flags: 0, tag: "issue", value: enc("letsencrypt.org") }],
+		[TYPE.CAA, '0 issue "ca.example.net"', { flags: 0, tag: "issue", value: enc("ca.example.net") }],
 		[TYPE.SSHFP, "1 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF", { algorithm: 1, fpType: 2, fingerprint: hex("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF") }],
 		[TYPE.TLSA, "3 1 1 DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF", { usage: 3, selector: 1, matchingType: 1, data: hex("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF") }],
 		[65534, "\\# 4 DEADBEEF", { data: hex("DEADBEEF") }]
@@ -126,7 +127,7 @@ describe("the canonical form — idempotence for every stored-fixture type, text
 	});
 });
 
-describe("the type change re-checks the stored strings against the NEW type (the review's R3/M3)", () => {
+describe("the type change re-checks the stored strings against the NEW type (the review's R3/M3 + the r2 review's M1)", () => {
 	it("RED — an A rrset cannot become a TXT carrying its A rdata: refused BAD_RECORD on the real wire", () => {
 		try {
 			validateRrsetWrite({ op: "update", fields: { name: "gw.example.com.", type: TYPE.TXT } }, row(), by(), {});
@@ -149,12 +150,83 @@ describe("the type change re-checks the stored strings against the NEW type (the
 		}
 	});
 
-	it("the stored strings that DO fit the new type ride it: an A→A change re-stores the canonical string, a value-form row rides too", () => {
+	it("RED — the rule keys on the TYPE CHANGING, not on the records being absent: the leaf-merge shape (fields.records IS the stored records) refuses too (the r2 review's M1)", () => {
+		// record.set merges the stored row into the write, so the write's records ARE the stored ones — the shape
+		// the composed record.set probe sends, and the shape the r1 rule (keyed on records === undefined) missed.
+		const a = row();
+		try {
+			validateRrsetWrite({ op: "update", fields: { name: "gw.example.com.", type: TYPE.TXT, records: a.records } }, a, by(), {});
+			throw new Error("expected a BAD_RECORD refusal, got none");
+		} catch (err) {
+			expect(err.code).toBe(ZoneErrorCode.BAD_RECORD);
+			expect(String(err.message)).toContain("not a value the wire can carry");
+		}
+		const mx = row({ name: "mail.example.com.", type: TYPE.MX, records: ["10 mail.example.com."] });
+		try {
+			validateRrsetWrite({ op: "update", fields: { name: "mail.example.com.", type: TYPE.TXT, records: mx.records } }, mx, by(), {});
+			throw new Error("expected a BAD_RECORD refusal, got none");
+		} catch (err) {
+			expect(err.code).toBe(ZoneErrorCode.BAD_RECORD);
+		}
+	});
+
+	it("a write that supplies DIFFERENT records with the change normalizes those as the new type (the positive pair)", () => {
+		const out = validateRrsetWrite({ op: "update", fields: { name: "gw.example.com.", type: TYPE.TXT, records: ["hello"] } }, row(), by(), {});
+		expect(out.fields.records).toEqual(['"hello"']);
+		const outValues = validateRrsetWrite({ op: "update", fields: { name: "gw.example.com.", type: TYPE.TXT, records: [{ strings: [enc("second form")] }] } }, row(), by(), {});
+		expect(outValues.fields.records).toEqual(['"second form"']);
+	});
+
+	it("an update that names the SAME type and no records writes no records field — the stored ones stand untouched", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { type: TYPE.A } }, row(), by(), {});
-		expect(out.fields.records).toEqual(["192.0.2.1"]);
-		const valueRow = row({ records: [{ address: "192.0.2.3" }] });
-		const outValue = validateRrsetWrite({ op: "update", fields: { type: TYPE.A } }, valueRow, by(), {});
-		expect(outValue.fields.records).toEqual(["192.0.2.3"]);
+		expect(out.fields.records).toBeUndefined();
+	});
+});
+
+describe("the exporter prints a string record only after the wire re-validates it (the r2 review's M2 — the digby#37 hole stays closed)", () => {
+	const ZONE = { name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 300 };
+
+	it("a newline in a string record cannot smuggle an extra RR into the export — refused BAD_RECORD", () => {
+		try {
+			exportZone(ZONE, [{ name: "www.example.com.", type: TYPE.A, records: ["192.0.2.1\nevil.example.com. 300 IN A 203.0.113.66"] }]);
+			throw new Error("expected a BAD_RECORD refusal, got none");
+		} catch (err) {
+			expect(err.code).toBe(ZoneErrorCode.BAD_RECORD);
+			expect(isWireError(err.cause)).toBe(true);
+		}
+	});
+
+	it("a string the type refuses — \"not-an-ip\" on an A rrset — is refused BAD_RECORD, the wire failure as cause", () => {
+		try {
+			exportZone(ZONE, [{ name: "www.example.com.", type: TYPE.A, records: ["not-an-ip"] }]);
+			throw new Error("expected a BAD_RECORD refusal, got none");
+		} catch (err) {
+			expect(err.code).toBe(ZoneErrorCode.BAD_RECORD);
+			expect(isWireError(err.cause)).toBe(true);
+			expect(String(err.message)).toContain("does not format");
+		}
+	});
+
+	it("a `;` in a string record cannot inject a comment — the parse strips it, exactly as the reader does", () => {
+		// A bare `;` starts a comment in the master-file rdata grammar, so parseRdata strips it (the reader accepts
+		// the same text and stores "192.0.2.1"): the refusal shape would refuse rdata the reader itself accepts.
+		// The hole is closed the same way — nothing of the comment reaches the text, and the line is the record's
+		// canonical form alone.
+		const out = exportZone(ZONE, [{ name: "www.example.com.", type: TYPE.A, records: ["192.0.2.1 ; hidden"] }]);
+		expect(out).toContain("www A 192.0.2.1\n");
+		expect(out).not.toContain("hidden");
+	});
+
+	it("a canonical string parses and formats back to itself — get() rows export unchanged (A, TXT, generic)", () => {
+		const out = exportZone(ZONE, [
+			{ name: "www.example.com.", type: TYPE.A, records: ["192.0.2.1"] },
+			{ name: "txt.example.com.", type: TYPE.TXT, records: ['"hello world" "say \\"hi\\""'], },
+			{ name: "gen.example.com.", type: 65534, records: ["\\# 4 DEADBEEF"] }
+		]);
+		expect(out).toContain("www A 192.0.2.1");
+		// One multi-string record (one line); the strings quoted and escaped exactly as the codec formats.
+		expect(out).toContain('txt TXT "hello world" "say \\"hi\\""');
+		expect(out).toContain("gen TYPE65534 \\# 4 DEADBEEF");
 	});
 });
 

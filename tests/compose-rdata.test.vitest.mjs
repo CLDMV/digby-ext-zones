@@ -25,8 +25,14 @@
  *     the compiled snapshot holds the parsed values the reader's parse holds;
  *   - T2 (the review's R5) — the export re-parses to the input's merged rrsets, rrset for rrset, the SOA compared
  *     WITHOUT its serial (the export inlines the compiled serial over the file's);
- *   - T3 — the same zone written once with value-form records and once with text: the stored strings are identical,
- *     and a zone compiled from strings carries the same fingerprint as the same zone compiled from values;
+ *   - T3 — the same zone written once with value-form records and once with NON-CANONICAL text (the r2 review's
+ *     S-a: lower-case hex, a split `#` hex, an unquoted CAA value, an A carried as the generic `#` form): the
+ *     stored strings are identical, and a zone compiled from strings carries the same fingerprint as the same
+ *     zone compiled from values;
+ *   - M1 (the r2 review's must-fix) — a type change through record.set re-checks the stored strings against the
+ *     NEW type: `record.set({ id, type: TXT })` on an A rrset and on an MX rrset is refused BAD_RECORD with the
+ *     rows unchanged (record.set merges the stored row into the write, so the rule keys on the TYPE CHANGING,
+ *     never on the records being absent), and a change that supplies new valid TXT records is accepted;
  *   - the design's follow-ups: record.set answers strings and a ttl-only write moves none of them, the record
  *     history holds readable strings after a TXT change, and the zone's soa round-trips the JSON store as parsed.
  *
@@ -179,13 +185,26 @@ describe("T3 — value form and text form store the same strings, and compile to
 	const GEN = hex("DEADBEEF");
 	const VALUES = [
 		{ name: "txt.forms.example.com.", type: TYPE.TXT, records: [{ strings: [enc("hello world"), enc('say "hi"'), enc("trailing space ")] }] },
-		{ name: "caa.forms.example.com.", type: TYPE.CAA, records: [{ flags: 0, tag: "issue", value: enc("letsencrypt.org") }] },
+		{ name: "caa.forms.example.com.", type: TYPE.CAA, records: [{ flags: 0, tag: "issue", value: enc("ca.example.net") }] },
 		{ name: "ssh.forms.example.com.", type: TYPE.SSHFP, records: [{ algorithm: 1, fpType: 2, fingerprint: FINGERPRINT }] },
 		{ name: "tlsa.forms.example.com.", type: TYPE.TLSA, records: [{ usage: 3, selector: 1, matchingType: 1, data: FINGERPRINT }] },
+		{ name: "a.forms.example.com.", type: TYPE.A, records: [{ address: "192.0.2.1" }] },
 		{ name: "gen.forms.example.com.", type: 65534, records: [{ data: GEN }] }
 	];
+	// The TEXT form writes NON-CANONICAL spellings (the r2 review's S-a): the wire's own format output is already
+	// canonical, so writing it back proves nothing about spelling drift. Each spelling normalizes to exactly the
+	// string the value-form write stored — the review's idempotence table: lower-case hex, a split `#` hex, an
+	// unquoted CAA value, and an A record carried as the RFC 3597 generic form.
+	const SPELLINGS = {
+		"txt.forms.example.com.": ['"hello world" "say \\"hi\\"" "trailing space "'], // one multi-string record, the canonical text (a TXT record tokenizes per string)
+		"caa.forms.example.com.": ["0 issue ca.example.net"], // the value unquoted
+		"ssh.forms.example.com.": ["1 2 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"], // lower-case hex
+		"tlsa.forms.example.com.": ["3 1 1 deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"], // lower-case hex
+		"a.forms.example.com.": ["\\# 4 C0000201"], // the A record as the generic form
+		"gen.forms.example.com.": ["\\# 4 de adbe ef"] // split hex, lower-case
+	};
 
-	it("writes the same content as values and as text — the stored strings are identical", async () => {
+	it("writes the same content as values and as non-canonical text — the stored strings are identical", async () => {
 		await t.api.zones.record.set({ name: "forms.example.com.", kind: "primary", soa: { mname: "ns1.forms.example.com.", rname: "hostmaster.forms.example.com.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 300 }, defaultTtl: 300 });
 		await t.api.zones.record.set({ zone: "forms.example.com.", name: "forms.example.com.", type: TYPE.NS, records: [{ target: "ns1.forms.example.com." }] });
 		// The value form: the structured rdata the reader parses to.
@@ -201,12 +220,11 @@ describe("T3 — value form and text form store the same strings, and compile to
 			const made = asValues.rrsets.find((x) => x.id === ids[rrset.name]);
 			for (const record of made.records) expect(typeof record).toBe("string");
 		}
-		// The text form: the canonical presentation text of the same values — what the wire formats. Equal data
-		// normalizes to the stored strings, so the write is a no-op change: the store answers applied or noop, and
-		// the row carries the same strings either way.
+		// The text form: NON-CANONICAL spellings of the same data (S-a). Equal data normalizes to the stored
+		// strings, so the write is a no-op change: the store answers applied or noop, and the row carries the same
+		// strings either way.
 		for (const rrset of VALUES) {
-			const text = rrset.records.map((v) => formatRdata(rrset.type, v));
-			const again = await t.api.zones.record.set({ zone: "forms.example.com.", name: rrset.name, type: rrset.type, records: text });
+			const again = await t.api.zones.record.set({ zone: "forms.example.com.", name: rrset.name, type: rrset.type, records: SPELLINGS[rrset.name] });
 			expect(["applied", "noop"]).toContain(again.status);
 			const row = (await t.api.zones.get("forms.example.com.")).rrsets.find((x) => x.id === ids[rrset.name]);
 			expect(row.records).toEqual(asValues.rrsets.find((x) => x.id === ids[rrset.name]).records);
@@ -226,6 +244,34 @@ describe("T3 — value form and text form store the same strings, and compile to
 		expect(fromStrings.fingerprint).toBe(fromValues.fingerprint);
 		// And the stored strings normalize to themselves — the canonical form is stable (the real wire's idempotence).
 		for (const row of got.rrsets) expect(row.records.map((s) => normalizeValue(row.type, s))).toEqual(row.records);
+	});
+});
+
+describe("M1 — a type change through record.set re-checks the stored strings against the NEW type (the r2 review's M1)", () => {
+	it("RED — record.set({ id, type: TXT }) on an A rrset and on an MX rrset is refused BAD_RECORD, the stored rows unchanged", async () => {
+		// record.set MERGES the stored row into the write, so the write's records ARE the stored strings — the
+		// shape the r1 rule (keyed on records === undefined) missed: "192.0.2.1" is a valid bare TXT word, and so
+		// is "10 mail…", so the merge path re-normalized the stored strings as the new type and accepted the
+		// change. The rule keys on the type changing.
+		const a = await t.api.zones.record.set({ zone: "forms.example.com.", name: "tc-a.forms.example.com.", type: TYPE.A, records: ["192.0.2.1"] });
+		expect(a.status).toBe("applied");
+		const mx = await t.api.zones.record.set({ zone: "forms.example.com.", name: "tc-mx.forms.example.com.", type: TYPE.MX, records: ["10 mail.forms.example.com."] });
+		expect(mx.status).toBe("applied");
+		await expect(t.api.zones.record.set({ id: a.record.id, type: TYPE.TXT })).rejects.toMatchObject({ code: "BAD_RECORD" });
+		await expect(t.api.zones.record.set({ id: mx.record.id, type: TYPE.TXT })).rejects.toMatchObject({ code: "BAD_RECORD" });
+		// The stored rows are unchanged: still A and MX, still their canonical strings.
+		const got = await t.api.zones.get("forms.example.com.");
+		expect(got.rrsets.find((x) => x.id === a.record.id)).toMatchObject({ type: TYPE.A, records: ["192.0.2.1"] });
+		expect(got.rrsets.find((x) => x.id === mx.record.id)).toMatchObject({ type: TYPE.MX, records: ["10 mail.forms.example.com."] });
+	});
+
+	it("a type change that supplies NEW valid TXT records is accepted (the positive pair)", async () => {
+		const a = await t.api.zones.record.set({ zone: "forms.example.com.", name: "tc-pos.forms.example.com.", type: TYPE.A, records: ["192.0.2.3"] });
+		expect(a.status).toBe("applied");
+		const out = await t.api.zones.record.set({ id: a.record.id, type: TYPE.TXT, records: ["hello"] });
+		expect(out.status).toBe("applied");
+		const row = (await t.api.zones.get("forms.example.com.")).rrsets.find((x) => x.id === a.record.id);
+		expect(row).toMatchObject({ type: TYPE.TXT, records: ['"hello"'] });
 	});
 });
 

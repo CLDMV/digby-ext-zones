@@ -99,13 +99,13 @@ describe("delegation — every named export routes to its self.wire.* leaf", () 
 	});
 
 	it("parseRdata -> wire.rdata.parse (a round trip, digby#61: the value formats back to the very text)", () => {
-		expect(parseRdata(fakeTYPE.A, "10.0.0.1")).toEqual({ fake: "10.0.0.1" });
-		expect(lastCall()).toEqual({ leaf: "rdata.parse", args: [fakeTYPE.A, "10.0.0.1"] });
+		expect(parseRdata(fakeTYPE.A, "192.0.2.1")).toEqual({ fake: "192.0.2.1" });
+		expect(lastCall()).toEqual({ leaf: "rdata.parse", args: [fakeTYPE.A, "192.0.2.1"] });
 	});
 
 	it("formatRdata -> wire.rdata.format (a parsed value's fake text rides back; any other value renders as before)", () => {
-		expect(formatRdata(fakeTYPE.A, { fake: "10.0.0.1" })).toBe("10.0.0.1");
-		expect(lastCall()).toEqual({ leaf: "rdata.format", args: [fakeTYPE.A, { fake: "10.0.0.1" }] });
+		expect(formatRdata(fakeTYPE.A, { fake: "192.0.2.1" })).toBe("192.0.2.1");
+		expect(lastCall()).toEqual({ leaf: "rdata.format", args: [fakeTYPE.A, { fake: "192.0.2.1" }] });
 		expect(formatRdata(fakeTYPE.TXT, { strings: ["x"] })).toBe(`rdata(${fakeTYPE.TXT}, {"strings":["x"]})`);
 	});
 
