@@ -15,16 +15,17 @@
 /**
  * @fileoverview The record model's composed suite: the REAL production boot over the REAL store — `composeTestHost`
  * with the structured-store orchestrator composed and its memory backend selected, the `zone`/`rrset` record types
- * declared in the manifest, their validate leaves composed under the shared `records` namespace, and the root leaf's
- * debounce on `data:changed` live. Nothing is stubbed: the leaves run as this package (host standing through `t.api`),
- * a peer's direct write runs as the probe (`t.run`), and the debounced compile fires the way the host scheduler fires
- * any job (`t.scheduler.run` — the harness owns the clock, so the serial's persistence is asserted deterministically,
- * never by waiting on real time).
+ * declared in the manifest, their validate leaves composed under the shared `records` namespace, and the pinned
+ * compile jobs live. Nothing is stubbed: the leaves run as this package (host standing through `t.api`), a peer's
+ * direct write runs as the probe (`t.run`), and the compile pass is FIRED BY NAME through `t.scheduler.run` — the
+ * harness owns the clock, so the serial's persistence is asserted deterministically, never by waiting on real time.
  *
  * The red proofs the unit suite cannot give live here: a source write from a module that does not own it is refused by
- * the real apply (the probe's `records.apply`, its `by.module` the probe's), and the CNAME exclusivity refuses through
- * the real codec the boot captured. The serial flow is end to end: writes → `data:changed` → the debounce job → the
- * persisted compile → the serial stored on the zone record.
+ * the real apply (the probe's `records.apply`, its `by.module` the probe's), the CNAME exclusivity refuses through the
+ * real codec the boot captured, a signed-in caller's change persists the serial (the pass runs from the pinned job, not
+ * under the caller — the r2 review's M1), a manual override is stored BESIDE the sourced row it overrides (the r2
+ * review's M2, through the machines owner stand-in), and a peer's case-twin zone is refused by the folded unique key
+ * (the r2 review's S1).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -33,21 +34,35 @@ import { self } from "@cldmv/rummage/runtime";
 import { UUID } from "@cldmv/rummage/uuid";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { writeMachinesStandin, removeMachinesStandin } from "./helpers/machines-standin.mjs";
 
 // The store orchestrator, by directory: production composes it from the app's module list (the framework's record
 // apply opens the declaring extension's partition), not from this package's dependencies — the harness takes a package
 // dir the same way it takes a name.
 const req = createRequire(import.meta.url);
 const storeDir = path.join(path.dirname(req.resolve("@cldmv/rummage/package.json")), "packages", "rummage-ext-store");
+const machinesDir = writeMachinesStandin();
+
+/** The compile job the root leaf pinned at activate — the harness fires it by name. */
+const CHANGED_JOB = "digby-ext-zones.compile.changed";
+
+/** A signed-in caller, the shape the records apply sees through `t.as(...).run`. */
+const ADA = { sub: "p_ada", email: "ada@acme.test", deviceId: "d_ada", isAdmin: true, roles: [] };
 
 let t;
 beforeAll(async () => {
-	t = await composeTestHost({ ext: new URL("..", import.meta.url), packages: [storeDir], store: "memory", app: "digby" });
+	t = await composeTestHost({ ext: new URL("..", import.meta.url), packages: [storeDir, machinesDir], store: "memory", app: "digby" });
 }, 300_000);
-afterAll(() => t?.close());
+afterAll(() => {
+	t?.close();
+	removeMachinesStandin(machinesDir);
+});
 
 const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 const APEX_NS = { zone: "example.", name: "example.", type: 2, records: [{ target: "ns1.example." }] };
+
+/** Fire the compile pass by name and wait for it — the deterministic trigger the debounce's tick serves. */
+const compileNow = () => t.scheduler.run(CHANGED_JOB);
 
 describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	it("creates a zone record through record.set and answers it through list/get", async () => {
@@ -108,6 +123,63 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(caught.answer).toBe(true);
 	});
 
+	it("the machines owner stand-in stores its sourced rrset (the rules admit the owner's write), and a manual override is stored BESIDE it (the r2 review's M2)", async () => {
+		const machinesRow = await t.api.machines.apply({
+			recordType: "rrset",
+			op: "create",
+			id: UUID.TB().toString(),
+			fields: { zone: "example.", name: "override.example.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.10" }], comment: null, source: "machines" }
+		});
+		expect(machinesRow.status).toBe("applied");
+		// The manual override at the same (zone, name, type, view): a DIFFERENT unique key now — the store holds both.
+		const manual = await t.api.zones.record.set({ zone: "example.", name: "override.example.", type: 1, records: [{ address: "10.0.0.11" }] });
+		expect(manual.status).toBe("applied");
+		expect(manual.record.id).not.toBe(machinesRow.record.id);
+		const got = await t.api.zones.get("example.");
+		const rows = got.rrsets.filter((r) => r.name === "override.example.");
+		expect(rows).toHaveLength(2);
+		expect(rows.map((r) => r.source).sort()).toEqual(["machines", "manual"]);
+		// And the compiled view serves the override: the compiler drops the sourced entry the manual one shadows.
+		const snap = await t.api.zones.compile({ name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600 }, got.rrsets, null, {});
+		const served = snap.views.all.nodes["override.example."].rrsets[1];
+		expect(served.records).toEqual([{ address: "10.0.0.11" }]);
+		expect(served.source).toBe("manual");
+	});
+
+	it("RED — a signed-in client cannot rewrite, flip or tombstone a machines-sourced rrset; the owner still can (the r2 review's M3)", async () => {
+		const got = await t.api.zones.get("example.");
+		const row = got.rrsets.find((r) => r.name === "override.example." && r.source === "machines");
+		const attempt = (mutation) =>
+			t.as(ADA).run(async () => {
+				try {
+					return await self.host.records.client.apply(mutation);
+				} catch (e) {
+					return { err: String(e?.code ?? e) };
+				}
+			});
+		expect((await attempt({ recordType: "rrset", op: "update", id: row.id, fields: { records: [{ address: "6.6.6.6" }] } })).err).toBe("BAD_SOURCE");
+		expect((await attempt({ recordType: "rrset", op: "update", id: row.id, fields: { source: "manual", records: [{ address: "6.6.6.6" }] } })).err).toBe("BAD_SOURCE");
+		expect((await attempt({ recordType: "rrset", op: "delete", id: row.id })).err).toBe("BAD_SOURCE");
+		// The owner's own write still lands.
+		const owner = await t.api.machines.apply({ recordType: "rrset", op: "update", id: row.id, fields: { comment: "the fleet's record" } });
+		expect(owner.status).toBe("applied");
+	});
+
+	it("RED — a peer's zone that differs only by case is refused by the folded unique key; the compile reads one zone (the r2 review's S1)", async () => {
+		const caught = await t.run(async () => {
+			try {
+				await self.host.records.apply({ recordType: "zone", op: "create", id: UUID.TB().toString(), fields: { name: "EXAMPLE.", kind: "primary", soa: SOA, disabled: false } });
+				return { refused: false };
+			} catch (e) {
+				return { refused: true, code: e?.code ?? String(e), field: e?.field ?? null };
+			}
+		});
+		expect(caught.refused).toBe(true);
+		expect(caught.field).toBe("key");
+		const listed = await t.api.zones.list();
+		expect(listed.filter((z) => z.name.toLowerCase() === "example.")).toHaveLength(1);
+	});
+
 	it("RED — CNAME exclusivity refuses through the real codec, per view", async () => {
 		const caught = await t.api.zones.record.set({ zone: "example.", name: "gw.example.", type: 5, records: ["other.example."] }).catch((err) => err);
 		expect(caught.code).toBe("CNAME_COEXISTENCE");
@@ -134,26 +206,68 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		}
 	});
 
-	it("the debounced compile persists the serial: writes announce their change, the pass runs, and the serial lands on the zone record", async () => {
-		// The writes above announced data:changed; the debounce (250 ms) runs the pass. The zone record carried no
-		// serial until the first compile wrote one — wait for it, whichever side of the poll the timer is on.
+	it("the pinned compile persists the serial: a write marks the state dirty, the fired tick runs the pass, and the serial lands on the zone record", async () => {
+		// The writes above announced data:changed and marked the state dirty; the tick (the debounce and its maximum
+		// wait) is fired BY NAME — the harness owns the clock, so this is deterministic.
+		await compileNow();
 		const serialOf = async () => (await t.api.zones.get("example.")).serial;
-		await expect.poll(serialOf, { timeout: 10_000, interval: 25 }).toEqual(expect.any(Number));
 		const first = await serialOf();
+		expect(first).toEqual(expect.any(Number));
 		// A content change bumps it by one (the date policy's same-day step).
 		await t.api.zones.record.set({ zone: "example.", name: "gw.example.", type: 1, records: [{ address: "10.0.0.3" }] });
-		await expect.poll(serialOf, { timeout: 10_000, interval: 25 }).toBe(first + 1);
+		await compileNow();
+		expect(await serialOf()).toBe(first + 1);
 		// A comment-only write does not: the compile's content fingerprint excludes comments (compiler.mjs).
 		await t.api.zones.record.set({ zone: "example.", name: "gw.example.", type: 1, comment: "the gateway", records: [{ address: "10.0.0.3" }] });
-		await new Promise((resolve) => setTimeout(resolve, 500)); // wait out the debounce, then confirm no bump
+		await compileNow();
 		expect(await serialOf()).toBe(first + 1);
+		// And the fingerprint travelled with the serial: the stored record carries both.
+		const zone = await t.api.zones.get("example.");
+		expect(typeof zone.fingerprint).toBe("string");
+		expect(zone.fingerprint.length).toBeGreaterThan(0);
 	});
 
-	it("recompile runs the same pass on demand and reports every zone", async () => {
+	it("a signed-in caller's change persists the serial — the r1 K1 probe's green twin: the pass runs from the pinned job, not under the caller (the r2 review's M1)", async () => {
+		const serialOf = async () => (await t.api.zones.get("example.")).serial;
+		const before = await serialOf();
+		// The write the r1 review's K1 probe made: a client rrset create through the framework's client path, by a
+		// signed-in caller. The data:changed listener runs under that caller — but it only marks the state dirty; the
+		// pass runs from the job pinned at activate (no caller), so its serial write is admitted.
+		const w = await t.as(ADA).run(async () => {
+			try {
+				return await self.host.records.client.apply({ recordType: "rrset", op: "create", id: UUID.TB().toString(), fields: { zone: "example.", name: "callerset.example.", type: 1, records: [{ address: "10.0.0.1" }] } });
+			} catch (e) {
+				return { err: String(e?.code ?? e?.message ?? e) };
+			}
+		});
+		expect(w.err).toBeUndefined();
+		await compileNow();
+		expect(await serialOf()).toBe(before + 1);
+		// A client can still not write the serial itself — the record apply refuses the write at its gate before the
+		// rules ever see it (PERMISSION_DENIED; the r1 review's K1 probe logged the same); the server-written rule's
+		// client clause guards the relaying paths, proven at unit level (tests/zones/records.test.vitest.mjs).
+		const job = await t.as(ADA).run(async () => {
+			try {
+				return await self.host.records.client.apply({ recordType: "zone", op: "update", id: (await t.api.zones.get("example.")).id, fields: { serial: 1 } });
+			} catch (e) {
+				return { err: String(e?.code ?? e) };
+			}
+		});
+		expect(job.err).toBe("PERMISSION_DENIED");
+	});
+
+	it("recompile runs the same pass on demand and persists a pending change through its own write path", async () => {
+		const serialOf = async () => (await t.api.zones.get("example.")).serial;
+		const before = await serialOf();
+		// A content change the debounce has not necessarily run yet: the pass on demand persists the serial itself.
+		await t.api.zones.record.set({ zone: "example.", name: "gw.example.", type: 1, records: [{ address: "10.0.0.5" }] });
 		const out = await t.api.zones.recompile();
-		const entry = out.find((r) => r.zone === "example.");
-		expect(entry.ok).toBe(true);
-		expect(entry.changed).toBe(false); // the serial already stands
+		expect(out.find((r) => r.zone === "example.").ok).toBe(true);
+		await compileNow(); // whatever the tick still owed, it owes no more
+		expect(await serialOf()).toBe(before + 1);
+		// A second pass on demand: nothing left to write.
+		const again = await t.api.zones.recompile();
+		expect(again.find((r) => r.zone === "example.").changed).toBe(false);
 	});
 
 	it("a zone that is not stored answers null — and so does a name that is not one", async () => {

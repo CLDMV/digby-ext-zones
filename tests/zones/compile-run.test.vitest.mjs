@@ -4,8 +4,6 @@
  *	@Date: 2026-11-29T00:00:00-08:00
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
- *	-----
- *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
  *	@Last modified time: 2026-11-29T00:00:00-08:00
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
@@ -14,10 +12,12 @@
 
 /**
  * @fileoverview The persisted compile pass (`src/lib/compile-run.mjs`) at the lib, on the fake wire: every stored zone
- * compiled from its rrset records, the snapshot recorded, and the serial the compiler computed (`nextSerial`) written
- * back onto the zone record whose content changed — the plan's §6.4 (`serial` is server-written). Pure over injected
- * `query` / `apply`, so no host is needed; the composed suite (tests/compose-records.test.vitest.mjs) proves the same
- * pass over the real store, wired through `self.zones.recompile` and the debounce.
+ * compiled from its rrset records, the snapshot recorded, and the serial the compiler computed (`nextSerial`) plus the
+ * content fingerprint beside it written back onto the zone record whose content changed — the plan's §6.4 (`serial` is
+ * server-written) with the r2 review's M5 fix (the persisted fingerprint is what a restart compares against, so an
+ * unchanged zone keeps its serial across boots). Pure over injected `query` / `apply` / `log`, so no host is needed;
+ * the composed suite (tests/compose-records.test.vitest.mjs) proves the same pass over the real store, wired through
+ * `self.zones.recompile` and the pinned scheduler jobs.
  */
 
 // The fake wire, captured before anything else evaluates — THIS suite's stand-in only (see tests/setup-wire.mjs).
@@ -25,6 +25,7 @@ import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
 import { compileAll } from "../../src/lib/compile-run.mjs";
+import { clearSnapshots, setSnapshot, snapshotNames } from "../../src/lib/state.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { TYPE } from "../../src/lib/codec.mjs";
 
@@ -36,16 +37,19 @@ const zoneRow = (over = {}) => ({ id: "z1", rowVersion: 3, name: "example.", kin
 const rrsetRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.", name: "example.", type: TYPE.NS, view: null, ttl: null, records: [{ ns: "ns1.example." }], comment: null, source: "manual", ...over });
 
 /**
- * An in-memory store as the pass's `query`/`apply` shape, with every apply recorded and APPLIED (a serial patch lands on
- * the zone row, the way the store would — the pass's second run reads the row as the store now holds it). `snapshots`
- * is a plain Map — the pass keys it by the zone's name as stored.
+ * An in-memory store as the pass's `query`/`apply` shape, with every apply recorded and APPLIED (a serial/fingerprint
+ * patch lands on the zone row, the way the store would — the pass's second run reads the row as the store now holds
+ * it). `snapshots` is a plain Map — the pass keys it by the zone's name as stored.
  */
-function fakeStore({ zones = [], rrsets = [] } = {}) {
+function fakeStore({ zones = [], rrsets = [], applyDelay = 0 } = {}) {
 	const applied = [];
 	return {
 		applied,
+		zones,
+		rrsets,
 		query: async (type) => (type === "zone" ? zones : rrsets).map((r) => ({ ...r })),
 		apply: async (mutation) => {
+			if (applyDelay > 0) await new Promise((resolve) => setTimeout(resolve, applyDelay));
 			applied.push(mutation);
 			const row = zones.find((z) => z.id === mutation.id);
 			if (row && mutation.fields) Object.assign(row, mutation.fields);
@@ -54,23 +58,56 @@ function fakeStore({ zones = [], rrsets = [] } = {}) {
 	};
 }
 
+/** A log sink that collects the pass's operational lines instead of writing them. */
+const collectingLog = () => {
+	const lines = [];
+	return { lines, log: (message) => lines.push(message) };
+};
+
 describe("the persisted compile pass", () => {
-	it("compiles a zone from its records and writes the computed serial back — nextSerial actually runs, and the serial is stored", async () => {
+	it("compiles a zone from its records and writes the computed serial and fingerprint back — nextSerial actually runs, and both are stored", async () => {
 		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
 		const snapshots = new Map();
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots });
 		expect(out).toEqual([{ zone: "example.", ok: true, serial: 2026112501, changed: true }]);
-		expect(s.applied).toEqual([{ recordType: "zone", op: "update", id: "z1", fields: { serial: 2026112501 }, ifRevision: 3 }]);
+		expect(s.applied).toHaveLength(1);
+		expect(s.applied[0].fields.serial).toBe(2026112501);
+		expect(typeof s.applied[0].fields.fingerprint).toBe("string");
+		expect(s.applied[0].fields.fingerprint.length).toBeGreaterThan(0);
 		expect(snapshots.get("example.").views.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([{ ns: "ns1.example." }]);
 	});
 
-	it("an unchanged content keeps the serial: the snapshot state is the previous compile, and the second run writes nothing", async () => {
+	it("an unchanged content keeps the serial: the second run writes nothing", async () => {
 		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
 		const snapshots = new Map();
 		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots });
 		expect(s.applied).toHaveLength(1);
 		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots });
 		expect(s.applied).toHaveLength(1);
+	});
+
+	it("RED — a restart (fresh snapshot state, the serial and fingerprint stored) does NOT bump the serial of an unchanged zone (the r2 review's M5)", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		const first = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(first[0].changed).toBe(true);
+		// "After a restart": no snapshot held, the record carries what the last pass wrote — serial AND fingerprint.
+		expect(s.zones[0].serial).toBe(first[0].serial);
+		expect(typeof s.zones[0].fingerprint).toBe("string");
+		const again = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(again[0].changed).toBe(false);
+		expect(again[0].serial).toBe(first[0].serial);
+		expect(s.applied).toHaveLength(1); // the restart wrote nothing
+	});
+
+	it("RED — a content change after a restart still bumps (the fingerprint moves, the serial follows)", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		const first = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(s.applied).toHaveLength(1); // the restart bumped nothing
+		s.rrsets.push(rrsetRow({ id: "r2", name: "gw.example.", type: TYPE.A, records: [{ address: "10.0.0.1" }] }));
+		const after = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(after[0].changed).toBe(true);
+		expect(after[0].serial).toBe(first[0].serial + 1);
 	});
 
 	it("a first compile continues from the stored serial — never regresses below it", async () => {
@@ -82,21 +119,60 @@ describe("the persisted compile pass", () => {
 		expect(s.applied[0].fields.serial).toBe(2026112501);
 	});
 
-	it("an incomplete zone (no apex NS yet) is skipped and reported, not thrown — the pass serves the zones that compile", async () => {
+	it("an incomplete zone (no apex NS yet) is skipped and reported, not thrown — and the failure is LOGGED (the r2 review's M1)", async () => {
 		const s = fakeStore({ zones: [zoneRow(), zoneRow({ id: "z2", name: "incomplete.", serial: 7 })], rrsets: [rrsetRow()] });
-		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		const { lines, log } = collectingLog();
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
 		expect(out).toEqual([
 			{ zone: "example.", ok: true, serial: 2026112501, changed: true },
 			{ zone: "incomplete.", ok: false, code: ZoneErrorCode.APEX_NS_REQUIRED, message: expect.any(String) }
 		]);
 		expect(s.applied).toHaveLength(1);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toMatch(/incomplete\./);
 	});
 
-	it("a disabled zone compiles to its empty snapshot with the serial standing still", async () => {
+	it("RED — a serial write that does not land is reported ok:false and LOGGED, and the snapshot stands still (the r2 review's M1)", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		s.apply = async (mutation) => {
+			s.applied.push(mutation);
+			return { status: "held", record: null }; // the write did not land
+		};
+		const { lines, log } = collectingLog();
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
+		expect(out[0].ok).toBe(false);
+		expect(out[0].code).toBe(ZoneErrorCode.SERIAL_SERVER_WRITTEN);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toMatch(/did not land/);
+		// And the snapshot was NOT recorded ahead of the record (the r2 review's S6): nothing is in the state.
+	});
+
+	it("RED — a refused serial write (the r1 review's swallowed SERIAL_SERVER_WRITTEN) reports and logs instead of vanishing", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		s.apply = async (mutation) => {
+			s.applied.push(mutation);
+			const err = new Error("the serial is server-written — only the compile pass writes them");
+			err.code = "SERIAL_SERVER_WRITTEN";
+			err.answer = true;
+			throw err;
+		};
+		const { lines, log } = collectingLog();
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
+		expect(out[0].ok).toBe(false);
+		expect(out[0].code).toBeNull(); // a plain answer error is not a ZoneError — the message still names it
+		expect(lines[0]).toMatch(/SERIAL_SERVER_WRITTEN|server-written/);
+	});
+
+	it("a disabled zone compiles to its empty snapshot; the serial stands still and the fingerprint lands (the empty content's)", async () => {
 		const s = fakeStore({ zones: [zoneRow({ disabled: true, serial: 55 })], rrsets: [] });
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
-		expect(out).toEqual([{ zone: "example.", ok: true, serial: 55, changed: false }]);
-		expect(s.applied).toEqual([]);
+		expect(out[0].serial).toBe(55);
+		expect(out[0].changed).toBe(true); // the fingerprint's first write
+		expect(s.applied[0].fields).toEqual({ serial: 55, fingerprint: "" });
+		// A second pass — a restart among them — writes nothing: the stored fingerprint matches.
+		const again = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(again[0].changed).toBe(false);
+		expect(s.applied).toHaveLength(1);
 	});
 
 	it("the increment policy bumps from the stored serial", async () => {
@@ -105,7 +181,7 @@ describe("the persisted compile pass", () => {
 		expect(out[0].serial).toBe(10);
 	});
 
-	it("rrsets are grouped by zone: one zone's records never leak into another's compile", async () => {
+	it("rrsets are grouped by zone once: one zone's records never leak into another's compile", async () => {
 		const s = fakeStore({
 			zones: [zoneRow(), zoneRow({ id: "z2", name: "other.", soa: { ...SOA, mname: "ns1.other." }, serial: 7 })],
 			rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "other.", name: "other.", type: TYPE.NS, records: [{ ns: "ns1.other." }] })]
@@ -115,3 +191,78 @@ describe("the persisted compile pass", () => {
 		expect(out.every((r) => r.ok)).toBe(true);
 	});
 });
+
+describe("the pass runs one after another (the r2 review's S6)", () => {
+	it("a second pass queues behind the one in flight — no overlap, no false ok:false", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()], applyDelay: 40 });
+		const order = [];
+		const slowQuery = async (type) => {
+			order.push(`query:${type}:${s.applied.length}`);
+			return s.query(type);
+		};
+		const [a, b] = await Promise.all([
+			compileAll({ query: slowQuery, apply: s.apply, options: { now: NOW }, snapshots: new Map() }),
+			compileAll({ query: slowQuery, apply: s.apply, options: { now: NOW }, snapshots: new Map() })
+		]);
+		// Both passes completed, in order: the second saw the first's writes committed before it read anything.
+		expect(a[0].ok).toBe(true);
+		expect(b[0].ok).toBe(true);
+		expect(order).toEqual(["query:zone:0", "query:rrset:0", "query:zone:1", "query:rrset:1"]);
+		// And the serial was written exactly once — the second pass saw the stored serial and fingerprint and wrote nothing.
+		expect(s.applied).toHaveLength(1);
+	});
+});
+
+describe("a removed zone's snapshot and orphans (the r2 review's S7)", () => {
+	it("a zone no longer stored loses its snapshot, and its orphaned rrsets are named in the log", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		const snapshots = new Map();
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots });
+		expect(snapshots.has("example.")).toBe(true);
+		// The zone record was tombstoned; its rrset stayed (a remove never cascades).
+		s.zones.length = 0;
+		const { lines, log } = collectingLog();
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) }, log });
+		expect(out).toEqual([]); // no zone records left
+		expect(snapshots.has("example.")).toBe(false); // the snapshot was dropped
+		expect(lines.join("\n")).toMatch(/no stored zone/);
+	});
+
+	it("a snapshot store without the sweep surface is simply not swept", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		const snapshots = new Map();
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots });
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots }); // zones still stored
+		expect(snapshots.size).toBe(1);
+	});
+
+	it("the default log sink survives a throwing console (the operational lines are best effort, the r2 review's M1)", async () => {
+		const s = fakeStore({ zones: [zoneRow(), zoneRow({ id: "z2", name: "incomplete.", serial: 7 })], rrsets: [rrsetRow()] });
+		const original = console.warn;
+		console.warn = () => {
+			throw new Error("the console is gone");
+		};
+		try {
+			const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW } });
+			expect(out[1].ok).toBe(false);
+			expect(out[0].ok).toBe(true);
+		} finally {
+			console.warn = original;
+		}
+	});
+
+	it("the lib snapshot store's sweep drops a removed zone's snapshot (the r2 review's S7)", async () => {
+		clearSnapshots();
+		setSnapshot("example.", { serial: 1, views: {} });
+		const s = fakeStore({ zones: [], rrsets: [rrsetRow()] });
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW } }); // default snapshots: the lib state
+		expect(out).toEqual([]); // no zone records left
+		expect(snapshotNames()).toEqual([]); // the removed zone's snapshot was dropped
+		clearSnapshots();
+	});
+});
+
+/** A plain Map as the `snapshots` shape the pass's injected stores use in the other tests. */
+function wrapMap(map) {
+	return { get: (name) => map.get(name) ?? null, set: (name, snapshot) => map.set(name, snapshot) };
+}

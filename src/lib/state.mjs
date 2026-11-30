@@ -46,6 +46,25 @@ export function setSnapshot(name, snapshot) {
 }
 
 /**
+ * The folded keys of every snapshot held — the deleted-zone sweep's inventory (the r2 review's S7): the compile pass
+ * drops the snapshot of a zone that is no longer stored.
+ * @returns {string[]}
+ */
+export function snapshotNames() {
+	return [...snapshots.keys()];
+}
+
+/**
+ * Drop one zone's snapshot (its name in any spelling; folded internally) — the compile pass runs it for a zone whose
+ * record was tombstoned, so a deleted zone stops holding a snapshot that would never refresh again.
+ * @param {string} name - the zone's name (any spelling; folded internally)
+ * @returns {void}
+ */
+export function dropSnapshot(name) {
+	snapshots.delete(foldKey(name));
+}
+
+/**
  * Drop every snapshot — the root leaf's `activate()` runs it, so a composed host never sees a previous host's state
  * (lib state carries over between sequential hosts in one process; the test harness documents the limit).
  * @returns {void}
