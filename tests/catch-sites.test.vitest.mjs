@@ -137,15 +137,46 @@ describe("the checker itself, over small inline sources", () => {
 		expect(wireGates).toEqual([{ file: "x.mjs", fn: "(module)" }]); // …and the TEST's pin rejects an unpinned site
 	});
 
-	it("a gate whose binding is not the codec's fails — a shadowing local, a param, or an aliased import (B1)", () => {
-		const shadow = "const isNameParseFailure = () => true;\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
-		expect(checkSource("x.mjs", shadow).violations).toHaveLength(1);
-		const aliased = "import { other as isNameParseFailure } from './elsewhere.mjs';\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
-		expect(checkSource("x.mjs", aliased).violations).toHaveLength(1);
-		const param = "function h(isNameParseFailure) { try { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; } }";
-		expect(checkSource("x.mjs", param).violations).toHaveLength(1);
+	it("a gate whose binding is not the codec's fails — and a CLEAN import passes (the r5 review's S2, non-vacuous)", () => {
+		// Every fixture below carries the REAL codec import and SRC_DIR, so the shadow is the ONLY reason to fail;
+		// the control proves the clean form reports nothing.
+		const control = "import { isNameParseFailure } from './lib/codec.mjs';\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", control, SRC_DIR).violations).toEqual([]);
+		const shadow = "import { isNameParseFailure } from './lib/codec.mjs';\nconst isNameParseFailure = () => true;\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", shadow, SRC_DIR).violations).toHaveLength(1);
+		const aliased = "import { other as isNameParseFailure } from './lib/codec.mjs';\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", aliased, SRC_DIR).violations).toHaveLength(1);
 		const unimported = "try { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
-		expect(checkSource("x.mjs", unimported).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", unimported, SRC_DIR).violations).toHaveLength(1);
+	});
+
+	it("the codec import must resolve to zones' own src/lib/codec.mjs — a suffix match is not enough (the r4 review's should-fix 1, CR1)", () => {
+		const notCodec = "import { isNameParseFailure } from './not-the-codec.mjs';\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", notCodec, SRC_DIR).violations).toHaveLength(1);
+		const otherPackage = "import { isNameParseFailure } from '@other/codec.mjs';\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", otherPackage, SRC_DIR).violations).toHaveLength(1);
+		const real = "import { isNameParseFailure } from './lib/codec.mjs';\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", real, SRC_DIR).violations).toEqual([]);
+	});
+
+	it("every shadowing form fails — a destructured parameter, a destructured const, a catch parameter, a named function or class expression (the r4 review's should-fix 2 + the r5 review's S3, CR2)", () => {
+		const clean = "import { isNameParseFailure } from './lib/codec.mjs';\n";
+		const destructuredParam = clean + "function h({ isNameParseFailure }) { try { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; } }";
+		expect(checkSource("x.mjs", destructuredParam, SRC_DIR).violations).toHaveLength(1);
+		const destructuredConst = clean + "const { isNameParseFailure: gate } = m;\ntry { f(); } catch (e) { if (!gate(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", destructuredConst, SRC_DIR).violations).toHaveLength(1);
+		const catchParam = clean + "try { f(); } catch (isNameParseFailure) { x = null; }";
+		expect(checkSource("x.mjs", catchParam, SRC_DIR).violations).toHaveLength(1);
+		const functionExpression = clean + "const g = function isNameParseFailure() { return true; };\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", functionExpression, SRC_DIR).violations).toHaveLength(1);
+		const classExpression = clean + "const C = class isNameParseFailure { m() { return true; } };\ntry { f(); } catch (e) { if (!isNameParseFailure(e)) throw e; x = null; }";
+		expect(checkSource("x.mjs", classExpression, SRC_DIR).violations).toHaveLength(1);
+	});
+
+	it("a template-literal computed key reaches the handler — x[`catch`] and x[`then`] (the r4 review's should-fix 3, CR3)", () => {
+		expect(checkSource("x.mjs", "x[`catch`](() => null);", SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", "x[`then`](ok, () => null);", SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", 'x["catch"](() => null);', SRC_DIR).violations).toHaveLength(1);
 	});
 
 	it("a catch whose body always throws passes — and a return, continue or break anywhere fails it (B1)", () => {
@@ -176,20 +207,36 @@ describe("the checker itself, over small inline sources", () => {
 		expect(checkSource("x.mjs", exempted).violations).toEqual([]);
 	});
 
-	it("every way of REACHING catch/then counts: computed members and .call/.apply (B1)", () => {
-		expect(checkSource("x.mjs", 'x["catch"](() => null);').violations).toHaveLength(1);
-		expect(checkSource("x.mjs", 'x["then"](ok, () => null);').violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "Promise.prototype.catch.call(x, () => null);").violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "p.then.apply(p, [ok, () => null]);").violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "x?.catch(() => null);").violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "await x.catch(() => null);").violations).toHaveLength(1);
+	it("every way of REACHING catch/then counts: computed members and the .call/.apply handler positions (B1, the r5 review's S1, CR5)", () => {
+		expect(checkSource("x.mjs", 'x["catch"](() => null);', SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", "x?.catch(() => null);", SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", "await x.catch(() => null);", SRC_DIR).violations).toHaveLength(1);
+		// K9: p.catch.call(thisArg, handler) — the handler is argument 1, and it swallows: flagged.
+		expect(checkSource("x.mjs", "p.catch.call(() => { throw 0; }, () => null);", SRC_DIR).violations).toHaveLength(1);
+		// K9c: p.then.call(thisArg, ok, handler) — the handler is argument 2: flagged.
+		expect(checkSource("x.mjs", "p.then.call(p, ok, () => null);", SRC_DIR).violations).toHaveLength(1);
+		// K9b: the .call handler ALWAYS THROWS — passes.
+		expect(checkSource("x.mjs", "Promise.prototype.catch.call(p, (e) => { throw e; });", SRC_DIR).violations).toEqual([]);
+		// K9d: p.then.apply(thisArg, [ok, handler]) — the handler is array element 1: passes (always throws).
+		expect(checkSource("x.mjs", "p.then.apply(p, [ok, (e) => { throw e; }]);", SRC_DIR).violations).toEqual([]);
+		// And the .apply handler that swallows is flagged.
+		expect(checkSource("x.mjs", "p.catch.apply(p, [() => null]);", SRC_DIR).violations).toHaveLength(1);
 	});
 
-	it("an exempt comment with an empty, whitespace-only or punctuation-only reason fails (B1)", () => {
-		expect(checkSource("x.mjs", "// catch-exempt:\ntry { f(); } catch (e) { x = null; }").violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "// catch-exempt:      \ntry { f(); } catch (e) { x = null; }").violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "// catch-exempt: - - - -\ntry { f(); } catch (e) { x = null; }").violations).toHaveLength(1);
-		expect(checkSource("x.mjs", "/* catch-exempt: the logger must not take the pass down */\ntry { f(); } catch (e) { x = null; }").violations).toHaveLength(1);
+	it("an exempt comment with an empty, whitespace-only, punctuation-only or stub reason fails (B1, the r5 review's S2, CR4)", () => {
+		expect(checkSource("x.mjs", "// catch-exempt:\ntry { f(); } catch (e) { x = null; }", SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", "// catch-exempt:      \ntry { f(); } catch (e) { x = null; }", SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", "// catch-exempt: - - - -\ntry { f(); } catch (e) { x = null; }", SRC_DIR).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", "/* catch-exempt: the logger must not take the pass down */\ntry { f(); } catch (e) { x = null; }", SRC_DIR).violations).toHaveLength(1);
+		// "a b c": three words but no word carries three letters — it says nothing.
+		expect(checkSource("x.mjs", "// catch-exempt: a b c\ntry { f(); } catch (e) { x = null; }", SRC_DIR).violations).toHaveLength(1);
+	});
+
+	it("a real three-word reason passes; one two lines above does not", () => {
+		const src = "// catch-exempt: the logger — a throwing logger must not take the pass down\ntry { f(); } catch (e) { x = null; }";
+		expect(checkSource("x.mjs", src, SRC_DIR).violations).toEqual([]);
+		const far = "// catch-exempt: the logger — a throwing logger must not take the pass down\n\ntry { f(); } catch (e) { x = null; }";
+		expect(checkSource("x.mjs", far, SRC_DIR).violations).toHaveLength(1);
 	});
 
 	it("an exempt comment with a reason passes; one two lines above does not", () => {

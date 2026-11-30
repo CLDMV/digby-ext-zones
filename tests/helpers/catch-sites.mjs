@@ -179,8 +179,8 @@ function codecBindingOk(ast, name, dir) {
 				else others.push(node.source.value);
 			}
 		}
-		if (node.type === "FunctionDeclaration" && node.id?.name === name) others.push("function");
-		if (node.type === "ClassDeclaration" && node.id?.name === name) others.push("class");
+		if ((node.type === "FunctionDeclaration" || node.type === "FunctionExpression") && node.id?.name === name) others.push("function");
+		if ((node.type === "ClassDeclaration" || node.type === "ClassExpression") && node.id?.name === name) others.push("class");
 		if ((node.type === "VariableDeclarator" || node.type === "CatchClause") && bindingNames(node.id ?? node.param).includes(name)) others.push(node.type === "CatchClause" ? "catch parameter" : "variable");
 		if (/Function/.test(node.type ?? "")) {
 			for (const p of node.params ?? []) if (bindingNames(p).includes(name)) others.push("parameter");
@@ -262,12 +262,25 @@ function promiseHandlerCall(node) {
  * form takes it as argument 1 (argument 0 is the thisArg); the `.apply` form carries it inside the argument array.
  */
 function handlerArgument(node, method) {
-	if (method === "catch") return node.arguments[node.arguments.length - 1];
-	if (method === "then") return node.arguments.length >= 2 ? node.arguments[1] : undefined;
+	const args = node.arguments ?? [];
 	const callee = node.callee;
-	if (callee?.property?.name === "call") return node.arguments[1];
-	if (callee?.property?.name === "apply") return node.arguments[1]?.elements?.[1] ?? node.arguments[1];
-	return undefined;
+	// The .call form: the thisArg is argument 0, so the handler is argument 1 for .catch and argument 2 for .then.
+	if (callee?.property?.name === "call") return method === "catch" ? args[1] : args[2];
+	// The .apply form: the argument array is argument 1 — .catch.apply(thisArg, [h]) reads element 0,
+	// .then.apply(thisArg, [ok, h]) reads element 1.
+	if (callee?.property?.name === "apply") {
+		const arr = args[1];
+		return method === "catch" ? arr?.elements?.[0] : arr?.elements?.[1];
+	}
+	// The direct form: .catch(fn) takes the last argument; .then(ok, fn) the second.
+	return method === "catch" ? args[args.length - 1] : args[1];
+}
+
+/** The line the `.catch(`/`.then(` token sits on — the callee's property for a plain member, the callee itself for computed. */
+function calleeToken(node) {
+	const callee = node.callee;
+	if (callee?.type === "MemberExpression") return callee.property?.start ?? callee.start;
+	return callee?.start ?? node.start;
 }
 
 /**
@@ -302,11 +315,11 @@ export function checkSource(file, source, dir = null) {
 		}
 		if (node.type === "CallExpression") {
 			const method = promiseHandlerCall(node);
-			if (method === "catch" && node.arguments.length >= 1) {
-				sites.push({ kind: ".catch", handler: node.arguments[0], line: lineOf(starts, calleeToken(node)), body: node.arguments[0]?.body, param: paramName(node.arguments[0]) });
-			}
-			if (method === "then" && node.arguments.length >= 2) {
-				sites.push({ kind: ".then", handler: node.arguments[1], line: lineOf(starts, calleeToken(node)), body: node.arguments[1]?.body, param: paramName(node.arguments[1]) });
+			if (method === "catch" || method === "then") {
+				const handler = handlerArgument(node, method);
+				if (handler) {
+					sites.push({ kind: "." + method, handler, line: lineOf(starts, calleeToken(node)), body: handler.body, param: paramName(handler) });
+				}
 			}
 		}
 	};
@@ -411,40 +424,43 @@ function stripLiterals(source) {
 }
 
 /**
- * Find a RegExp literal used as a PROPERTY VALUE inside a `toMatchObject(...)` call — such an assertion matches
- * anything (the r3 review's B2, its D11 finding), so the message must be asserted with `toMatch` instead.
+ * Every RegExp literal used as a PROPERTY VALUE inside a `toMatchObject(...)` call in `source`, as
+ * `file:line — message` strings — the fleet vitest-regex guard's shape (digby#59 part 3, the r5 review: widened to
+ * match it). On vitest 5.1.1/5.1.2 such an assertion matches ANYTHING — the assertion checks nothing — and it is the
+ * only vacuous shape: `expect.objectContaining` standalone or wrapped, `toHaveProperty(path, /re/)`, `toStrictEqual`
+ * and `toEqual` all compare a non-matching RegExp correctly. A property value at ANY depth counts (`{ a: { m: /re/ } }`
+ * is as vacuous as `{ m: /re/ }`), and the `.rejects.` / `.resolves.` forms are the same call shape. Fix an assertion
+ * with `expect.stringMatching(/re/)` or a separate `.toMatch(/re/)`.
+ *
+ * Parsed, never grepped: every test file is walked with Vite's exported `parseAst` (estree), so comments and strings
+ * can never produce a finding, and the text-adjacent shapes a regex scan would misread (a ternary's `: /re/` arm, a
+ * division, a quoted pattern) are invisible to it.
  * @param {string} file - the file's name (for the report)
  * @param {string} source - the file's text
  * @returns {string[]} one `file:line — why` per offending call
  */
 export function findVacuousRegexMatchers(file, source) {
-	const stripped = stripLiterals(source);
 	const starts = [];
-	for (let i = 0; i < stripped.length; i++) if (stripped[i] === "\n") starts.push(i + 1);
+	for (let i = 0; i < source.length; i++) if (source[i] === "\n") starts.push(i + 1);
+	const ast = parseAst(source);
 	const out = [];
-	const call = /toMatchObject\s*\(/g;
-	let m;
-	while ((m = call.exec(stripped)) !== null) {
-		const start = m.index + m[0].length;
-		let depth = 1;
-		let end = start;
-		for (; end < stripped.length && depth > 0; end++) {
-			const c = stripped[end];
-			if (c === "(" || c === "{" || c === "[") depth++;
-			else if (c === ")" || c === "}" || c === "]") depth--;
+	walkAst(ast, null, (node) => {
+		if (node.type !== "CallExpression") return;
+		const callee = node.callee;
+		if (callee?.type !== "MemberExpression") return;
+		const name = callee.computed
+			? callee.property?.type === "Literal" && typeof callee.property.value === "string" ? callee.property.value : null
+			: callee.property?.type === "Identifier" ? callee.property.name : null;
+		if (name !== "toMatchObject") return;
+		for (const arg of node.arguments ?? []) {
+			walkAst(arg, null, (n) => {
+				if (n.type === "Property" && n.value?.type === "Literal" && typeof n.value.regex === "object" && n.value.regex !== null) {
+					out.push(`${file}:${lineOf(starts, n.value.start)} — a RegExp literal as a property value inside toMatchObject(...) matches anything; assert with expect.stringMatching or toMatch`);
+				}
+			});
 		}
-		if (/:\s*\//.test(stripped.slice(start, end))) {
-			out.push(`${file}:${lineOf(starts, m.index)} — a RegExp literal as a property value inside toMatchObject(...) matches anything; assert the message with toMatch`);
-		}
-	}
+	});
 	return out;
-}
-
-/** The line the `.catch(`/`.then(` token sits on — the callee's property for a plain member, the callee itself for computed. */
-function calleeToken(node) {
-	const callee = node.callee;
-	if (callee?.type === "MemberExpression") return callee.property?.start ?? callee.start;
-	return callee?.start ?? node.start;
 }
 
 /** Every `// catch-exempt:` reason in a set of files, as `file — function — reason` (the pinned list's shape). */
