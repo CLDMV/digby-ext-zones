@@ -50,19 +50,24 @@ const EXEMPT = [
 	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)" },
 	{ file: "zones.mjs", fn: "keepFaultedDirty", label: "the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen" },
 	{ file: "zones.mjs", fn: "tick", label: "the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff" },
-	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" }
+	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" },
+	{ file: "check.mjs", fn: "collect", label: "the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently" }
 ];
 
 /**
  * The pinned sites where the BROADER `isWireError` gate is accepted (the r3 review's B1): the N3 conversion sites —
  * the wire failure is mapped to the refusal the name error is — plus the reader's master-file decorator, which the
  * #59 r1 review blessed ("reader.mjs and export.mjs: read-only, already rethrow non-wire errors"; export.mjs's
- * isWireError calls sit inside always-throw bodies, not gates). An `isWireError` gate anywhere else is a diff.
+ * isWireError calls sit inside always-throw bodies, not gates). parseStoredRrset's two gates joined the pin with the
+ * stored-form change (digby#61, the design's S1 — the same N3 shape, a stored record the wire refuses). An
+ * `isWireError` gate anywhere else is a diff.
  */
 const WIRE_GATES = [
 	{ file: "records.mjs", fn: "deriveRrsetKeys" },
 	{ file: "records.mjs", fn: "normalizeValue" },
 	{ file: "records.mjs", fn: "normalizeValue" },
+	{ file: "records.mjs", fn: "parseStoredRrset" },
+	{ file: "records.mjs", fn: "parseStoredRrset" },
 	{ file: "compiler.mjs", fn: "checkSoaShape" },
 	{ file: "compiler.mjs", fn: "validateRrset" },
 	{ file: "compiler.mjs", fn: "parseOwner" },

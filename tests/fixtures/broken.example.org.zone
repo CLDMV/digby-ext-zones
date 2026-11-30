@@ -1,0 +1,12 @@
+; The broken fixture (digby#14): a CNAME beside an A (refused), a dangling in-zone MX
+; target (W1) and an MX to a CNAME (W2).
+$ORIGIN broken.example.org.
+$TTL 3600
+@ SOA ns1.broken.example.org. hostmaster.broken.example.org. 2026010101 7200 900 1209600 3600
+@ NS ns1.broken.example.org.
+ns1 A 192.0.2.1
+www A 192.0.2.10
+www CNAME api.broken.example.org.
+@ MX 10 missing.broken.example.org.
+@ MX 20 alias.broken.example.org.
+alias CNAME www.broken.example.org.

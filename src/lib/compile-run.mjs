@@ -171,10 +171,18 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 		const mine = byZone.get(foldKey(zone.name)) ?? [];
 		// The serial's base: the last compiled snapshot when there is one, else the record's stored serial AND its
 		// stored content fingerprint (the r2 review's M5) — so a restart compares against what was persisted, and an
-		// unchanged zone keeps its serial across boots.
+		// unchanged zone keeps its serial across boots. A zone whose record carries no serial yet (the io round's
+		// import, digby#14 R4) seeds it from the soa the zone value carries — the file's serial, stored as parsed —
+		// so the first compiled serial is strictly greater than the file's under either policy: the date policy's
+		// monotonic guard lifts today's day form above a big file serial, and the increment policy takes prev + 1.
+		// The seed carries no fingerprint, so the first compile reports changed and writes the serial.
 		const previous =
 			snapshots.get(zone.name) ??
-			(Number.isInteger(zone.serial) ? { serial: zone.serial, ...(typeof zone.fingerprint === "string" ? { fingerprint: zone.fingerprint } : {}) } : null);
+			(Number.isInteger(zone.serial)
+				? { serial: zone.serial, ...(typeof zone.fingerprint === "string" ? { fingerprint: zone.fingerprint } : {}) }
+				: Number.isInteger(zone.soa?.serial)
+					? { serial: zone.soa.serial }
+					: null);
 		try {
 			const snap = compileZone(zoneValueOf(zone), mine, previous, options);
 			// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled

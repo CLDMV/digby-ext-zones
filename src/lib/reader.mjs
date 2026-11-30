@@ -60,13 +60,15 @@ import { splitRecords } from "./reader-lines.mjs";
  * file order within the group. The SOA record is routed solely into `zone.soa` and never emitted as an rrset.
  *
  * @param {string} text - the master file
- * @param {{ kind?: string }} [options]
- * @returns {{ zone: ZoneValue, rrsets: RrsetValue[] }}
+ * @param {{ kind?: string, lines?: boolean }} [options] - `lines: true` adds a `lines` array to the result, parallel to
+ *   `rrsets`: entry i is the 1-based physical line rrset i's group opens on (the import needs it to name a refused
+ *   rrset's place in the file; the parse output is unchanged without it — R10)
+ * @returns {{ zone: ZoneValue, rrsets: RrsetValue[], lines?: number[] }}
  * @throws {import("./errors.mjs").ZoneError} BAD_PRESENTATION for every refusal: the reader's own (directives, class,
  *   grouping-level problems) or a codec parse failure, re-raised with the record's line appended and the wire failure
  *   underneath as `cause`
  */
-export function parseZoneFile(text, { kind = "primary" } = {}) {
+export function parseZoneFile(text, { kind = "primary", lines = false } = {}) {
 	const records = splitRecords(text);
 
 	let origin; // the current $ORIGIN, absolute
@@ -77,6 +79,8 @@ export function parseZoneFile(text, { kind = "primary" } = {}) {
 	let zoneName = null;
 	/** @type {RrsetValue[]} */
 	const rrsets = [];
+	/** @type {number[]} the rrsets' first lines, kept parallel to `rrsets` (only when the `lines` option asked) */
+	const rrsetLines = [];
 	let last = null; // the rrset the previous record appended to
 
 	for (const rec of records) {
@@ -133,6 +137,7 @@ export function parseZoneFile(text, { kind = "primary" } = {}) {
 				_key: key
 			};
 			rrsets.push(last);
+			rrsetLines.push(rec.line);
 		}
 	}
 
@@ -140,7 +145,8 @@ export function parseZoneFile(text, { kind = "primary" } = {}) {
 
 	return {
 		zone: { name: zoneName, kind, views: [], soa, defaultTtl: ttlDirective ?? soaMinimum },
-		rrsets: rrsets.map(({ _key, ...rrset }) => ({ ...rrset, zone: zoneName }))
+		rrsets: rrsets.map(({ _key, ...rrset }) => ({ ...rrset, zone: zoneName })),
+		...(lines ? { lines: rrsetLines } : {})
 	};
 }
 

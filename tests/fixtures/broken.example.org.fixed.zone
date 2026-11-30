@@ -1,0 +1,11 @@
+; broken.example.org.zone with the CNAME-beside-an-A removed: the check is clean of
+; errors and warns W1 (the dangling MX target) and W2 (the MX to a CNAME).
+$ORIGIN broken.example.org.
+$TTL 3600
+@ SOA ns1.broken.example.org. hostmaster.broken.example.org. 2026010101 7200 900 1209600 3600
+@ NS ns1.broken.example.org.
+ns1 A 192.0.2.1
+www A 192.0.2.10
+@ MX 10 missing.broken.example.org.
+@ MX 20 alias.broken.example.org.
+alias CNAME www.broken.example.org.

@@ -200,6 +200,22 @@ describe("the persisted compile pass", () => {
 		expect(s.applied).toHaveLength(1);
 	});
 
+	it("a zone with no record serial yet seeds it from the stored soa's serial (R4, digby#14) — the first compiled serial is strictly greater than the file's, either policy", async () => {
+		// The migration case: an imported zone's soa carries the file's serial and the record's serial is unset. The
+		// first compile must move PAST the file's serial under the date policy (today's day form would be below a big
+		// file serial — the monotonic guard lifts it) and under the increment policy (prev + 1).
+		const big = 4294967290;
+		const seed = (over) => fakeStore({ zones: [zoneRow({ serial: undefined, soa: { ...SOA, serial: big }, ...over })], rrsets: [rrsetRow()] });
+		const s1 = seed({});
+		const out1 = await compileAll({ query: s1.query, apply: s1.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(out1[0].ok).toBe(true);
+		expect(out1[0].serial).toBe(big + 1);
+		expect(s1.applied[0].fields.serial).toBe(big + 1);
+		const s2 = seed({ serialPolicy: "increment" });
+		const out2 = await compileAll({ query: s2.query, apply: s2.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(out2[0].serial).toBe(big + 1);
+	});
+
 	it("the increment policy bumps from the stored serial", async () => {
 		const s = fakeStore({ zones: [zoneRow({ serialPolicy: "increment", serial: 9 })], rrsets: [rrsetRow()] });
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });

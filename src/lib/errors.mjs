@@ -54,6 +54,21 @@ export const ZoneErrorCode = Object.freeze({
 	CNAME_MULTIPLE: "CNAME_MULTIPLE", // more than one CNAME record for the same name in the same view
 	// Master file (the reader)
 	BAD_PRESENTATION: "BAD_PRESENTATION", // a master-file structural refusal — not a string, an unbalanced parenthesis, an unterminated quoted string, an unimplemented directive, or a record the codec's presentation parser refuses (the wire failure underneath as cause, the record's line appended)
+	// Import and export (digby#14)
+	IMPORT_NAME_MISMATCH: "IMPORT_NAME_MISMATCH", // the import's `name` option does not equal the file's origin, folded (field name)
+	ZONE_EXISTS: "ZONE_EXISTS", // a create-mode import of a zone that is already stored (field name)
+	ZONE_NOT_FOUND: "ZONE_NOT_FOUND", // a replace-mode import of a zone that is not stored (field name)
+	IMPORT_TOO_LARGE: "IMPORT_TOO_LARGE", // an import whose merged file carries more rrsets than the cap (field text; the cap lifts with digby#58)
+	IMPORT_REFUSED: "IMPORT_REFUSED", // the import's pre-check found refusals, or a write did not land — wrapped with the item's owner, type and line (fields owner, type, line, rule)
+	VIEW_REQUIRED: "VIEW_REQUIRED", // an export that needs a view: the zone carries several and none was named (field view)
+	NOT_COMPILED: "NOT_COMPILED", // an export with no compiled snapshot — run self.zones.recompile (field name)
+	ZONE_DISABLED: "ZONE_DISABLED", // an export of a disabled zone — it serves nothing (field disabled)
+	// The check's warnings (lib/check.mjs) — never refusals: an import carries them as warnings, the check leaf reports them beside its errors
+	TTL_MERGED: "TTL_MERGED", // an import warning: records of one merged rrset carried different TTLs (the first wins)
+	DANGLING_TARGET: "DANGLING_TARGET", // check warning W1: an in-zone CNAME/MX/NS/SRV target with no usable data in that view
+	TARGET_IS_ALIAS: "TARGET_IS_ALIAS", // check warning W2: an MX/NS/SRV target that is a CNAME owner in that view (RFC 2181 §10.3)
+	MISSING_GLUE: "MISSING_GLUE", // check warning W3: an NS target inside its delegation's own bailiwick with no A/AAAA there
+	OVERRIDE_ACTIVE: "OVERRIDE_ACTIVE", // check warning W4: a manual rrset overriding a sourced one — informational
 	// Wiring
 	WIRE_NOT_READY: "WIRE_NOT_READY" // a call reached the wire before activate() captured the surface (setWire not yet called)
 });
@@ -68,9 +83,10 @@ export class ZoneError extends Error {
 	/**
 	 * @param {string} code - one of {@link ZoneErrorCode}
 	 * @param {string} message - a human-readable description
-	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, field?: string, cause?: unknown }} [context] - where the
+	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, line?: number, rule?: string, field?: string, cause?: unknown }} [context] - where the
 	 *   refusal came from; `field` names the input field the refusal is about when the code's own default answer field
-	 *   would name the wrong one (a bad `kind` is not about the zone's name); `cause` carries a wire failure underneath
+	 *   would name the wrong one (a bad `kind` is not about the zone's name); `line` is the master-file line an import
+	 *   refusal names (the reader's first line for the refused rrset); `cause` carries a wire failure underneath
 	 *   the refusal (the standard Error cause)
 	 */
 	constructor(code, message, context) {
@@ -86,6 +102,10 @@ export class ZoneError extends Error {
 		this.view = context?.view;
 		/** @type {string|undefined} */
 		this.type = context?.type;
+		/** @type {number|undefined} the master-file line the refusal names (the import round, digby#14) */
+		this.line = context?.line;
+		/** @type {string|undefined} the inner rule's code an IMPORT_REFUSED wrap carries (the answer's `rule` field) */
+		this.rule = context?.rule;
 		/** @type {string|undefined} the input field the refusal is about, when it overrides the code's default */
 		this.field = context?.field;
 	}
@@ -95,7 +115,7 @@ export class ZoneError extends Error {
  * Throw a {@link ZoneError}. A small helper so the check paths stay one line.
  * @param {string} code
  * @param {string} message
- * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, field?: string, cause?: unknown }} [context]
+ * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, line?: number, field?: string, cause?: unknown }} [context]
  * @returns {never}
  */
 export function refuse(code, message, context) {

@@ -18,15 +18,20 @@
  * what deliberately does not round-trip through text are documented in `docs/export.md`; that document and this file are
  * meant to be read together.
  *
- * Every rdata value is rendered by the codec's `formatRdata`, which validates by encoding and re-decoding before
- * formatting (CLDMV/digby#37). A wire failure — a name that does not parse, rdata the formatter refuses — is wrapped in
+ * Every rdata VALUE is rendered by the codec's `formatRdata`, which validates by encoding and re-decoding before
+ * formatting (CLDMV/digby#37). A record that arrives as a STRING — the canonical presentation text the store holds
+ * (digby#61), what `get()` rows carry — is parsed and THEN formatted through the same wrapper: nothing a caller
+ * supplies is ever echoed into zone text unvalidated (the digby#37 hole — a string could carry a newline and an
+ * extra RR, a comment, or rdata the codec refuses), and a canonical string parses and formats back to itself, so
+ * `get()` rows export unchanged. The published `export.zone` therefore takes `get()` rows beside parsed values. A
+ * wire failure — a name that does not parse, rdata the formatter refuses — is wrapped in
  * the exporter's own `ZoneError` with the wire failure underneath as `cause`: the package's error contract (errors.mjs)
  * holds everywhere, and the seam's `isWireError` predicate is how the wire failure is recognized (the wire's error class
  * is not a leaf). Refusals that are the exporter's own judgment (a view tag, no SOA, a bad type number) are `ZoneError`s
  * with the compiler's codes.
  */
 
-import { TYPE, formatName, formatRdata, isWireError, parseName, typeToString } from "./codec.mjs";
+import { TYPE, formatName, formatRdata, isWireError, parseName, parseRdata, typeToString } from "./codec.mjs";
 import { ZoneErrorCode, refuse } from "./errors.mjs";
 
 /**
@@ -42,7 +47,9 @@ import { ZoneErrorCode, refuse } from "./errors.mjs";
  * the group.
  *
  * @param {object} zone - the zone value; `name` must be absolute, `soa` must carry the SOA rdata
- * @param {object[]} [rrsets] - the zone's rrset values (view-null; a view tag is refused — per-view text is exportSnapshot's job)
+ * @param {object[]} [rrsets] - the zone's rrset values (view-null; a view tag is refused — per-view text is exportSnapshot's job).
+ *   A record may be a parsed value or the canonical presentation string the store holds (digby#61) — a string is
+ *   parsed and then formatted (never echoed unvalidated, the digby#37 hole), a value is formatted
  * @returns {string} the master file, with a trailing newline
  * @throws {import("./errors.mjs").ZoneError} BAD_ZONE / APEX_SOA_REQUIRED / BAD_VIEW / BAD_RECORD / BAD_TTL for the
  *   exporter's own refusals; a wire failure underneath (an unparseable zone or owner name, rdata the formatter refuses)
@@ -198,7 +205,11 @@ function checkRrset(zone, rrset) {
 /**
  * Append one rrset as a group of record lines: the owner and type fixed, the TTL token omitted when the ttl equals the
  * effective default (the reader then inherits it back) or is null/undefined, each record's rdata on its own line, and
- * the comment on the line that opens the group (the reader attaches a group's comment to its first record).
+ * the comment on the line that opens the group (the reader attaches a group's comment to its first record). A record
+ * that arrives as a STRING is parsed and THEN formatted through the same wrapper (digby#61; the r2 review's M2) —
+ * never echoed unvalidated, whatever the caller supplied: a newline could carry an extra RR, a `;` a comment, and
+ * "not-an-ip" a file the reader refuses. A canonical string parses and formats back to itself, so the store's rows
+ * export unchanged. A value is formatted by the codec.
  * @param {string[]} lines
  * @param {string} owner
  * @param {number} type
@@ -237,17 +248,21 @@ function wireParseName(code, message, ctx, name) {
 }
 
 /**
- * Format rdata for the exporter, with the same wire-refusal guard as {@link wireParseName}.
+ * Format rdata for the exporter, with the same wire-refusal guard as {@link wireParseName}. A record that arrives
+ * as a STRING is parsed HERE — inside the guard, so a string the type refuses (an injected RR line, "not-an-ip")
+ * is wrapped BAD_RECORD in the same shape as a bad value (the r2 review's M2); a canonical string parses and
+ * formats back to itself. A comment token the rdata grammar carries is stripped by the parse, exactly as the
+ * reader strips it — nothing of it reaches the text.
  * @param {string} code
  * @param {string} message
  * @param {{ zone?: string, owner?: string, view?: string|null, type?: number }} ctx
  * @param {number} type
- * @param {object} data
+ * @param {object|string} data
  * @returns {string}
  */
 function wireFormatRdata(code, message, ctx, type, data) {
 	try {
-		return formatRdata(type, data);
+		return formatRdata(type, typeof data === "string" ? parseRdata(type, data) : data);
 	} catch (err) {
 		if (isWireError(err)) refuse(code, message, { ...ctx, cause: err });
 		throw err;

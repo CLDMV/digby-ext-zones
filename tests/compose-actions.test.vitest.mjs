@@ -110,7 +110,14 @@ describe("the record store under the atomic actions (the r2 review's S4)", () =>
 		await expect.poll(async () => (await c.data.query("rrset")).find((x) => x.id === made.id)?.$action?.state, { timeout: 10_000, interval: 50 }).toBe("reverted");
 		const row = (await c.data.query("rrset")).find((x) => x.id === made.id);
 		expect(row.$action.field).toBe("ttl");
+		// The stored form (digby#61): the value-form write landed as the canonical presentation string. KNOWN GAP
+		// (CLDMV/rummage#1204, referenced only): the client data facade's query echoes the WRITING SESSION's own
+		// form — the value form it sent — while the STORED row holds the normalized strings; the store's truth reads
+		// through the host's get. Nothing in the app reads rrset records through the facade today; this pin labels
+		// the divergence until the facade carries validate-normalized fields back to the writing session.
 		expect(row.records).toEqual([{ address: "10.0.0.3" }]);
+		const storedRow = (await t.api.zones.get("example.")).rrsets.find((x) => x.id === made.id);
+		expect(storedRow.records).toEqual(["10.0.0.3"]);
 		// And exactly one row for the name reached the store — the refused update wrote nothing.
 		const stored = await t.api.zones.get("example.");
 		expect(stored.rrsets.filter((x) => x.name === "facade.example.")).toHaveLength(1);

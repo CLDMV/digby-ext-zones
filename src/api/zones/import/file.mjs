@@ -1,20 +1,62 @@
 /**
  *	@Project: @cldmv/digby-ext-zones
  *	@Filename: /src/api/zones/import/file.mjs
- *	@Date: 2026-11-25T00:00:00-08:00
+ *	@Date: 2026-11-30T00:00:00-08:00
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
- *	-----
- *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-25T00:00:00-08:00
+ *	@Last modified time: 2026-11-30T00:00:00-08:00
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * Slothlet leaf — exposed at `self.zones.import.file`: parse a master file (RFC 1035) into a zone value and its rrsets.
- * A thin leaf over the lib (`src/lib/reader.mjs`); the wire codec reaches it only through the seam, which holds the
- * surface the root leaf captured at `activate()`. Called before activate, it refuses with `ZoneError WIRE_NOT_READY`.
+ * Slothlet leaf — exposed at `self.zones.import.file(text, options)`: import a master file into the validated
+ * zone/rrset store — the pure parse is `self.zones.import.parse` (digby#14). The write is ONE action: every record
+ * write inside the leaf call joins the caller's action and commits all or none when the host's atomic actions run
+ * with transactions on (the digby app does; with them off the pre-check makes a refusal very unlikely, but a store
+ * fault partway can leave a partial zone). The lib (`src/lib/import.mjs`) owns the logic; this leaf validates the
+ * option shapes and wires the store accessors. Not published: the host's surface (the operator's tool, digby#14).
  */
-export { parseZoneFile as default } from "../../../lib/reader.mjs";
+
+import { self } from "@cldmv/rummage/runtime";
+import { answer } from "@cldmv/rummage/answer";
+import { foldKey } from "../../../lib/compiler.mjs";
+import { importZoneFile } from "../../../lib/import.mjs";
+import { toIoAnswer } from "../../../lib/records.mjs";
+
+/**
+ * @param {string} text - the master file
+ * @param {{ name?: string, views?: string[], mode?: "create"|"replace", dryRun?: boolean }} [options]
+ * @returns {Promise<{ zone: string, mode: string, dryRun: boolean, fileSerial: number|null, plan: { zone: string, create: number, update: number, remove: number, unchanged: number, sourced: number }, warnings: Array<object>, check?: object }>}
+ *   the import's result; `check` rides only a dryRun
+ */
+export default async function file(text, options = {}) {
+	if (typeof text !== "string" || text.length === 0) {
+		throw answer("invalid-request", "the import takes the master file's text", { field: "text" });
+	}
+	const opts = options && typeof options === "object" && !Array.isArray(options) ? options : {};
+	if (opts.mode !== undefined && opts.mode !== "create" && opts.mode !== "replace") {
+		throw answer("invalid-request", `mode ${JSON.stringify(opts.mode)} is neither "create" nor "replace"`, { field: "mode" });
+	}
+	if (opts.dryRun !== undefined && typeof opts.dryRun !== "boolean") {
+		throw answer("invalid-request", "dryRun is a boolean", { field: "dryRun" });
+	}
+	if (opts.name !== undefined && (typeof opts.name !== "string" || opts.name.length === 0)) {
+		throw answer("invalid-request", "name is the zone the file states", { field: "name" });
+	}
+	if (opts.views !== undefined && opts.views !== null && !Array.isArray(opts.views)) {
+		throw answer("invalid-request", "views is an array of view names", { field: "views" });
+	}
+	try {
+		return await importZoneFile(text, opts, {
+			zoneOf: async (name) => (await self.host.records.find("zone", { key: foldKey(name) }))[0] ?? null,
+			rrsetsOf: async (name) => self.host.records.find("rrset", { zone: foldKey(name) }),
+			apply: (mutation) => self.host.records.apply(mutation)
+		});
+	} catch (err) {
+		// The io leaves' answer boundary: a ZoneError refusal becomes an answer (its fields riding along); a store
+		// fault propagates as the fault it is.
+		throw toIoAnswer(err);
+	}
+}

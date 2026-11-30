@@ -1,0 +1,45 @@
+; The io round's main fixture (digby#14): RFC 2606 names, documentation ranges only.
+$ORIGIN example.com.
+$TTL 3600
+@ SOA ns1.example.com. hostmaster.example.com. 2026010101 7200 900 1209600 3600
+@ NS ns1.example.com.
+@ NS ns2.example.com.
+ns1 A 192.0.2.10
+ns1 AAAA 2001:db8::10
+ns2 A 192.0.2.11
+www A 192.0.2.20
+www AAAA 2001:db8::20
+api A 192.0.2.21
+api AAAA 2001:db8::21
+mail A 192.0.2.25
+mail AAAA 2001:db8::25
+mail2 A 192.0.2.26
+smtp CNAME mail.example.com.
+imap CNAME mail.example.com.
+@ MX 10 mail.example.com.
+@ MX 20 mail2.example.com.
+pool A 192.0.2.80
+pool A 192.0.2.81
+staging A 192.0.2.27
+_dmarc A 192.0.2.29
+host1 A 192.0.2.30
+host2 A 192.0.2.31
+host3 A 192.0.2.32
+host4 A 192.0.2.33
+host5 A 192.0.2.34
+host6 A 192.0.2.35
+printer A 192.0.2.40
+printer AAAA 2001:db8::40
+office A 192.0.2.41
+help A 192.0.2.36
+helpdesk A 192.0.2.42
+vpn A 192.0.2.37
+vpn AAAA 2001:db8::37
+_sip._tcp SRV 10 60 5060 sip.example.com.
+sip A 192.0.2.45
+_sip._tls SRV 10 60 443 mail.example.com.
+* A 192.0.2.99
+sub NS ns1.sub.example.com.
+sub NS ns2.sub.example.com.
+ns1.sub A 192.0.2.60
+ns2.sub A 192.0.2.61

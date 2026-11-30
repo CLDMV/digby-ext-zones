@@ -1,0 +1,12 @@
+; A reverse zone (digby#14): PTRs for the documentation range.
+$ORIGIN 2.0.192.in-addr.arpa.
+$TTL 3600
+@ SOA ns1.example.com. hostmaster.example.com. 2026010101 7200 900 1209600 3600
+@ NS ns1.example.com.
+@ NS ns2.example.com.
+10 PTR ns1.example.com.
+11 PTR ns2.example.com.
+20 PTR www.example.com.
+21 PTR api.example.com.
+25 PTR mail.example.com.
+30 PTR host1.example.com.

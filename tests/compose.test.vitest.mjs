@@ -15,7 +15,7 @@
  * With the boot green, the guarantees the wiring exists for hold end to end:
  * - wire mounts and activates BEFORE zones' root leaf runs (the `requires` order), so activate's `self.wire` capture
  *   succeeds, the boot probe's one real cross-extent call passes, and the seam holds the REAL codec — all four zones
- *   leaves (import.file, compile, export.zone, export.snapshot) then run over it in one composed pass. The leaves are
+ *   leaves (import.parse, compile, export.zone, export.snapshot) then run over it in one composed pass. The leaves are
  *   called as a PEER, through `t.run(() => self.zones…)`: the probe extent's caller identity, gated like any other
  *   extension's — `t.api` is host standing and ungated, so it proves nothing about publication. What makes the calls
  *   land is the manifest's `public` list; an UNpublished leaf stays denied to the same peer (asserted below).
@@ -64,7 +64,7 @@ describe("the composed zones surface (CLDMV/digby#42)", () => {
 	});
 
 	it("activate's capture holds — the seam runs the real wire through all four zones leaves, as a peer through t.run", async () => {
-		const parsed = await t.run(() => self.zones.import.file(BASE));
+		const parsed = await t.run(() => self.zones.import.parse(BASE));
 		const snap = await t.run(() => self.zones.compile(parsed.zone, parsed.rrsets, null, { now: 0 }));
 		const zoneText = await t.run(() => self.zones.export.zone(parsed.zone, parsed.rrsets));
 		const snapText = await t.run(() => self.zones.export.snapshot(snap));
@@ -116,7 +116,7 @@ describe("byte-bearing rdata survives the deep freeze (Friday review r2 blocker 
 			BASE +
 			['@ TXT "hello"', "@ DS 1 8 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF", "@ SSHFP 1 1 0123456789abcdef0123456789abcdef01234567", "@ TYPE65280 \\# 2 abcd"].join("\n") +
 			"\n";
-		const parsed = await t.run(() => self.zones.import.file(text));
+		const parsed = await t.run(() => self.zones.import.parse(text));
 		const snap = await t.run(() => self.zones.compile(parsed.zone, parsed.rrsets, null, { now: 0 }));
 		const snapText = await t.run(() => self.zones.export.snapshot(snap));
 		const out = { types: Object.keys(snap.views.all.nodes["example."].rrsets).map(Number).sort((a, b) => a - b), text: snapText };
