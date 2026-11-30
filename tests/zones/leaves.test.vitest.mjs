@@ -13,7 +13,7 @@
  */
 
 /**
- * @fileoverview The api leaves' suite: `self.zones.import.file`, `self.zones.compile`, `self.zones.export.zone` and
+ * @fileoverview The api leaves' suite: `self.zones.import.parse`, `self.zones.compile`, `self.zones.export.zone` and
  * `self.zones.export.snapshot` are thin leaves over the lib, and the root leaf's `activate()` captures `self.wire` into
  * the seam. Called before activate (no captured surface), every leaf refuses with `ZoneError WIRE_NOT_READY`; after
  * the capture (this suite's first import — `tests/setup-wire.mjs` — captures the fake), they route through the fake
@@ -24,7 +24,7 @@
 import "../setup-wire.mjs";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import importFile from "../../src/api/zones/import/file.mjs";
+import importParse from "../../src/api/zones/import/parse.mjs";
 import compile from "../../src/api/zones/compile.mjs";
 import exportSnapshot from "../../src/api/zones/export/snapshot.mjs";
 import exportZone from "../../src/api/zones/export/zone.mjs";
@@ -51,7 +51,7 @@ beforeEach(() => {
 
 describe("leaf shape", () => {
 	it("each leaf is a plain default-exported function", () => {
-		expect(typeof importFile).toBe("function");
+		expect(typeof importParse).toBe("function");
 		expect(typeof compile).toBe("function");
 		expect(typeof exportZone).toBe("function");
 		expect(typeof exportSnapshot).toBe("function");
@@ -59,9 +59,9 @@ describe("leaf shape", () => {
 });
 
 describe("after activate — the leaves route through the captured surface", () => {
-	it("import.file parses a master file through wire.record.parse", () => {
+	it("import.parse parses a master file through wire.record.parse", () => {
 		const text = "example. 3600 IN SOA ns1.example. host.example. 1 2 3 4 5";
-		const out = importFile(text);
+		const out = importParse(text);
 		// The fake's record.parse returns one canned apex SOA record; the reader routes it into zone.soa.
 		expect(fakeWire.calls.map((c) => c.leaf)).toEqual(["record.parse"]);
 		expect(out.zone.name).toBe("example.");
@@ -92,7 +92,7 @@ describe("after activate — the leaves route through the captured surface", () 
 describe("before activate — no captured surface", () => {
 	it("a leaf called before activate throws ZoneError WIRE_NOT_READY", async () => {
 		vi.resetModules();
-		const freshLeaf = (await import("../../src/api/zones/import/file.mjs")).default;
+		const freshLeaf = (await import("../../src/api/zones/import/parse.mjs")).default;
 		const freshCompile = (await import("../../src/api/zones/compile.mjs")).default;
 		const freshExportZone = (await import("../../src/api/zones/export/zone.mjs")).default;
 		const freshExportSnapshot = (await import("../../src/api/zones/export/snapshot.mjs")).default;

@@ -86,7 +86,16 @@ const ANSWER_FIELD = Object.freeze({
 	CNAME_COEXISTENCE: "name",
 	CNAME_MULTIPLE: "records",
 	BAD_PRESENTATION: "records",
-	ZONE_IMMUTABLE: "zone"
+	ZONE_IMMUTABLE: "zone",
+	// The import/export round (digby#14): the io leaves' refusals, mapped like the rest.
+	IMPORT_NAME_MISMATCH: "name",
+	ZONE_EXISTS: "name",
+	ZONE_NOT_FOUND: "name",
+	IMPORT_TOO_LARGE: "text",
+	IMPORT_REFUSED: "text",
+	VIEW_REQUIRED: "view",
+	NOT_COMPILED: "name",
+	ZONE_DISABLED: "disabled"
 });
 
 /**
@@ -101,6 +110,25 @@ export function toAnswer(err) {
 	if (!(err instanceof ZoneError) || err.code === ZoneErrorCode.WIRE_NOT_READY) return err;
 	const field = err.field ?? ANSWER_FIELD[err.code];
 	return answer(err.code, err.message, field ? { field } : {});
+}
+
+/**
+ * Convert a `ZoneError` refusal into an ANSWER that also carries the io leaves' extra fields (digby#14): where the
+ * refusal names an owner, a type or a master-file line, those ride the answer as strings in `fields` — what an answer
+ * carries across the composed boundary (`IMPORT_REFUSED` names the refused rrset's owner, type and line this way; the
+ * export and check refusals name their zone). A non-`ZoneError` is returned unchanged: the caller throws what this
+ * returns, so a wire failure or a TypeError propagates as the fault it is, never mislabelled an answer.
+ * @param {unknown} err
+ * @returns {unknown} the answer error to throw, or `err` as it is
+ */
+export function toIoAnswer(err) {
+	if (!(err instanceof ZoneError) || err.code === ZoneErrorCode.WIRE_NOT_READY) return err;
+	const fields = {};
+	if (typeof err.owner === "string" && err.owner) fields.owner = err.owner;
+	if (typeof err.type === "number") fields.type = String(err.type);
+	if (typeof err.line === "number") fields.line = String(err.line);
+	const field = err.field ?? ANSWER_FIELD[err.code];
+	return answer(err.code, err.message, { ...(field ? { field } : {}), ...(Object.keys(fields).length > 0 ? { fields } : {}) });
 }
 
 /**
@@ -120,6 +148,27 @@ export function zoneValueOf(row) {
 		forward: row?.forward,
 		secondary: row?.secondary,
 		disabled: row?.disabled === true
+	};
+}
+
+/**
+ * The rrset VALUE a record row compiles/checks from (the io round, digby#14): the record's own fields with the
+ * absentable ones in their no-value forms, exactly as a write normalizes them — `view` null, `ttl` null, `comment`
+ * null, `source` manual. The framework's own columns (`id`, `rowVersion`, `deletedAt`) and the derived `key`/`owner`
+ * are not part of a value and never ride along.
+ * @param {object|null} row - an rrset record row (its fields plus `id` / `rowVersion`)
+ * @returns {object}
+ */
+export function rrsetValueOf(row) {
+	return {
+		zone: row?.zone,
+		name: row?.name,
+		type: row?.type,
+		view: row?.view ?? null,
+		ttl: row?.ttl ?? null,
+		records: row?.records,
+		comment: row?.comment ?? null,
+		source: row?.source ?? "manual"
 	};
 }
 

@@ -37,11 +37,11 @@ Two record types, declared in the manifest and composed under the shared `record
 | `record.remove({ id, type })` | tombstone one record (`type` `"rrset"` default / `"zone"`); no cascade |
 | `record.history(id, { type, limit })` | one record's history, newest first, through `self.host.records.history.list` |
 | `recompile()` | run the persisted compile pass now (every zone compiled from its records, the serial written back) |
-| `import.file(text)` | parse a master file (RFC 1035) into a zone value + rrsets |
+| `import.parse(text, { kind, lines })` | parse a master file (RFC 1035) into a zone value + rrsets — pure, unpersisted; `lines: true` adds the rrsets' first lines as a parallel array |
 | `compile(zone, rrsets, previous, options)` | compile into the frozen per-view snapshot — a primary or transferred secondary into the authoritative per-view snapshot, a forward/stub zone into its forwarding shape (`{ kind, views: { <view>: { forward: { to } } / { stub: { primaries } } } }`, no serial), an untransferred secondary refused `NOT_TRANSFERRED` |
 | `export.zone(zone, rrsets)` / `export.snapshot(snapshot)` | render a master file / a snapshot |
 
-The record leaves and `recompile` are the host's surface (the UI reaches them with host standing), like the settings leaves; the four published leaves are `import.file`, `compile`, `export.zone`, `export.snapshot`.
+The record leaves and `recompile` are the host's surface (the UI reaches them with host standing), like the settings leaves; the four published leaves are `import.parse`, `compile`, `export.zone`, `export.snapshot`.
 
 ## The persisted compile
 

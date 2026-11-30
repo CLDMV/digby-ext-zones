@@ -25,7 +25,7 @@ describe("rummage.manifest.mjs", () => {
 	});
 
 	it("publishes exactly the four peer-callable leaves — the list the compose suite's peer calls exercise", () => {
-		expect(manifest.public).toEqual(["import.file", "compile", "export.zone", "export.snapshot"]);
+		expect(manifest.public).toEqual(["import.parse", "compile", "export.zone", "export.snapshot"]);
 	});
 
 	it("declares the zone/rrset record types over the shared records namespace (CLDMV/digby#55)", () => {

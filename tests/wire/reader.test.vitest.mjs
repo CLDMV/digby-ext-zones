@@ -516,3 +516,22 @@ describe("malformed files", () => {
 		expect(err.message).toMatch(/no SOA record/);
 	});
 });
+
+describe("the lines option (R10, digby#14)", () => {
+	it("defaults to no lines — the parse output is unchanged", () => {
+		const out = parseZoneFile(baseZone("www A 1.2.3.4", "@ TXT \"a\"", "@ TXT \"b\""));
+		expect(out.lines).toBeUndefined();
+		expect(out.rrsets).toHaveLength(2);
+	});
+
+	it("keeps each rrset's first line behind { lines: true } — a parallel array", () => {
+		const out = parseZoneFile(
+			["$ORIGIN x.test.", "$TTL 3600", "@ 3600 IN SOA ns admin 1 7200 900 1209600 300", "www A 1.2.3.4", "@ TXT \"a\"", "  (\"b\")", "gw A 1.2.3.5"].join("\n"),
+			{ lines: true }
+		);
+		// The multi-line TXT opens on line 5; the grouped continuation adds no entry.
+		expect(out.lines).toEqual([4, 5, 7]);
+		expect(out.rrsets).toHaveLength(3);
+		expect(out.rrsets.map((r) => r.name)).toEqual(["www.x.test.", "x.test.", "gw.x.test."]);
+	});
+});
