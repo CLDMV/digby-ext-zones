@@ -47,11 +47,14 @@ export function activate(context) {
 			`digby-ext-zones requires the @cldmv/digby-ext-wire extension — self.wire.errors.is is ${wire === undefined ? "undefined" : typeof wire?.errors?.is}, not a function: the wire surface is not mounted or does not publish errors.is`
 		);
 	}
-	// THE BOOT PROBE: setWire's shape check reads properties, and property READS are not gated — a wire whose manifest
-	// stopped publishing a required leaf still hands zones a function object whose every CALL is refused
-	// (PERMISSION_DENIED) at decode time. One real cross-extent call at boot catches that at mount time instead:
-	// `errors.is` on a plain Error is a pure read-side call (it answers false and touches nothing) that must go
-	// through the publication gate.
+	// THE BOOT PROBE: setWire's shape check reads properties, and property READS are not gated — so it alone guards
+	// against two surfaces it cannot tell apart, and one real cross-extent call at boot catches both at mount time
+	// (compose-probe-refused / compose-probe-standin drive the two branches). A wire whose manifest stopped publishing
+	// a required leaf still hands zones a function object whose every CALL is refused (PERMISSION_DENIED) at decode
+	// time — the probe's call is refused first, naming the unpublished leaf. And a stand-in surface (published,
+	// callable) answers whatever it likes — the probe's answer check refuses anything but the codec's own predicate
+	// answer. `errors.is` on a plain Error is a pure read-side call (it answers false and touches nothing) that must
+	// go through the publication gate AND answer false.
 	let probe;
 	try {
 		probe = wire.errors.is(new Error("digby-ext-zones boot probe"));
