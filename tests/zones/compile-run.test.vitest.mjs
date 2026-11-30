@@ -24,6 +24,9 @@
 import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { compileAll } from "../../src/lib/compile-run.mjs";
 import { compileTick } from "../../src/api/zones/zones.mjs";
 import { answer } from "@cldmv/rummage/answer";
@@ -471,5 +474,113 @@ describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 		s.rrsets.push(rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ ns: "ns1.example." }] }));
 		out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
 		expect(out[0]).toMatchObject({ zone: "example.", ok: true, serial: 2026112501, changed: true });
+	});
+});
+
+
+describe("the pass's serial write carries base — the restore loop (digby#59 part 3, the r4 review's M1)", () => {
+	// The real rummage-ext-store repository + memory driver, adapted from the reviewer's F6: a zone written twice, a
+	// backup snapshot taken, three more writes, then the documented recovery — restore. The restore marks the
+	// counters it removed SUPERSEDED, so a write that reuses one WITHOUT a matching `base` is answered with a
+	// review, which rummage's apply throws as the `conflict` answer (src/ext-host/records.mjs:658-659 → :403) —
+	// the pass looped 720 conflicts an hour on it.
+	const req = createRequire(import.meta.url);
+	const storeLib = path.join(path.dirname(req.resolve("@cldmv/rummage/package.json")), "packages", "rummage-ext-store", "src", "lib");
+
+	async function restoredStore() {
+		const [repoMod, driverMod, conflictMod, rowMod] = await Promise.all([
+			import(pathToFileURL(path.join(storeLib, "repository.mjs")).href),
+			import(pathToFileURL(path.join(storeLib, "memory-driver.mjs")).href),
+			import(pathToFileURL(path.join(storeLib, "conflict.mjs")).href),
+			import(pathToFileURL(path.join(storeLib, "row.mjs")).href)
+		]);
+		const driver = driverMod.createMemoryDriver();
+		const repo = repoMod.createRepository({ driver, registry: conflictMod.createTypeRegistry(), deviceId: "d_probe" });
+		const id = rowMod.newId();
+		const base = { name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false };
+		await repo.applyMutation({ recordType: "zone", id, op: "upsert", ifRevision: 0, fields: base, author: "p_probe" });
+		for (const s of [2026112501, 2026112502]) {
+			const cur = await repo.get("zone", id);
+			await repo.applyMutation({ recordType: "zone", id, op: "upsert", ifRevision: cur.rowVersion, fields: { serial: s }, author: null });
+		}
+		const snap = JSON.parse(JSON.stringify({ version: 2, meta: { schemaVersion: 0, flushFormatVersion: 0 }, records: driver._all(), versions: driver._versions() }));
+		for (const s of [2026112503, 2026112504, 2026112505]) {
+			const cur = await repo.get("zone", id);
+			await repo.applyMutation({ recordType: "zone", id, op: "upsert", ifRevision: cur.rowVersion, fields: { serial: s }, author: null });
+		}
+		await driver.restore(snap);
+		// The pass's reach into the store, as `self.host.records.apply` composes it: an update becomes an upsert
+		// with the pass's ifRevision, and a `review` answer is thrown as the `conflict` answer.
+		let reviews = 0;
+		const apply = async (m) => {
+			const cur = await repo.get("zone", m.id);
+			const res = await repo.applyMutation({
+				recordType: m.recordType,
+				id: m.id,
+				op: "upsert",
+				ifRevision: m.ifRevision,
+				fields: m.fields,
+				...(m.base && typeof m.base === "object" ? { base: m.base } : {}),
+				author: null
+			});
+			if (res.status === "review") {
+				reviews++;
+				throw answer("conflict", "This record changed after the change was made — review the change and apply it again");
+			}
+			return { status: res.status };
+		};
+		const query = async (type) => (type === "zone" ? [{ ...(await repo.get("zone", id)).data, id, rowVersion: (await repo.get("zone", id)).rowVersion }] : [{ ...rrsetRow(), zone: "example." }]);
+		return { repo, driver, snap, id, apply, query, reviews: () => reviews, row: async () => repo.get("zone", id) };
+	}
+
+	it("F6 after a backup restore, a content change LANDS — the pass never conflicts forever", async () => {
+		const s = await restoredStore();
+		let t = 1_000_000;
+		const runs = [];
+		const applied = [];
+		const run = async (zs) => {
+			const out = await compileAll({ query: s.query, apply: async (m) => { applied.push({ m, rowVersionBefore: (await s.row()).rowVersion }); return s.apply(m); }, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...(zs ? { zones: zs } : {}) });
+			runs.push(out);
+			return out;
+		};
+		const tick = compileTick({ run, readRow: async () => null, now: () => t, log: () => {} });
+		await tick.tick();
+		// Then a content change: a new rrset marks the zone, the fingerprint moves, the pass writes again.
+		const zoneQuery = s.query; // capture BEFORE the reassignment — the new one delegates to it
+		s.query = async (type) => (type === "zone" ? await zoneQuery(type) : [{ ...rrsetRow(), zone: "example." }, { ...rrsetRow({ id: "r2", name: "www.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] }), zone: "example." }]);
+		await tick.markDirty({ type: "rrset", ids: ["r2"] });
+		await new Promise((r) => setTimeout(r, 0)); // the frame's readRow chain lands before the tick
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		// The content change LANDED: the stored fingerprint is the compiled one, the write carried the row as the
+		// pass read it (base), and the pass did not loop — a bounded handful of passes, the zone clean at the end
+		// (the reviewer's F6: 720 conflicts an hour, the serial stale forever).
+		const row = await s.row();
+		expect(runs.length).toBeLessThanOrEqual(4);
+		expect(tick.isDirty()).toBe(false);
+		expect(applied.length).toBeGreaterThanOrEqual(1);
+		expect(row.data.fingerprint).toBe(applied.at(-1).m.fields.fingerprint);
+		// The base is the row as THIS pass read it (the superseded-counter match).
+		expect(applied.at(-1).m.base.rowVersion).toBe(applied.at(-1).rowVersionBefore);
+	});
+
+	it("F6b control: on the restored store the same write without base answers a review — with base it lands", async () => {
+		const s = await restoredStore();
+		const cur = await s.row();
+		const fields = { serial: 2026112506, fingerprint: "0".repeat(64) };
+		// The loop's shape (the reviewer's F6): the pass's FIRST write after the restore lands — its ifRevision is
+		// the restored counter, outside the taken range. Its SECOND write reuses the counter the first write
+		// created — superseded by the restore — and WITHOUT base the repository answers a review, thrown back as
+		// the `conflict` answer the pass retried forever. The review does not advance the row.
+		const first = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: cur.rowVersion, fields: { serial: 2026112506 }, author: null });
+		expect(first.status).toBe("applied");
+		const afterFirst = await s.row();
+		const noBase = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: afterFirst.rowVersion, fields: { serial: 2026112507 }, author: null });
+		expect(noBase.status).toBe("review");
+		// With base — the row as it stands — the same write lands.
+		const withBase = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: afterFirst.rowVersion, fields: { serial: 2026112507 }, base: { ...afterFirst.data, id: s.id, rowVersion: afterFirst.rowVersion }, author: null });
+		expect(withBase.status).toBe("applied");
 	});
 });

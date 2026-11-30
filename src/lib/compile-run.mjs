@@ -45,7 +45,6 @@ import { snapshotOf, setSnapshot, snapshotNames, dropSnapshot } from "./state.mj
  */
 const TRANSIENT_ANSWER_CODES = new Set(["conflict"]);
 
-/** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
 /**
@@ -161,7 +160,14 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 					op: "update",
 					id: zone.id,
 					fields: { ...(serialOf ? { serial: snap.serial } : {}), fingerprint: snap.fingerprint },
-					ifRevision: zone.rowVersion
+					ifRevision: zone.rowVersion,
+					// The row as THIS pass read it, as rummage's repository expects (src/lib/repository.mjs:645-656):
+					// a backup restore marks the counters it removed superseded, and a write that reuses one without
+					// a matching `base` is answered with a review — thrown back as the `conflict` answer — so every
+					// later pass would conflict forever (the r4 review's M1, the reviewer's F6: 720 conflicts an
+					// hour). With the base the write lands; a genuine race still answers conflict and retries with
+					// a FRESH base (the next pass re-reads the row).
+					base: { ...zone }
 				});
 				// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
 				// failure used to be swallowed and the stored serial left behind the compiled content. A throw here
