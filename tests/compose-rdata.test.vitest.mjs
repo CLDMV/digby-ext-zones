@@ -257,12 +257,28 @@ describe("M1 — a type change through record.set re-checks the stored strings a
 		expect(a.status).toBe("applied");
 		const mx = await t.api.zones.record.set({ zone: "forms.example.com.", name: "tc-mx.forms.example.com.", type: TYPE.MX, records: ["10 mail.forms.example.com."] });
 		expect(mx.status).toBe("applied");
-		await expect(t.api.zones.record.set({ id: a.record.id, type: TYPE.TXT })).rejects.toMatchObject({ code: "BAD_RECORD" });
+		const refusedA = await t.api.zones.record.set({ id: a.record.id, type: TYPE.TXT }).catch((err) => err);
+		expect(refusedA).toMatchObject({ code: "BAD_RECORD" });
+		// The refusal names the OWNER — the record's name on a type-only update, never "?" (the r3 review's nit).
+		expect(String(refusedA.message)).toContain("tc-a.forms.example.com.");
 		await expect(t.api.zones.record.set({ id: mx.record.id, type: TYPE.TXT })).rejects.toMatchObject({ code: "BAD_RECORD" });
 		// The stored rows are unchanged: still A and MX, still their canonical strings.
 		const got = await t.api.zones.get("forms.example.com.");
 		expect(got.rrsets.find((x) => x.id === a.record.id)).toMatchObject({ type: TYPE.A, records: ["192.0.2.1"] });
 		expect(got.rrsets.find((x) => x.id === mx.record.id)).toMatchObject({ type: TYPE.MX, records: ["10 mail.forms.example.com."] });
+	});
+
+	it("RED — a type change whose records are the stored ones REVERSED is refused too: the sorted canonical strings compare (the r3 review's SF-1)", async () => {
+		// "The stored ones" is the sorted canonical strings' equality — order-blind, the compare the replace diff
+		// uses and docs/zones.md defines. An in-order compare let the reversed A pair through as TXT (base b24499f
+		// refuses it); the sorted compare rides it into the re-check and the A rdata is refused as TXT.
+		const a = await t.api.zones.record.set({ zone: "forms.example.com.", name: "tc-rev.forms.example.com.", type: TYPE.A, records: ["192.0.2.22", "192.0.2.23"] });
+		expect(a.status).toBe("applied");
+		const refused = await t.api.zones.record.set({ id: a.record.id, type: TYPE.TXT, records: ["192.0.2.23", "192.0.2.22"] }).catch((err) => err);
+		expect(refused).toMatchObject({ code: "BAD_RECORD" });
+		// The row is unchanged: still the A pair, in the stored order.
+		const row = (await t.api.zones.get("forms.example.com.")).rrsets.find((x) => x.id === a.record.id);
+		expect(row).toMatchObject({ type: TYPE.A, records: ["192.0.2.22", "192.0.2.23"] });
 	});
 
 	it("a type change that supplies NEW valid TXT records is accepted (the positive pair)", async () => {

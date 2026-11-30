@@ -502,27 +502,33 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// preview go by.
 	if (!isDelete) {
 		// A type change re-checks the rdata against the NEW type (the r2 review's S2, the r3 review's M3): the
-		// stored records — whether they ride the write because it names none, or because its records are
-		// element-wise the stored ones (record.set MERGES the stored row into the write, so fields.records IS the
-		// stored records; a direct by-id update can carry them too) — are parsed with the CURRENT type first
-		// (parseStoredRrset) and then formatted as the new type (normalizeValue): A→TXT and MX→TXT are refused
-		// BAD_RECORD, exactly the refusals the data earned when it was written. The rule keys on the TYPE
-		// CHANGING, never on the records being absent — keyed on absence, the leaf's merge would re-normalize the
-		// stored strings as the new type and accept the change (the r2 review's M1: "192.0.2.1" is a valid bare
-		// TXT word). A write that supplies DIFFERENT records together with the change normalizes those as the new
-		// type, as before — and so does every write that does not change the type.
+		// stored records — whether they ride the write because it names none, or because its records ARE the
+		// stored ones (record.set MERGES the stored row into the write, so fields.records IS the stored records; a
+		// direct by-id update can carry them too) — are parsed with the CURRENT type first (parseStoredRrset) and
+		// then formatted as the new type (normalizeValue): A→TXT and MX→TXT are refused BAD_RECORD, exactly the
+		// refusals the data earned when it was written. The rule keys on the TYPE CHANGING, never on the records
+		// being absent — keyed on absence, the leaf's merge would re-normalize the stored strings as the new type
+		// and accept the change (the r2 review's M1: "192.0.2.1" is a valid bare TXT word). "The stored ones" is
+		// the equality docs/zones.md defines and the replace diff uses — the sorted canonical strings' plain
+		// equality, order-blind (the r3 review's SF-1: an in-order compare let a REVERSED A pair through as TXT).
+		// A write that supplies DIFFERENT records together with the change normalizes those as the new type, as
+		// before — and so does every write that does not change the type.
 		const typeChanged = out.type !== undefined && out.type !== current?.type;
-		const ridesStored =
-			typeChanged &&
-			Array.isArray(current?.records) &&
-			(out.records === undefined ||
-				(Array.isArray(out.records) && out.records.length === current.records.length && out.records.every((value, i) => value === current.records[i])));
+		const allStrings = (records) => Array.isArray(records) && records.every((value) => typeof value === "string");
+		let ridesStored = typeChanged && Array.isArray(current?.records) && (out.records === undefined || (allStrings(out.records) && allStrings(current.records)));
+		if (ridesStored && out.records !== undefined) {
+			const written = out.records.slice().sort();
+			const stored = current.records.slice().sort();
+			ridesStored = written.length === stored.length && written.every((value, i) => value === stored[i]);
+		}
 		if (ridesStored) {
-			const ctx = { zone: out.zone ?? merged.zone, owner: out.name };
+			// The refusal names the OWNER — the write's name, or the record's on a type-only update (the r3
+			// review's nit: out.name alone is undefined there and the message carried "?").
+			const ctx = { zone: out.zone ?? merged.zone, owner: out.name ?? merged.name };
 			const parsed = parseStoredRrset({ zone: merged.zone, name: merged.name, type: current.type, records: out.records ?? current.records }).records;
 			out.records = parsed.map((value) => normalizeValue(out.type, value, ctx));
 		} else if (out.records !== undefined) {
-			out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone ?? merged.zone, owner: out.name });
+			out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone ?? merged.zone, owner: out.name ?? merged.name });
 		}
 		const derived = deriveRrsetKeys(merged);
 		out.key = derived.key;

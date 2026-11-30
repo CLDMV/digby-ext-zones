@@ -170,6 +170,30 @@ describe("the type change re-checks the stored strings against the NEW type (the
 		}
 	});
 
+	it("a type-only update names the OWNER in the refusal — the record's own name, never the question mark (the r3 review's nit)", () => {
+		// The direct records.apply shape: fields carry no name (record.set's merge always does), so the refusal's
+		// owner comes from the merged/current record.
+		try {
+			validateRrsetWrite({ op: "update", fields: { type: TYPE.TXT } }, row(), by(), {});
+			throw new Error("expected a BAD_RECORD refusal, got none");
+		} catch (err) {
+			expect(err.code).toBe(ZoneErrorCode.BAD_RECORD);
+			expect(err.owner).toBe("gw.example.com.");
+			expect(String(err.message)).toContain("gw.example.com.");
+			expect(String(err.message)).not.toContain('"?"');
+		}
+	});
+
+	it("RED — the compare is the sorted canonical strings, order-blind: a REVERSED A pair rides the re-check and is refused (the r3 review's SF-1)", () => {
+		const a = row({ id: "rev", records: ["192.0.2.22", "192.0.2.23"] });
+		try {
+			validateRrsetWrite({ op: "update", fields: { name: "gw.example.com.", type: TYPE.TXT, records: ["192.0.2.23", "192.0.2.22"] } }, a, by(), {});
+			throw new Error("expected a BAD_RECORD refusal, got none");
+		} catch (err) {
+			expect(err.code).toBe(ZoneErrorCode.BAD_RECORD);
+		}
+	});
+
 	it("a write that supplies DIFFERENT records with the change normalizes those as the new type (the positive pair)", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { name: "gw.example.com.", type: TYPE.TXT, records: ["hello"] } }, row(), by(), {});
 		expect(out.fields.records).toEqual(['"hello"']);
