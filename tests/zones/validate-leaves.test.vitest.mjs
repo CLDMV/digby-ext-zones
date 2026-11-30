@@ -226,7 +226,10 @@ describe("the parse catch is fail closed — only a name-parse failure is swallo
 		} catch (e) {
 			err = e;
 		}
-		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER, message: /an rrset names its zone/ });
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER });
+		// The message is asserted separately: a RegExp inside toMatchObject is matched VACUOUSLY (the r3
+		// review's B2 — vitest 5.1.1 lets any RegExp pass), so it pins nothing there.
+		expect(err.message).toMatch(/an rrset names its zone/);
 	});
 
 	it("an rrset write with a zone but no name is refused the same way (the names branch, the owner half)", async () => {
@@ -236,7 +239,8 @@ describe("the parse catch is fail closed — only a name-parse failure is swallo
 		} catch (e) {
 			err = e;
 		}
-		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER, message: /an rrset needs a name/ });
+		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER });
+		expect(err.message).toMatch(/an rrset needs a name/);
 	});
 });
 
@@ -323,6 +327,22 @@ describe("every allowlisted catch is pinned — a non-allowlisted error propagat
 		parseFault((n) => n === "www.example.", () => {
 			try {
 				compileZone({ name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600 }, [rrsetRow({ name: "www.example.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })], null, {});
+			} catch (e) {
+				err = e;
+			}
+		});
+		expect(err).toBeInstanceOf(TypeError);
+	});
+
+	it("rowOwnerKey propagates a TypeError from a stored row's unreadable name — the preview is never silently narrowed (N4)", () => {
+		let err;
+		parseFault((n) => n === "relative", () => {
+			try {
+				// The owner-group read hands back a stored row whose name does not parse (a TypeError from the wire,
+				// not a parse refusal): rowOwnerKey must propagate it. With the catch reverted to a bare swallow the
+				// row reads as no owner, the preview runs without it, and the group the CNAME rules see is silently
+				// narrowed.
+				validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, BY, { zoneOf: () => zoneRow(), rrsetsOf: () => [rrsetRow({ name: "relative" })] });
 			} catch (e) {
 				err = e;
 			}
