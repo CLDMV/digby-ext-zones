@@ -70,13 +70,18 @@ export async function validate(mutation, current, by) {
 		if (zoneKey !== null) {
 			// The DEPARTING read (the r4 review's M9): a rename previews the group the row is leaving — the record's
 			// own owner key, a different one from the write's. A delete needs no second read: its owner key IS the
-			// record's, so the read below already fetches the departing group.
+			// record's, so the read below already fetches the departing group. The derivation's catch is fail closed
+			// like every other (digby#59 part 3, the r2 review's M1): only a wire error whose code is a name-parse
+			// failure (the `isNameParseFailure` allowlist) is an unreadable record — no departing read, the lib rules
+			// decide with what they have. A TypeError from a broken wire leaf PROPAGATES: swallowing it here would
+			// skip the departing preview and let the write through unpreviewed.
 			let priorKey = null;
 			if (current && mutation?.op !== "delete" && typeof current.zone === "string" && typeof current.name === "string") {
 				try {
 					const key = rrsetOwnerOf({ zone: current.zone, name: current.name });
 					if (key !== ownerKey) priorKey = key;
-				} catch {
+				} catch (err) {
+					if (!isNameParseFailure(err)) throw err;
 					priorKey = null; // an unreadable record: no departing read, the lib rules decide with what they have
 				}
 			}

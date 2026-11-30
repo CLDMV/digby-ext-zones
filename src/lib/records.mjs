@@ -33,7 +33,7 @@
  * the journal parks, and a refusal must go back to the caller (rummage's actions.md, "Answers").
  */
 
-import { TYPE, isNameParseFailure, parseRdata, formatRdata } from "./codec.mjs";
+import { TYPE, isNameParseFailure, isWireError, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
 import { compileZone, foldKey, SOURCES, validateZone } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
@@ -363,7 +363,12 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		let storedZone = null;
 		try {
 			storedZone = foldKey(current.zone);
-		} catch {
+		} catch (err) {
+			// Fail closed like every other catch (digby#59 part 3, the r2 review's M2): only a wire error whose code
+			// is a name-parse failure is a stored zone the codec cannot read — nothing to compare against, the other
+			// rules speak. A TypeError from a broken wire leaf PROPAGATES: swallowing it here would skip
+			// ZONE_IMMUTABLE and move the record into a zone whose old copy would keep serving.
+			if (!isNameParseFailure(err)) throw err;
 			storedZone = null; // an unreadable stored zone: nothing to compare against, the other rules speak
 		}
 		if (storedZone !== null && out.zone !== storedZone) {
@@ -467,9 +472,10 @@ function deriveRrsetKeys(merged) {
 		const owner = `${foldKey(merged.zone)}|${foldKey(merged.name)}`;
 		return { key: `${owner}|${merged.type}|${JSON.stringify(merged.view ?? null)}|${merged.source ?? "manual"}`, owner };
 	} catch (err) {
-		// A ZoneError escaping the seam is this package's own wiring refusal (WIRE_NOT_READY) — never a parse failure;
-		// anything else is a name the codec refuses, the owner error it is.
-		if (err instanceof ZoneError) throw err;
+		// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to the
+		// refusal the name error is; ANYTHING ELSE propagates — a ZoneError escaping the seam (WIRE_NOT_READY), a
+		// TypeError from a broken wire leaf — a wire bug is never a caller's BAD_OWNER.
+		if (!isWireError(err)) throw err;
 		refuse(ZoneErrorCode.BAD_OWNER, `"${merged.name}" does not parse as an absolute name`, { zone: merged.zone, owner: merged.name, cause: err });
 	}
 }
@@ -510,7 +516,11 @@ function rowOwnerKey(row) {
 	if (typeof row?.zone !== "string" || typeof row?.name !== "string") return null;
 	try {
 		return rrsetOwnerOf(row);
-	} catch {
+	} catch (err) {
+		// Fail closed like every other catch (digby#59 part 3, the r2 review's N4): only a wire error whose code is a
+		// name-parse failure is a stored row whose names do not parse — it reads as no owner (it can never match a
+		// write's owner group). A TypeError from a broken wire leaf propagates.
+		if (!isNameParseFailure(err)) throw err;
 		return null;
 	}
 }
@@ -533,14 +543,19 @@ function normalizeRdata(type, records, ctx = {}) {
 			try {
 				return parseRdata(type, value);
 			} catch (err) {
-				if (err instanceof ZoneError) throw err;
+				// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is
+				// mapped to the refusal the rdata error is; anything else propagates — a wire bug is never a
+				// caller's BAD_RECORD.
+				if (!isWireError(err)) throw err;
 				refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) does not parse: ${JSON.stringify(value)}`, { ...ctx, cause: err });
 			}
 		}
 		try {
 			formatRdata(type, value);
 		} catch (err) {
-			if (err instanceof ZoneError) throw err;
+			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to
+			// the refusal the rdata error is; anything else propagates — a wire bug is never a caller's BAD_RECORD.
+			if (!isWireError(err)) throw err;
 			refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) is not a value the wire can carry: ${JSON.stringify(value)}`, { ...ctx, cause: err });
 		}
 		return value;
