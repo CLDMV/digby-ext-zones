@@ -583,7 +583,6 @@ describe("the pass's serial write carries base — the restore loop (digby#59 pa
 	it("F6b control: on the restored store the same write without base answers a review — with base it lands", async () => {
 		const s = await restoredStore();
 		const cur = await s.row();
-		const fields = { serial: 2026112506, fingerprint: "0".repeat(64) };
 		// The loop's shape (the reviewer's F6): the pass's FIRST write after the restore lands — its ifRevision is
 		// the restored counter, outside the taken range. Its SECOND write reuses the counter the first write
 		// created — superseded by the restore — and WITHOUT base the repository answers a review, thrown back as
@@ -596,5 +595,23 @@ describe("the pass's serial write carries base — the restore loop (digby#59 pa
 		// With base — the row as it stands — the same write lands.
 		const withBase = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: afterFirst.rowVersion, fields: { serial: 2026112507 }, base: { ...afterFirst.data, id: s.id, rowVersion: afterFirst.rowVersion }, author: null });
 		expect(withBase.status).toBe("applied");
+	});
+});
+
+describe("a `rebased` serial write is LANDED (the r5 review's N1)", () => {
+	it("an apply answering `rebased` gives a clean pass — the zone compiles, the serial stands", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		s.apply = async (mutation) => {
+			s.applied.push(mutation);
+			const row = s.zones.find((z) => z.id === mutation.id);
+			if (row && mutation.fields) Object.assign(row, mutation.fields);
+			// rummage's records.apply answers `rebased` when the write was applied and rebased onto the record as
+			// it stands (src/ext-host/records.mjs:649) — landed, never a refusal (it cannot occur today, the zone
+			// carries no mergeable fields, but the shape is accepted).
+			return { status: "rebased", record: null };
+		};
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log: () => {} });
+		expect(out[0]).toMatchObject({ ok: true });
+		expect(s.zones[0].serial).toBeTypeOf("number");
 	});
 });

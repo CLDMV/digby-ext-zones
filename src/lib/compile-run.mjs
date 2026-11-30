@@ -200,7 +200,10 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 				// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
 				// failure used to be swallowed and the stored serial left behind the compiled content. A throw here
 				// leaves the zone's last good snapshot standing and reports the zone not compiled.
-				if (!res || (res.status !== "applied" && res.status !== "noop")) {
+				// `rebased` is landed too (rummage src/ext-host/records.mjs:649 — the write was applied and rebased
+				// onto the record as it stands; it cannot occur today, the zone record carries no mergeable fields,
+				// but the shape is accepted so a future one does not class a landed write as a refusal).
+				if (!res || (res.status !== "applied" && res.status !== "noop" && res.status !== "rebased")) {
 					throw new ZoneError(
 						ZoneErrorCode.SERIAL_SERVER_WRITTEN,
 						`the serial write for zone "${zone.name}" did not land (status ${JSON.stringify(res?.status ?? null)})`,
@@ -249,6 +252,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
 	const swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
 	const orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	let tombstoned = 0;
+	let sweepRefused = 0;
+	let sweepFaulted = 0;
 	for (const rr of orphans) {
 		try {
 			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id });
@@ -258,22 +264,30 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 				// applied/tombstoned/noop or throws) it is a fault the retry can outlive.
 				throw new Error(`the tombstone did not land (status ${JSON.stringify(res?.status ?? null)})`);
 			}
+			tombstoned++; // the tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2)
 			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
 			log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`);
 			if (classifyPassError(err) === "refusal") {
 				// A REFUSAL (a BAD_SOURCE answer on the hot-enable path, or an orphan whose name does not parse —
 				// the reviewer's F9): reported with its code, the tick clears it, the sweep never retries it.
+				sweepRefused++;
 				results.push({ zone: rr.zone, ok: false, code: err.code, message: err?.message ?? String(err) });
 			} else {
 				// A fault (a store error): the removed zone stays dirty and the next pass — asked for its key —
 				// sweeps again, so a re-create is not refused ZONE_HAS_ORPHANS until reboot (the r3 review's B3).
+				sweepFaulted++;
 				results.push({ zone: rr.zone, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
 			}
 		}
 	}
+	// The log says what actually happened (the r5 review's N2): only the tombstones that LANDED are counted as
+	// tombstoned; refusals and faults are named, not quietly folded into the count.
 	if (orphans.length > 0) {
-		log(`${orphans.length} orphaned rrset record${orphans.length === 1 ? "" : "s"} tombstoned (their zone was removed — the r3 review's S-new-3)`);
+		const parts = [`${tombstoned} orphaned rrset record${tombstoned === 1 ? "" : "s"} tombstoned`];
+		if (sweepRefused > 0) parts.push(`${sweepRefused} refused`);
+		if (sweepFaulted > 0) parts.push(`${sweepFaulted} faulted`);
+		log(`${parts.join(", ")} (their zone was removed — the r3 review's S-new-3)`);
 	}
 	for (const key of swept) {
 		if (typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
