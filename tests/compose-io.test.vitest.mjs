@@ -33,7 +33,7 @@ import { UUID } from "@cldmv/rummage/uuid";
 import { writeMachinesStandin, removeMachinesStandin } from "./helpers/machines-standin.mjs";
 import { parseZoneFile } from "../src/lib/reader.mjs";
 import { foldKey } from "../src/lib/compiler.mjs";
-import { TYPE } from "../src/lib/codec.mjs";
+import { TYPE, formatRdata } from "../src/lib/codec.mjs";
 
 const req = createRequire(import.meta.url);
 const rummageDir = path.dirname(req.resolve("@cldmv/rummage/package.json"));
@@ -75,13 +75,16 @@ const compileNow = async () => {
 	await t.scheduler.run("digby-ext-zones.compile.changed");
 };
 
-/** Merge parsed rrsets by folded (name, type): the R3 view of a file — records in file order, the first TTL wins. */
+/** Merge parsed rrsets by folded (name, type): the R3 view of a file — records in file order, the first TTL wins.
+ * Records compare through the canonical presentation strings (digby#61): the stored rows ARE the strings, a reparse
+ * holds the parsed values the exported text's rdata formats back to. */
+const canonical = (type, v) => (typeof v === "string" ? v : formatRdata(type, v));
 const merge = (rrsets) => {
 	const byKey = new Map();
 	for (const r of rrsets) {
 		const key = `${foldKey(r.name)}|${r.type}`;
 		if (!byKey.has(key)) byKey.set(key, { name: r.name, type: r.type, ttl: r.ttl, comment: r.comment, records: [] });
-		byKey.get(key).records.push(...r.records);
+		byKey.get(key).records.push(...r.records.map((v) => canonical(r.type, v)));
 	}
 	return [...byKey.values()].sort((a, b) => `${foldKey(a.name)}|${a.type}`.localeCompare(`${foldKey(b.name)}|${b.type}`));
 };
@@ -211,7 +214,7 @@ describe("the io round over the real host (digby#14)", () => {
 		const dyn = got.rrsets.filter((x) => x.name === "dyn.example.com.");
 		expect(dyn).toHaveLength(1);
 		expect(dyn[0].source).toBe("machines");
-		expect(dyn[0].records).toEqual([{ address: "192.0.2.50" }]);
+		expect(dyn[0].records).toEqual(["192.0.2.50"]); // the stored form is the canonical string (digby#61)
 		expect(dyn[0].rowVersion).toBe(dynBefore.rowVersion);
 		// The view-tagged rrset is untouched.
 		const office = got.rrsets.filter((x) => x.name === "office-only.example.com.");
@@ -219,7 +222,7 @@ describe("the io round over the real host (digby#14)", () => {
 		expect(office[0].view).toBe("office");
 		expect(office[0].rowVersion).toBe(officeBefore.rowVersion);
 		// The touched rows carry the file's values; the removed ones are gone.
-		expect(got.rrsets.find((x) => x.name === "www.example.com." && x.type === TYPE.A).records).toEqual([{ address: "192.0.2.120" }]);
+		expect(got.rrsets.find((x) => x.name === "www.example.com." && x.type === TYPE.A).records).toEqual(["192.0.2.120"]); // the stored form (digby#61)
 		expect(got.rrsets.find((x) => x.name === "host1.example.com.")).toBeUndefined();
 		expect(got.rrsets.find((x) => x.name === "host2.example.com.")).toBeUndefined();
 		expect(got.rrsets.find((x) => x.name === "host9.example.com.")).toBeTruthy();

@@ -93,7 +93,8 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(again.record.id).toBe(gw.record.id);
 		const got = await t.api.zones.get("example.");
 		expect(got.rrsets.map((r) => `${r.name}/${r.type}`).sort()).toEqual(["example./2", "gw.example./1"]);
-		expect(got.rrsets.find((r) => r.name === "gw.example.").records).toEqual([{ address: "10.0.0.2" }]);
+		// The stored form (digby#61): the value-form write landed as the canonical presentation string.
+		expect(got.rrsets.find((r) => r.name === "gw.example.").records).toEqual(["10.0.0.2"]);
 	});
 
 	it("a peer cannot reach the record leaves — they are the host's surface, not published", async () => {
@@ -206,7 +207,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		const past = await t.api.zones.record.history(gw.id);
 		expect(past.length).toBeGreaterThanOrEqual(2);
 		expect(past[0].op).toBe("update");
-		expect(past[0].record.records).toEqual([{ address: "10.0.0.2" }]);
+		expect(past[0].record.records).toEqual(["10.0.0.2"]); // the history holds the stored strings (digby#61)
 		expect(past.at(-1).op).toBe("create");
 		for (const entry of past) {
 			expect(Number.isFinite(entry.at)).toBe(true);
@@ -289,7 +290,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		const gw = got.rrsets.find((r) => r.name === "gw.example.");
 		const byId = await t.api.zones.record.set({ id: gw.id, type: 1, records: [{ address: "10.0.0.4" }] });
 		expect(byId.record.id).toBe(gw.id);
-		expect(byId.record.records).toEqual([{ address: "10.0.0.4" }]);
+		expect(byId.record.records).toEqual(["10.0.0.4"]); // the returned record shows the stored strings (digby#61)
 		await expect(t.api.zones.record.set(null)).rejects.toMatchObject({ code: "invalid-request" });
 		await expect(t.api.zones.record.set({ kind: "primary", soa: SOA })).rejects.toMatchObject({ code: "invalid-request", field: "name" });
 		await expect(t.api.zones.record.set({ zone: "ghost.", name: "a.ghost.", type: 1, records: [{ address: "10.0.0.5" }] })).rejects.toMatchObject({ code: "BAD_OWNER" });

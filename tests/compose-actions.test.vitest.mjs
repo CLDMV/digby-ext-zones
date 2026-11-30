@@ -110,7 +110,12 @@ describe("the record store under the atomic actions (the r2 review's S4)", () =>
 		await expect.poll(async () => (await c.data.query("rrset")).find((x) => x.id === made.id)?.$action?.state, { timeout: 10_000, interval: 50 }).toBe("reverted");
 		const row = (await c.data.query("rrset")).find((x) => x.id === made.id);
 		expect(row.$action.field).toBe("ttl");
+		// The stored form (digby#61): the value-form write landed as the canonical presentation string. The client
+		// facade's query echoes the session's OWN write (the value form it sent); the STORED row reads through the
+		// host's get.
 		expect(row.records).toEqual([{ address: "10.0.0.3" }]);
+		const storedRow = (await t.api.zones.get("example.")).rrsets.find((x) => x.id === made.id);
+		expect(storedRow.records).toEqual(["10.0.0.3"]);
 		// And exactly one row for the name reached the store — the refused update wrote nothing.
 		const stored = await t.api.zones.get("example.");
 		expect(stored.rrsets.filter((x) => x.name === "facade.example.")).toHaveLength(1);

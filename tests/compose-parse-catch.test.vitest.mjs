@@ -254,6 +254,6 @@ describe("the zone leaf and the set leaf's own resolution reads (S2, S3)", () =>
 		expect(faulted.message).toMatch(/S3 probe: the store is unavailable/);
 		// The stored record is untouched — the write was never mistaken for a create.
 		const row = await rrsetRow("pz.", "s3.pz.");
-		expect(row.records).toEqual([{ address: "10.5.0.2" }]);
+		expect(row.records).toEqual(["10.5.0.2"]); // the stored form is the canonical string (digby#61)
 	});
 });

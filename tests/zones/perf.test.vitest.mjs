@@ -38,8 +38,9 @@ const storeDir = path.join(path.dirname(req.resolve("@cldmv/rummage/package.json
 
 const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 const zone = { id: "z1", rowVersion: 3, key: "example.", name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false, serial: 2026112501 };
-const NS = { id: "ns", rowVersion: 1, zone: "example.", name: "example.", type: TYPE.NS, view: null, ttl: null, records: [{ target: "ns1.example." }], comment: null, source: "manual", owner: "example.|example." };
-const host = (i) => ({ id: `h${i}`, rowVersion: 1, zone: "example.", name: `h${i}.example.`, type: TYPE.A, view: null, ttl: null, records: [{ address: `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` }], comment: null, source: "manual", owner: `example.|h${i}.example.` });
+// The stored rows carry the canonical presentation strings (digby#61, S3: the perf fixtures move to strings).
+const NS = { id: "ns", rowVersion: 1, zone: "example.", name: "example.", type: TYPE.NS, view: null, ttl: null, records: ["ns1.example."], comment: null, source: "manual", owner: "example.|example." };
+const host = (i) => ({ id: `h${i}`, rowVersion: 1, zone: "example.", name: `h${i}.example.`, type: TYPE.A, view: null, ttl: null, records: [`192.0.2.${(i % 250) + 2}`], comment: null, source: "manual", owner: `example.|h${i}.example.` });
 const machines = { caller: null, module: "@cldmv/digby-ext-machines" };
 const ms = (t0) => Number(process.hrtime.bigint() - t0) / 1e6;
 const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
@@ -54,7 +55,7 @@ describe("the per-write validate is flat across zone sizes (the r3 review's M7.7
 			const samples = [];
 			for (let k = 0; k < 15; k++) {
 				const t0 = process.hrtime.bigint();
-				validateRrsetWrite({ op: "create", fields: { zone: "example.", name: `new${k}.example.`, type: TYPE.A, records: [{ address: "192.0.2.1" }], source: "machines" } }, null, machines, deps);
+				validateRrsetWrite({ op: "create", fields: { zone: "example.", name: `new${k}.example.`, type: TYPE.A, records: ["192.0.2.1"], source: "machines" } }, null, machines, deps);
 				samples.push(ms(t0));
 			}
 			// The pass's own serial write runs no preview at all (the r3 review's M7.4) — measured for the record.
@@ -93,7 +94,7 @@ describe("a 1,500-write composed import lands well under 20 s (the r3 review's M
 	it("imports 1,500 rrsets through record.set", async () => {
 		const t0 = process.hrtime.bigint();
 		for (let i = 0; i < 1500; i++) {
-			await t.api.zones.record.set({ zone: "perf.", name: `h${i}.perf.`, type: 1, records: [{ address: `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` }] });
+			await t.api.zones.record.set({ zone: "perf.", name: `h${i}.perf.`, type: 1, records: [`192.0.2.${(i % 250) + 2}`] });
 		}
 		const total = ms(t0);
 		console.log(`M7 composed import 1500 writes total=${total.toFixed(0)}ms (${(total / 1500).toFixed(2)}ms/write)`);
