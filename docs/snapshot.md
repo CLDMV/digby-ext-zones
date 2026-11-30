@@ -1,8 +1,8 @@
 # The compiled snapshot
 
-The zone compiler (`src/lib/compiler.mjs`) turns one zone value plus its rrset values — the record shapes of CLDMV/digby#14, already parsed by the reader — into a single immutable snapshot: `{ zone, kind, disabled, serial, defaultTtl, soa, views }`, deeply frozen, shaped for the server's authoritative lookup. The server consumes it through `self.server.snapshot.set`. This document is the shape contract; the compiler is its implementation.
+The zone compiler (`src/lib/compiler.mjs`) turns one zone value plus its rrset values — the record shapes of CLDMV/digby#14, already parsed by the reader — into a single immutable snapshot: `{ zone, kind, disabled, serial, fingerprint, defaultTtl, soa, views }`, deeply frozen, shaped for the server's authoritative lookup. The server consumes it through `self.server.snapshot.set`. This document is the shape contract; the compiler is its implementation.
 
-Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compileZone(zone, rrsets, previous, { now? })`, returns the snapshot or throws one `ZoneError` (codes below). `previous` is the zone's previous snapshot (or null on first compile) and drives the serial. `now` pins the clock for the `date` serial policy; production uses the real clock.
+Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compileZone(zone, rrsets, previous, { now?, preview? })`, returns the snapshot or throws one `ZoneError` (codes below). `previous` is the zone's previous snapshot (or null on first compile) and drives the serial. `now` pins the clock for the `date` serial policy; production uses the real clock. `preview: true` (the r4 review's M8 — the record writes' validation mode) relaxes ONLY the completeness checks: a missing apex SOA compiles against the stand-in, the apex NS is required in NO view, and a secondary whose transfer has not brought its SOA is not refused — every content, kind and shape rule still runs in every view, and the compiled views are returned for discard (the verdict is the refusals). The served compile never passes it.
 
 ## Shape
 
@@ -12,6 +12,9 @@ Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compile
   kind: "primary",              // primary | secondary | forward | stub
   disabled: false,              // true => views is {} and soa is null (below)
   serial: 2026112201,           // this compile's serial (the SOA serial to serve)
+  fingerprint: "…",             // this compile's whole-content fingerprint — a sha-256 DIGEST, 64 hex characters
+                                //   (below; the persisted compile pass writes it beside the serial so a restart
+                                //   compares against it)
   defaultTtl: 3600,             // zone.defaultTtl, or 3600 when the zone has none
   soa: {                        // the apex SOA, synthesized from zone.soa (see "The SOA")
     ttl: 3600, records: [ /* the zone.soa rdata value */ ], source: "manual", comment: null
@@ -106,7 +109,9 @@ Every refusal throws `ZoneError` — the package's own error type (`src/lib/erro
 
 | Code | Refuses |
 |---|---|
-| `BAD_ZONE` | a malformed zone value: missing/invalid name or kind, malformed or duplicated `views[]`, a bad `defaultTtl` |
+| `BAD_ZONE` | a malformed zone value: missing/invalid name or kind, malformed or duplicated `views[]`, a bad `defaultTtl`, a required block by kind missing (`secondary.primaries[]` for a secondary or stub zone, `forward.to[]` for a forward zone), a block the kind does not use (a `secondary` block on a primary or forward zone, a `forward` block on anything but a forward zone — the r4 review's nit; a kind change drops the old block in the same write), a `soa` on a forward or stub zone, a forwarder or primary address that is not an IP literal (optionally with a port; a bracketed IPv4 and an IPv6 zone id are refused — the r4 review's nit) |
+| `NOT_TRANSFERRED` | an ENABLED secondary zone whose transfer has not brought its `zone.soa` yet — the completeness gate for a secondary (nothing is served until then; a write allows it through, like the apex NS) |
+| `KIND_HAS_NO_DATA` | any rrset in a forward or stub zone — those kinds carry no record content |
 | `BAD_SERIAL_POLICY` | `serialPolicy` is neither `"date"` nor `"increment"` |
 | `APEX_SOA_REQUIRED` | an enabled zone with no `zone.soa` rdata |
 | `APEX_NS_REQUIRED` | an enabled zone with no NS rrset at its apex (in any view — each view needs it) |
@@ -150,6 +155,8 @@ Consequence: on a viewless zone every tag is null, so a manual record fully over
 
 The zone has ONE serial — its SOA's — bumped only when some view's content changed. Content means the set of `(name, type, ttl, records)` tuples in the view; comments do NOT count, and neither do the derived markers (delegation/glue/ENT), which are functions of the records. Comparison is over a canonical fingerprint (object keys sorted, bytes as byte sequences), so equal content is equal regardless of property order. A view added or removed counts as a change. Unchanged content keeps the previous serial exactly — a recompile that changes nothing ships no bump.
 
+The comparison's anchor is the zone's whole-content fingerprint (`snapshot.fingerprint`): a sha-256 hex digest of the canonical content string — every view's fingerprint, in view order (the r3 review's M6: a fixed 64 characters whatever the zone holds, so the persisted field no longer carries the zone's whole text and history does not grow by the zone's size per change). The persisted compile pass writes it onto the zone record beside the serial, and the NEXT compile — a restart among them, where no snapshot is held in memory — compares the fresh digest against what was persisted: an unchanged zone keeps its serial across boots, not only within one host's lifetime. (Without a persisted fingerprint — a first compile — the previous snapshot's per-view fingerprints are the anchor; with neither, the compile counts as changed.) The SOA's own `serial` field is excluded from the fingerprint: the server fills it in when the SOA is served or exported, so a value the compile never serves must not bump the zone's serial.
+
 Policies (`zone.serialPolicy`, default `"date"`):
 
 - **`date`** — RFC 1912 `YYYYMMDDNN` (UTC). If the previous serial's day part is today, `NN` increments; at `NN` 99 it rolls to tomorrow's day part at `01`. Otherwise the day starts at `01`. A monotonic guard runs last: a candidate at or below the previous serial (a clock stepped back, or a serial left over from an increment era) becomes `previous + 1`.
@@ -157,9 +164,22 @@ Policies (`zone.serialPolicy`, default `"date"`):
 
 First compile (no previous snapshot): `date` → today at `01`, `increment` → `1`. An unchanged compile with a previous snapshot returns that snapshot's serial unchanged; only a first compile computes a fresh base.
 
+## Forwarding and stub zones (the Q4 decision)
+
+A `forward` or `stub` zone compiles to its FORWARDING SHAPE, not a per-view snapshot: `{ zone, kind, disabled: false, fingerprint, views }` — no `serial` (the zone owns none; the compile pass writes no serial for these kinds and `serialPolicy` is ignored), no `soa`, no `defaultTtl`. One entry per covered view:
+
+```js
+views: {
+  "<view>": { forward: { to: ["10.0.0.1"] } }   // a forward zone
+  "<view>": { stub:   { primaries: ["10.0.0.1"] } } // a stub zone
+}
+```
+
+`forward.to[]` / `secondary.primaries[]` are required (every zone, enabled or disabled) and each entry is an IP literal, optionally with a port (`1.2.3.4:5353`, `[::1]:5353`, port 1-65535) — a bracketed IPv4 and an IPv6 zone id are refused. A zone carries only the blocks its kind uses: a `secondary` block on a primary or forward zone, or a `forward` block on anything but a forward zone, is refused `BAD_ZONE` on that field — a kind change drops the old block in the same write. `forward.views[]` (optional, a forward zone only) narrows the covered views to a subset of the zone's `views[]` — anything else is refused `BAD_VIEW`, a viewless zone accepts only an EMPTY one, and the rule runs whatever `disabled` says. The zone carries NO rrsets: any record in a forward or stub zone is refused `KIND_HAS_NO_DATA`, and a `soa` on the zone value is refused `BAD_ZONE`. The M6 fingerprint is taken over the canonical snapshot (the forwarding entries), so a forwarder change moves the fingerprint without a serial bump. A secondary zone compiles like a primary once its transfer has brought the SOA; until then an enabled secondary refuses `NOT_TRANSFERRED` — the one completeness gate the served compile raises that the write's preview relaxes (beside the apex NS).
+
 ## Disabled zones
 
-`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, defaultTtl, soa: null, views: {} }` — marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. The zone value is still validated (a malformed zone is malformed either way); the rrsets are not inspected and the content rules (apex SOA+NS, CNAME rules) do not apply — a zone may be disabled while half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
+`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, views: {} }` (the fingerprint the empty content's — the digest of the empty canonical string) — marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. A DISABLED forward or stub zone carries none of the serial side: `{ zone, kind, disabled: true, views: {}, fingerprint }` — those kinds own no serial, disabled included (the r4 review's should-fix 1), and the pass writes their fingerprint only. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-view content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
 
 ## Freezing
 

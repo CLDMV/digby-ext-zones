@@ -15,6 +15,7 @@
 import "../setup-wire.mjs";
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { compileZone } from "../../src/lib/compiler.mjs";
 import { exportSnapshot, exportZone } from "../../src/lib/export.mjs";
 import { TYPE, isWireError, setWire } from "../../src/lib/codec.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
@@ -81,5 +82,18 @@ describe("the exporter's own refusals stay bare ZoneErrors", () => {
 	it("a zone without soa rdata refuses APEX_SOA_REQUIRED with no cause", () => {
 		const err = refusal(() => exportZone({ name: "example.", soa: undefined }, []), ZoneErrorCode.APEX_SOA_REQUIRED);
 		expect(err.cause).toBeUndefined();
+	});
+});
+
+describe("a forwarding or stub zone has no master-file content (the Q4 decision)", () => {
+	const FWD = { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] } };
+
+	it("exportZone refuses a forward zone value", () => {
+		refusal(() => exportZone(FWD, []), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("exportSnapshot refuses a compiled forwarding snapshot", () => {
+		const snap = compileZone(FWD, [], null, {});
+		refusal(() => exportSnapshot(snap), ZoneErrorCode.BAD_ZONE);
 	});
 });

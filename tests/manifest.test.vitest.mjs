@@ -27,4 +27,18 @@ describe("rummage.manifest.mjs", () => {
 	it("publishes exactly the four peer-callable leaves — the list the compose suite's peer calls exercise", () => {
 		expect(manifest.public).toEqual(["import.file", "compile", "export.zone", "export.snapshot"]);
 	});
+
+	it("declares the zone/rrset record types over the shared records namespace (CLDMV/digby#55)", () => {
+		// Both types are unique on their DERIVED folded `key` (the r2 review's S1/M2): the zone's name folded, so
+		// `EXAMPLE.` and `example.` are one zone; the rrset's zone|owner|type|view|source, so a manual override stands
+		// beside the sourced row it overrides. Scope `org` (PLAN §3).
+		expect(manifest.records).toEqual({
+			zone: { scope: "org", title: "{name}", unique: ["key"] },
+			rrset: { scope: "org", title: "{name}", unique: ["key"] }
+		});
+	});
+
+	it("subscribes to data:changed — the compile debounce tick hears the records' change announcements", () => {
+		expect(manifest.subscribes).toEqual(["data:changed"]);
+	});
 });

@@ -364,10 +364,11 @@ describe("exportSnapshot → parse → compile round-trips", () => {
 		expect(back.views.all).toEqual(snap.views.all);
 	});
 
-	it("carries the snapshot's serial in the SOA text even when the zone value's SOA serial is stale — and the recompile then bumps once", () => {
+	it("carries the snapshot's serial in the SOA text even when the zone value's SOA serial is stale — and the recompile no longer bumps for it", () => {
 		// The compiler leaves zone.soa untouched and computes the serial separately; the server writes snapshot.serial
-		// into the SOA rdata when serving, and the exporter does the same. A stale rdata serial therefore reads back as
-		// changed content, and the recompile legitimately bumps.
+		// into the SOA rdata when serving, and the exporter does the same. The rdata's serial is a field the server
+		// fills in, so the content fingerprint EXCLUDES it (the r2 review's R6a/R6b nit): a stale rdata serial reads
+		// back as the same content, and the recompile keeps the serial.
 		const stale = compileZone(snapshotZone({ soa: { ...snapshotZone().soa, serial: 2026112200 } }), SNAPSHOT_RRSETS, null, { now: NOW });
 		expect(stale.serial).toBe(2026112201);
 		const text = exportSnapshot(stale, { view: "lan" });
@@ -375,7 +376,8 @@ describe("exportSnapshot → parse → compile round-trips", () => {
 		const { zone, rrsets } = parseZoneFile(text);
 		const previous = { serial: stale.serial, views: { lan: stale.views.lan } };
 		const back = compileZone({ ...zone, views: ["lan"] }, rrsets, previous, { now: NOW });
-		expect(back.serial).toBe(stale.serial + 1); // the only change is the SOA rdata's serial
+		expect(back.serial).toBe(stale.serial); // the only change is the SOA rdata's serial — out of the fingerprint
+		expect(back.views.lan.nodes["homelab.cldmv.net."].rrsets[TYPE.SOA].records[0].serial).toBe(stale.serial);
 	});
 
 	it("exports a sourced rrset's records — source does not round-trip, but the content fingerprint does", () => {
@@ -390,7 +392,7 @@ describe("exportSnapshot → parse → compile round-trips", () => {
 	});
 
 	it("kind and serialPolicy do not round-trip through text — the reader always yields kind primary", () => {
-		const snap = compileZone(snapshotZone({ kind: "secondary" }), SNAPSHOT_RRSETS, null, { now: NOW });
+		const snap = compileZone(snapshotZone({ kind: "secondary", secondary: { primaries: ["10.0.0.1"] } }), SNAPSHOT_RRSETS, null, { now: NOW });
 		const { zone } = parseZoneFile(exportSnapshot(snap, { view: "lan" }));
 		expect(zone.kind).toBe("primary"); // the text carries records only; the caller keeps kind in the record store
 	});

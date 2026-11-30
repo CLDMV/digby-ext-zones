@@ -6,7 +6,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-22T09:39:54-08:00
+ *	@Last modified time: 2026-11-29T00:00:00-08:00
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -22,8 +22,9 @@
 import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
-import { below, compileZone, DEFAULT_TTL, IMPLICIT_VIEW } from "../../src/lib/compiler.mjs";
-import { TYPE, isWireError } from "../../src/lib/codec.mjs";
+import { below, compileZone, DEFAULT_TTL, IMPLICIT_VIEW, isForwarderAddress, zoneFingerprint } from "../../src/lib/compiler.mjs";
+import { TYPE, isWireError, setWire } from "../../src/lib/codec.mjs";
+import { fakeWire } from "../helpers/fake-wire.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 
 /** 2026-11-22, pinned for every `date` serial test. */
@@ -704,5 +705,276 @@ describe("fixture: reverse zones", () => {
 		const zone = { name: "1.0.10.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
 		const rrsets = [rr("1.0.10.in-addr.arpa.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")], { zone: "1.0.10.in-addr.arpa." }), rr("2.0.0.10.in-addr.arpa.", TYPE.PTR, [PTR("x.homelab.cldmv.net.")])];
 		expectRefusal(() => compileZone(zone, rrsets, null, { now: NOW }), ZoneErrorCode.BAD_OWNER);
+	});
+});
+
+describe("zone value validation — the structured shapes (the r2 review's S3/M4)", () => {
+	it("refuses a zone that is not an object, and one with no name", () => {
+		expectRefusal(() => compileZone(null, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ kind: "primary", soa: SOA }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses views that are not an array, and a view name that is not a non-empty string", () => {
+		expectRefusal(() => compileZone(homelabZone({ views: "x" }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ views: [5] }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses a defaultTtl that is not a non-negative integer", () => {
+		expectRefusal(() => compileZone(homelabZone({ defaultTtl: -5 }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses an soa that is not an object, and one whose timers are not non-negative integers", () => {
+		expectRefusal(() => compileZone(homelabZone({ soa: 5 }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ soa: { ...SOA, serial: "x" } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ soa: { ...SOA, refresh: -1 } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses an soa whose names do not parse as absolute names", () => {
+		expectRefusal(() => compileZone(homelabZone({ soa: { ...SOA, mname: "ns1" } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ soa: { ...SOA, rname: "" } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses a forward block that is not an object, an empty to, and forwarders that are not strings", () => {
+		expectRefusal(() => compileZone(homelabZone({ forward: 5 }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ forward: {} }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ forward: { to: [5] } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses a secondary block that is not an object, empty primaries, and primaries that are not strings", () => {
+		expectRefusal(() => compileZone(homelabZone({ secondary: 5 }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ secondary: {} }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ secondary: { primaries: [5] } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses dnssec that is not a boolean", () => {
+		expectRefusal(() => compileZone(homelabZone({ dnssec: "yes" }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("refuses an rrset that is not an object, and one with no name", () => {
+		expectRefusal(() => compileZone(homelabZone(), [null], null, { now: NOW }), ZoneErrorCode.BAD_RECORD);
+		expectRefusal(() => compileZone(homelabZone(), [{ zone: "homelab.cldmv.net.", type: TYPE.A, records: [A("10.0.0.2")] }], null, { now: NOW }), ZoneErrorCode.BAD_OWNER);
+	});
+
+	it("threads a ZoneError from the seam unchanged (the wiring refusal is not a parse failure — the zone's name and an owner's)", () => {
+		const wiring = () => new ZoneError(ZoneErrorCode.WIRE_NOT_READY, "no surface");
+		// The zone's own name.
+		setWire({ ...fakeWire, domain: { ...fakeWire.domain, parse: () => { throw wiring(); } } });
+		try {
+			let err;
+			try {
+				compileZone(homelabZone(), [], null, { now: NOW });
+			} catch (e) {
+				err = e;
+			}
+			expect(err).toBeInstanceOf(ZoneError);
+			expect(err.code).toBe(ZoneErrorCode.WIRE_NOT_READY);
+		} finally {
+			setWire(fakeWire);
+		}
+		// An owner's name, after the zone value validated clean.
+		setWire({
+			...fakeWire,
+			domain: {
+				...fakeWire.domain,
+				parse: (name) => {
+					if (name === "bad.homelab.cldmv.net.") throw wiring();
+					return fakeWire.domain.parse(name);
+				}
+			}
+		});
+		try {
+			let err;
+			try {
+				compileZone(homelabZone(), [rr("bad.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], null, { now: NOW });
+			} catch (e) {
+				err = e;
+			}
+			expect(err).toBeInstanceOf(ZoneError);
+			expect(err.code).toBe(ZoneErrorCode.WIRE_NOT_READY);
+		} finally {
+			setWire(fakeWire);
+		}
+	});
+});
+
+describe("the content fingerprint (the r2 review's M5)", () => {
+	it("a sha-256 digest over every view's fingerprint in view order — stable for equal content (the r3 review's M6)", () => {
+		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])];
+		const a = compileZone(homelabZone(), rs, null, { now: NOW });
+		const b = compileZone(homelabZone(), rs, null, { now: NOW });
+		// The digest is 64 lowercase hex characters whatever the zone holds — the whole text no longer rides the record.
+		expect(a.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+		expect(a.fingerprint).toBe(b.fingerprint);
+		// A content change moves it; a comment-only change does not.
+		const commented = compileZone(homelabZone(), [...rs.slice(0, 1), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { comment: "the gateway" })], null, { now: NOW });
+		expect(commented.fingerprint).toBe(a.fingerprint);
+		const changed = compileZone(homelabZone(), [...rs, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], null, { now: NOW });
+		expect(changed.fingerprint).not.toBe(a.fingerprint);
+	});
+
+	it("the canonical form's distinctions survive the digest: null, boolean and unknown rdata values stay distinct", () => {
+		const fpOf = (records) => zoneFingerprint({ all: { nodes: { "a.example.": { ent: false, delegation: false, glue: false, rrsets: { 1: { ttl: 300, records } } } } } });
+		// Equal canonical forms, one digest; distinct forms, distinct digests.
+		expect(fpOf([{ a: null, b: true, c: undefined }])).toBe(fpOf([{ a: null, b: true, c: undefined }]));
+		expect(fpOf([{ a: null }])).not.toBe(fpOf([{ a: "n" }])); // canon(null) is "n", a string is quoted
+		expect(fpOf([{ b: true }])).not.toBe(fpOf([{ b: 1 }])); // canon(true) is "b1", a number is "i1"
+		expect(fpOf([{ c: undefined }])).not.toBe(fpOf([{ c: null }])); // canon(undefined) is "?undefined"
+	});
+});
+
+describe("the root zone and the cut walk", () => {
+	it("below the root cut is everything but the root", () => {
+		expect(below("a.", ".")).toBe(true);
+		expect(below(".", ".")).toBe(false);
+	});
+
+	it("the root zone compiles and walks empty non-terminals up to but excluding the apex", () => {
+		const zone = { name: ".", kind: "primary", soa: SOA, defaultTtl: 3600 };
+		const rs = [
+			{ zone: ".", name: ".", type: TYPE.NS, view: null, ttl: null, records: [NS("ns1.")], comment: null, source: "manual" },
+			{ zone: ".", name: "a.b.", type: TYPE.A, view: null, ttl: null, records: [A("10.0.0.1")], comment: null, source: "manual" }
+		];
+		const snap = compileZone(zone, rs, null, { now: NOW });
+		// a.b.'s parent is b. (the leftmost label drops); the walk stops before the root apex.
+		expect(snap.views[IMPLICIT_VIEW].nodes["b."].ent).toBe(true);
+		expect(snap.views[IMPLICIT_VIEW].nodes["a.b."].ent).toBe(false);
+	});
+
+	it("does not add ENTs for parents that are missing but below a cut", () => {
+		const rs = [
+			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
+			rr("sub.homelab.cldmv.net.", TYPE.NS, [NS("ns1.sub.homelab.cldmv.net.")]),
+			rr("y.x.sub.homelab.cldmv.net.", TYPE.A, [A("10.0.0.55")])
+		];
+		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
+		expect(snap.views.lan.nodes["x.sub.homelab.cldmv.net."]).toBeUndefined(); // below the cut: never an ENT
+		expect(snap.views.lan.nodes["y.x.sub.homelab.cldmv.net."].glue).toBe(true);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Rules by kind (the Q4 decision, PLAN §6.4)
+// ---------------------------------------------------------------------------
+
+const FORWARD_TO = ["10.0.0.1"];
+const TS_TO = ["100.100.100.100"];
+const NS_RR = () => rr("example.", TYPE.NS, [NS("ns1.example.")], { zone: "example." });
+
+describe("rules by kind: forward (the Q4 decision)", () => {
+	it("the slice-1 zones compile to forwarding snapshots, served as kind forward — no serial, no soa", () => {
+		for (const [name, to] of [["localdomain.", FORWARD_TO], ["tail935f4f.ts.net.", TS_TO]]) {
+			const snap = compileZone({ name, kind: "forward", forward: { to } }, [], null, { now: NOW });
+			expect(snap.kind).toBe("forward");
+			expect(snap.views.all).toEqual({ forward: { to } });
+			expect(snap.serial).toBeUndefined();
+			expect(snap.soa).toBeUndefined();
+			expect(snap.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+		}
+	});
+
+	it("an enabled forward zone with no SOA compiles (the r1 review's P5a shape is the primary's)", () => {
+		const snap = compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO } }, [], null, { now: NOW });
+		expect(snap.views.all.forward.to).toEqual(FORWARD_TO);
+	});
+
+	it("a soa on a forward zone's value is refused, and any rrset in it is refused KIND_HAS_NO_DATA", () => {
+		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO }, soa: SOA }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO } }, [rr("gw.localdomain.", TYPE.A, [A("10.0.0.2")])], null, { now: NOW }), ZoneErrorCode.KIND_HAS_NO_DATA, { zone: "localdomain." });
+	});
+
+	it("a hostname forwarder is refused; a port-bearing IPv6 forwarder is accepted", () => {
+		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["dns.home.arpa."] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		const snap = compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["[::1]:5353"] } }, [], null, { now: NOW });
+		expect(snap.views.all.forward.to).toEqual(["[::1]:5353"]);
+		expect(isForwarderAddress("1.2.3.4:5353")).toBe(true);
+		expect(isForwarderAddress("[::1]:5353")).toBe(true);
+		expect(isForwarderAddress("100.100.100.100")).toBe(true);
+		expect(isForwarderAddress("::1")).toBe(true);
+		expect(isForwarderAddress("dns.home.arpa.")).toBe(false);
+		expect(isForwarderAddress("1.2.3.4:0")).toBe(false);
+		expect(isForwarderAddress("1.2.3.4:70000")).toBe(false);
+	});
+
+	it("RED — a bracketed IPv4 and an IPv6 zone id are not forwarder addresses (the r4 review's nit)", () => {
+		expect(isForwarderAddress("[1.2.3.4]:53")).toBe(false);
+		expect(isForwarderAddress("fe80::1%eth0")).toBe(false);
+		expect(isForwarderAddress("[fe80::1%eth0]:53")).toBe(false);
+		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["[1.2.3.4]:53"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["fe80::1%eth0"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("RED — a zone carries only the blocks its kind uses (the r4 review's nit)", () => {
+		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, secondary: { primaries: FORWARD_TO } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ forward: { to: FORWARD_TO } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone(homelabZone({ secondary: { primaries: FORWARD_TO } }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		// The refusal names the field the leftover block is.
+		const caught = (() => {
+			try {
+				compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, secondary: { primaries: FORWARD_TO } }, [], null, { now: NOW });
+			} catch (err) {
+				return err;
+			}
+		})();
+		expect(caught.field).toBe("secondary");
+	});
+
+	it("RED — forward.views on a viewless zone is refused unless empty, and the check runs disabled too (the r4 review's nit)", () => {
+		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["all"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
+		const ok = compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO, views: [] } }, [], null, { now: NOW });
+		expect(Object.keys(ok.views)).toEqual(["all"]);
+		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", views: ["lan"], forward: { to: FORWARD_TO, views: ["wan"] }, disabled: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("a forwarder change moves the snapshot and the fingerprint; the serial stays absent", () => {
+		const before = compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO } }, [], null, { now: NOW });
+		const after = compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.2"] } }, [], null, { now: NOW });
+		expect(after.fingerprint).not.toBe(before.fingerprint);
+		expect(after.views.all.forward.to).toEqual(["10.0.0.2"]);
+		expect(after.serial).toBeUndefined();
+	});
+});
+
+describe("rules by kind: stub and secondary (the Q4 decision)", () => {
+	it("a stub zone compiles to its stub snapshot, refuses an soa and any rrset, and needs its primaries", () => {
+		expectRefusal(() => compileZone({ name: "stub.example.", kind: "stub", secondary: { primaries: FORWARD_TO }, soa: SOA }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "stub.example.", kind: "stub", secondary: { primaries: FORWARD_TO } }, [rr("gw.example.", TYPE.A, [A("10.0.0.2")])], null, { now: NOW }), ZoneErrorCode.KIND_HAS_NO_DATA);
+		expectRefusal(() => compileZone({ name: "stub.example.", kind: "stub" }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		const snap = compileZone({ name: "stub.example.", kind: "stub", secondary: { primaries: FORWARD_TO } }, [], null, { now: NOW });
+		expect(snap.views.all).toEqual({ stub: { primaries: FORWARD_TO } });
+		expect(snap.serial).toBeUndefined();
+	});
+
+	it("an enabled secondary with no soa yet reports NOT_TRANSFERRED; with an soa and apex NS it compiles authoritatively", () => {
+		expectRefusal(() => compileZone({ name: "example.", kind: "secondary", secondary: { primaries: FORWARD_TO } }, [], null, { now: NOW }), ZoneErrorCode.NOT_TRANSFERRED, { zone: "example." });
+		const snap = compileZone({ name: "example.", kind: "secondary", secondary: { primaries: FORWARD_TO }, soa: SOA, defaultTtl: 3600 }, [NS_RR()], null, { now: NOW });
+		expect(snap.kind).toBe("secondary");
+		expect(snap.serial).toBe(2026112201);
+		expect(snap.views.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([NS("ns1.example.")]);
+	});
+
+	it("a disabled secondary compiles to its empty snapshot — the transfer gate is an enabled rule", () => {
+		const snap = compileZone({ name: "example.", kind: "secondary", secondary: { primaries: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
+		expect(snap.disabled).toBe(true);
+		expect(snap.views).toEqual({});
+	});
+
+	it("RED — a DISABLED forward or stub zone's snapshot carries NO serial (the r4 review's should-fix 1 — K3)", () => {
+		const f = compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
+		expect(f.disabled).toBe(true);
+		expect(f.serial).toBeUndefined();
+		expect(Object.keys(f).sort()).toEqual(["disabled", "fingerprint", "kind", "views", "zone"]);
+		const s = compileZone({ name: "s.example.", kind: "stub", secondary: { primaries: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
+		expect(s.serial).toBeUndefined();
+		expect(Object.keys(s).sort()).toEqual(["disabled", "fingerprint", "kind", "views", "zone"]);
+	});
+
+	it("a primary is unchanged: it still needs its soa and its apex NS", () => {
+		expectRefusal(() => compileZone(homelabZone({ soa: undefined }), [], null, { now: NOW }), ZoneErrorCode.APEX_SOA_REQUIRED);
+		expectRefusal(() => compileZone(homelabZone(), [rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], null, { now: NOW }), ZoneErrorCode.APEX_NS_REQUIRED);
+	});
+
+	it("the required blocks are checked for every zone, enabled or disabled (the r2 round's shape-only deviation ends)", () => {
+		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", disabled: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "s.example.", kind: "secondary", disabled: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
 	});
 });

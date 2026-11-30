@@ -6,7 +6,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-25T00:00:00-08:00
+ *	@Last modified time: 2026-11-29T00:00:00-08:00
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -34,6 +34,13 @@ export const ZoneErrorCode = Object.freeze({
 	// Zone structure
 	APEX_SOA_REQUIRED: "APEX_SOA_REQUIRED", // the zone value carries no soa rdata
 	APEX_NS_REQUIRED: "APEX_NS_REQUIRED", // no NS rrset at the apex
+	NOT_TRANSFERRED: "NOT_TRANSFERRED", // an enabled secondary zone whose transfer has not brought its SOA yet (the Q4 decision — nothing is served until then)
+	KIND_HAS_NO_DATA: "KIND_HAS_NO_DATA", // an rrset in a forward or stub zone — those kinds carry no record content (the Q4 decision)
+	// Record model (CLDMV/digby#55)
+	SERIAL_SERVER_WRITTEN: "SERIAL_SERVER_WRITTEN", // a zone write naming `serial` from a module other than this package's compile pass
+	SOA_ON_RRSET: "SOA_ON_RRSET", // an rrset of type SOA — the SOA lives on the zone value, never on an rrset
+	ZONE_HAS_ORPHANS: "ZONE_HAS_ORPHANS", // a create of a zone whose folded key still carries live rrsets from its previous life (the r3 review's S-new-3 — refused until the pass's removed-zone sweep has tombstoned them)
+	ZONE_IMMUTABLE: "ZONE_IMMUTABLE", // an rrset update whose `zone` differs from the stored row's — an rrset's zone cannot change; delete it and create it in the new zone (the r4 review's M10)
 	// RRset values
 	BAD_OWNER: "BAD_OWNER", // an rrset whose name is outside the zone, relative, or claimed by another zone
 	BAD_TTL: "BAD_TTL", // a ttl that is neither null nor a non-negative number
@@ -61,8 +68,10 @@ export class ZoneError extends Error {
 	/**
 	 * @param {string} code - one of {@link ZoneErrorCode}
 	 * @param {string} message - a human-readable description
-	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, cause?: unknown }} [context] - where the
-	 *   refusal came from; `cause` carries a wire failure underneath the refusal (the standard Error cause)
+	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, field?: string, cause?: unknown }} [context] - where the
+	 *   refusal came from; `field` names the input field the refusal is about when the code's own default answer field
+	 *   would name the wrong one (a bad `kind` is not about the zone's name); `cause` carries a wire failure underneath
+	 *   the refusal (the standard Error cause)
 	 */
 	constructor(code, message, context) {
 		super(message, context?.cause !== undefined ? { cause: context.cause } : undefined);
@@ -77,6 +86,8 @@ export class ZoneError extends Error {
 		this.view = context?.view;
 		/** @type {string|undefined} */
 		this.type = context?.type;
+		/** @type {string|undefined} the input field the refusal is about, when it overrides the code's default */
+		this.field = context?.field;
 	}
 }
 
@@ -84,7 +95,7 @@ export class ZoneError extends Error {
  * Throw a {@link ZoneError}. A small helper so the check paths stay one line.
  * @param {string} code
  * @param {string} message
- * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, cause?: unknown }} [context]
+ * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, field?: string, cause?: unknown }} [context]
  * @returns {never}
  */
 export function refuse(code, message, context) {

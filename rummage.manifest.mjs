@@ -36,6 +36,23 @@ export default {
 	// The DNS wire codec lives in the wire extension; the root leaf captures its surface
 	// (self.wire) into the codec seam at activate (src/lib/codec.mjs). Built by CLDMV/digby#42.
 	requires: ["@cldmv/digby-ext-wire"],
+	// The validated zone/rrset store (CLDMV/digby#55, the plan's §6.4): the two record types the ext-host composes
+	// under the shared `records` namespace, their rules as leaves at src/api/records/<type>/validate.mjs. The store
+	// partition is this package's own; the framework's record apply performs every write (its CAS/merge policy, the
+	// record's history) inside the action it runs in — all-or-none with the host's atomic actions on transactions.
+	// Scope `org` (PLAN §3): server-wide configuration the org's members hear about. Both types are unique on their DERIVED folded
+	// `key` (the r2 review's S1/M2): the zone's key is its name in the codec's canonical folded form, so `EXAMPLE.`
+	// and `example.` are one zone; an rrset's key is zone|owner|type|view|source, so a manual override stands BESIDE
+	// the sourced row it overrides instead of colliding with it.
+	records: {
+		zone: { scope: "org", title: "{name}", unique: ["key"] },
+		rrset: { scope: "org", title: "{name}", unique: ["key"] }
+	},
+	// The 250 ms compile tick (the root leaf's activate) hears the records' content-free change announcements on the
+	// ext-host bus (`context.events.on("data:changed")` — the bus the record apply emits on). Declared here so the
+	// package's bus posture is stated with its framework-bus listeners; the listener itself marks the changed rows'
+	// zone keys dirty (the r3 review's M7.6).
+	subscribes: ["data:changed"],
 	// The peer-callable surface (rummage composes default-deny — without an entry a peer's
 	// self.<mount>.<leaf> call is refused with PERMISSION_DENIED): the four leaves another
 	// extension may call, the same four the compose suite exercises as a peer through t.run.
