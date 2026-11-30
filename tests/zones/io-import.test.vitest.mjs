@@ -368,6 +368,22 @@ describe("the pre-check (R1)", () => {
 		expect(store.applied).toEqual([]);
 	});
 
+	it("a zone-level pre-check error names the zone apex as its owner (note 3, digby#14)", async () => {
+		const text = [
+			"$ORIGIN apex.example.com.",
+			"$TTL 300",
+			"@ SOA ns1.apex.example.com. hostmaster.apex.example.com. 1 7200 900 1209600 300",
+			"ns1 A 192.0.2.1"
+		].join("\n") + "\n";
+		const store = fakeStore();
+		const err = await zoneErrorOf(importZoneFile(text, {}, store));
+		expect(err.code).toBe(ZoneErrorCode.IMPORT_REFUSED);
+		expect(err.owner).toBe("apex.example.com.");
+		expect(err.rule).toBe("APEX_NS_REQUIRED");
+		expect(err.message).toMatch(/the first is APEX_NS_REQUIRED at "apex\.example\.com\."/);
+		expect(store.applied).toEqual([]);
+	});
+
 	it("dryRun returns the plan and the check without writing anything", async () => {
 		const store = fakeStore();
 		const out = await importZoneFile(fixture("broken.example.org.zone"), { dryRun: true }, store);

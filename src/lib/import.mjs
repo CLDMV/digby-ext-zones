@@ -405,9 +405,12 @@ function refusedWrite(item, cause, res) {
  */
 function importRefused(check, zoneName, lineOf) {
 	const first = check.errors[0];
-	const line = lineOf(first.owner, first.type);
+	// A zone-level refusal (the apex NS, a malformed zone value) names no rrset — its owner is the zone apex, so the
+	// answer's fields still name where the refusal came from (the review's note 3).
+	const owner = first.owner === undefined ? zoneName : first.owner;
+	const line = lineOf(owner, first.type);
 	const where = [
-		first.owner === undefined ? null : `"${first.owner}"`,
+		`"${owner}"`,
 		first.type === undefined ? null : typeToString(first.type),
 		line === undefined ? null : `master file line ${line}`
 	]
@@ -416,10 +419,10 @@ function importRefused(check, zoneName, lineOf) {
 	const problems = `${check.errors.length} problem${check.errors.length === 1 ? "" : "s"}`;
 	return new ZoneError(
 		ZoneErrorCode.IMPORT_REFUSED,
-		`the import carries ${problems}; the first is at ${where || "the zone value"}: ${first.message}`,
+		`the import carries ${problems}; the first is ${first.code} at ${where}: ${first.message}`,
 		{
 			zone: zoneName,
-			...(first.owner === undefined ? {} : { owner: first.owner }),
+			owner,
 			...(first.type === undefined ? {} : { type: first.type }),
 			...(line === undefined ? {} : { line }),
 			rule: first.code
