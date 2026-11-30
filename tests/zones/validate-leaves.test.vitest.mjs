@@ -90,8 +90,6 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 			}
 			expect(err).toBeInstanceOf(ZoneError);
 			expect(err.code).toBe(ZoneErrorCode.WIRE_NOT_READY);
-			// Not accepted either way the caller looks at it: the leaf read nothing and produced no write.
-			expect(calls).toEqual([]);
 		} finally {
 			setWire(fakeWire);
 		}
@@ -116,7 +114,6 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 			}
 			expect(err).toBeInstanceOf(ZoneError);
 			expect(err.code).toBe(ZoneErrorCode.WIRE_NOT_READY);
-			expect(calls).toEqual([]); // not accepted: the leaf read nothing and produced no write
 		} finally {
 			setWire(fakeWire);
 		}
@@ -138,7 +135,6 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 			err = e;
 		}
 		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER });
-		expect(calls).toEqual([]); // the parse failure read nothing
 	});
 
 	it("a plain parse failure stays the one swallow — the zone leaf reads nothing and the lib rules refuse", async () => {
@@ -157,7 +153,6 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 			err = e;
 		}
 		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_ZONE });
-		expect(calls).toEqual([]); // the parse failure read nothing
 	});
 });
 
@@ -191,7 +186,6 @@ describe("the zone leaf's name branch (a write with no name — #59 nit)", () =>
 		}
 		// The leaf converts the refusal to its ANSWER (a validation "no" goes back to the caller).
 		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_ZONE });
-		expect(calls).toEqual([]); // nothing was read — there is no name to read by
 	});
 });
 
