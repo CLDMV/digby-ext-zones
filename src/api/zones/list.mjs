@@ -24,5 +24,5 @@ import { foldKey } from "../../lib/compiler.mjs";
 
 export default async function list() {
 	const rows = await self.host.records.query("zone");
-	return rows.sort((a, b) => (foldKey(a.name) < foldKey(b.name) ? -1 : foldKey(a.name) > foldKey(b.name) ? 1 : 0));
+	return rows.sort((a, b) => foldKey(a.name).localeCompare(foldKey(b.name)));
 }

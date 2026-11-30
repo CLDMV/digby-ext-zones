@@ -156,6 +156,33 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(entry.changed).toBe(false); // the serial already stands
 	});
 
+	it("a zone that is not stored answers null — and so does a name that is not one", async () => {
+		expect(await t.api.zones.get("missing.example.")).toBeNull();
+		expect(await t.api.zones.get("")).toBeNull();
+	});
+
+	it("an update by id lands on that record; a malformed write, an unnamed zone and a zone-less rrset are refused", async () => {
+		const got = await t.api.zones.get("example.");
+		const gw = got.rrsets.find((r) => r.name === "gw.example.");
+		const byId = await t.api.zones.record.set({ id: gw.id, type: 1, records: [{ address: "10.0.0.4" }] });
+		expect(byId.record.id).toBe(gw.id);
+		expect(byId.record.records).toEqual([{ address: "10.0.0.4" }]);
+		await expect(t.api.zones.record.set(null)).rejects.toMatchObject({ code: "invalid-request" });
+		await expect(t.api.zones.record.set({ kind: "primary", soa: SOA })).rejects.toMatchObject({ code: "invalid-request", field: "name" });
+		await expect(t.api.zones.record.set({ zone: "ghost.", name: "a.ghost.", type: 1, records: [{ address: "10.0.0.5" }] })).rejects.toMatchObject({ code: "BAD_OWNER" });
+	});
+
+	it("a primary zone created without its soa is refused with the field the rule is about", async () => {
+		await expect(t.api.zones.record.set({ name: "nosoa.example.", kind: "primary" })).rejects.toMatchObject({ code: "APEX_SOA_REQUIRED", field: "soa" });
+	});
+
+	it("a record remove and a history read name their type and id", async () => {
+		await expect(t.api.zones.record.remove({ id: "x", type: "bogus" })).rejects.toMatchObject({ code: "invalid-request", field: "type" });
+		await expect(t.api.zones.record.remove({})).rejects.toMatchObject({ code: "invalid-request", field: "id" });
+		await expect(t.api.zones.record.history("x", { type: "bogus" })).rejects.toMatchObject({ code: "invalid-request", field: "type" });
+		await expect(t.api.zones.record.history()).rejects.toMatchObject({ code: "invalid-request", field: "id" });
+	});
+
 	it("a remove tombstones; the record is gone from the zone and the history keeps the delete", async () => {
 		const got = await t.api.zones.get("example.");
 		const gw = got.rrsets.find((r) => r.name === "gw.example.");
@@ -166,9 +193,5 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		const past = await t.api.zones.record.history(gw.id);
 		expect(past[0].op).toBe("delete");
 		expect(past[0].deletedAt).toBeTruthy(); // the tombstone entry carries it (history's entry shape)
-	});
-
-	it("a zone that is not stored answers null", async () => {
-		expect(await t.api.zones.get("missing.example.")).toBeNull();
 	});
 });
