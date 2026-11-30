@@ -45,6 +45,34 @@ import { snapshotOf, setSnapshot, snapshotNames, dropSnapshot } from "./state.mj
  */
 const TRANSIENT_ANSWER_CODES = new Set(["conflict"]);
 
+/**
+ * Classify a failure the pass (or its removed-zone sweep) could not write through — ONE shared predicate, called by
+ * BOTH catches (the r4 review's M2), so they can never drift apart again.
+ *
+ * A REFUSAL is the write's "no", reported with its code and never retried (the zone's next record write re-marks it;
+ * the tick clears it): a ZoneError, and an ANSWER (rummage throws refusals as answers, `answer: true` —
+ * src/lib/records/answer.mjs:20-26: an answer is reverted, never retried and never parked; the reviewer's D2 showed a
+ * SERIAL_SERVER_WRITTEN answer on the hot-enable path looping a pass every 5 s forever). The TRANSIENT answers are
+ * the exception — a fault: `conflict` is rummage's own ifRevision race answer (src/ext-host/records.mjs:403, the
+ * apply doc at :650 — "review the change and apply it again"), a race the next pass can win; no other answer code is
+ * documented retryable (answer() accepts any short code, answer.mjs:33-35, and marks every answer retryable:false at
+ * :56 — rummage's storage-layer retryable errors — action-reverted, action-deadline, shutting-down — carry no answer
+ * flag, so they are faults here anyway).
+ *
+ * An OPERATIONAL FAULT is everything else — an apply rejection, a store error, a TypeError from a broken wire leaf,
+ * and WIRE_NOT_READY (a ZoneError, but the wire is not up yet: a transient state the retry can outlive). A fault is
+ * reported fault:true and the tick keeps the zone dirty with the backoff, exactly as for a rejected pass.
+ * @param {unknown} err
+ * @returns {"refusal" | "fault"}
+ */
+export function classifyPassError(err) {
+	if (err instanceof ZoneError && err.code === ZoneErrorCode.WIRE_NOT_READY) return "fault";
+	if (err instanceof ZoneError) return "refusal";
+	if (err?.answer === true && !TRANSIENT_ANSWER_CODES.has(err.code)) return "refusal";
+	return "fault";
+}
+
+/** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
 /**
@@ -200,11 +228,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 			// are faults here anyway). An OPERATIONAL FAULT is everything else — an apply rejection, a store
 			// error, a TypeError from a broken wire leaf, and WIRE_NOT_READY (a ZoneError, but the wire is not up
 			// yet — a transient state the retry can outlive). A fault is reported fault:true and the TICK keeps
-			// the zone dirty with the backoff, exactly as for a rejected pass.
-			const refusal =
-				(err instanceof ZoneError && err.code !== ZoneErrorCode.WIRE_NOT_READY) ||
-				(err?.answer === true && !TRANSIENT_ANSWER_CODES.has(err.code));
-			if (refusal) {
+			// the zone dirty with the backoff, exactly as for a rejected pass. The predicate is SHARED with the
+			// removed-zone sweep's catch below (the r4 review's M2), so the two can never drift apart again.
+			if (classifyPassError(err) === "refusal") {
 				log(`the compile pass could not persist zone "${zone.name}" (${err.code}): ${err?.message ?? String(err)}`);
 				results.push({ zone: zone.name, ok: false, code: err.code, message: err?.message ?? String(err) });
 			} else {
@@ -227,15 +253,23 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 		try {
 			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id });
 			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
-				log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}) — status ${JSON.stringify(res?.status ?? null)}`);
+				// The same classification the catch below runs (the r4 review's M2, the nit: consistent, not a bare
+				// log line) — an unexpected status is thrown into it, and (unreachable today: the store answers
+				// applied/tombstoned/noop or throws) it is a fault the retry can outlive.
+				throw new Error(`the tombstone did not land (status ${JSON.stringify(res?.status ?? null)})`);
 			}
-			// catch-exempt: the orphan-sweep fault is reported fault:true — the removed zone stays dirty and the sweep is retried (B3)
+			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
-			// OPERATIONAL FAULT, not just a log line (digby#59 part 3, the r3 review's B3): the sweep's store fault
-			// is the REMOVED zone's — reported fault:true, so the tick keeps that zone dirty and the next pass
-			// (asked for its key) sweeps again, and a re-create is not refused ZONE_HAS_ORPHANS until reboot.
 			log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`);
-			results.push({ zone: rr.zone, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
+			if (classifyPassError(err) === "refusal") {
+				// A REFUSAL (a BAD_SOURCE answer on the hot-enable path, or an orphan whose name does not parse —
+				// the reviewer's F9): reported with its code, the tick clears it, the sweep never retries it.
+				results.push({ zone: rr.zone, ok: false, code: err.code, message: err?.message ?? String(err) });
+			} else {
+				// A fault (a store error): the removed zone stays dirty and the next pass — asked for its key —
+				// sweeps again, so a re-create is not refused ZONE_HAS_ORPHANS until reboot (the r3 review's B3).
+				results.push({ zone: rr.zone, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
+			}
 		}
 	}
 	if (orphans.length > 0) {

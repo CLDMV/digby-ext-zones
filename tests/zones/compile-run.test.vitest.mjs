@@ -389,22 +389,36 @@ describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
 		// at unit level in tests/zones/records.test.vitest.mjs).
 	});
 
-	it("a sweep whose tombstone faults reports the removed zone faulted — the pass goes on (the r2 review's B3)", async () => {
+	it("a sweep whose tombstone is REFUSED reports a refusal and runs once — the zone is never retried (the r4 review's M2)", async () => {
 		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
 		s.zones.length = 0;
 		s.apply = async (mutation) => {
 			s.applied.push(mutation);
+			// The hot-enable shape (the reviewer's F9): the tombstone is REFUSED — an answer, the write's "no".
 			const err = new Error("the source is written by its owner");
 			err.code = "BAD_SOURCE";
 			err.answer = true;
 			throw err;
 		};
-		const { lines, log } = collectingLog();
-		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
-		// The sweep's failure is the removed zone's now (B3): reported fault:true so the tick keeps the zone dirty
-		// and the sweep is retried — but the pass itself still goes on.
-		expect(out).toEqual([{ zone: "example.", ok: false, fault: true, error: expect.anything(), message: expect.stringMatching(/the source is written by its owner/) }]);
-		expect(lines.join("\n")).toMatch(/could not tombstone/);
+		let t = 1_000_000;
+		const runs = [];
+		const run = async (zs) => {
+			const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...(zs ? { zones: zs } : {}) });
+			runs.push(out);
+			return out;
+		};
+		const tick = compileTick({ run, readRow: async () => null, now: () => t, log: () => {} });
+		await tick.tick();
+		// A refusal is reported with its code — NOT a fault — and the tick clears it: the sweep never retries it.
+		expect(runs[0]).toEqual([expect.objectContaining({ zone: "example.", ok: false, code: "BAD_SOURCE" })]);
+		expect(runs[0][0].fault).toBeUndefined();
+		expect(tick.isDirty()).toBe(false);
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		expect(runs.length).toBe(1); // the reviewer's F9 loop is gone
+		expect(s.applied.length).toBe(1);
 	});
 });
 

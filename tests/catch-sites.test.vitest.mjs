@@ -36,6 +36,7 @@ import { checkSource, collectExempts, findVacuousRegexMatchers, listSources } fr
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const TESTS = fileURLToPath(new URL(".", import.meta.url));
+const SRC_DIR = fileURLToPath(new URL("../src", import.meta.url));
 
 /** Every committed test file, for the vacuous-matcher scan. */
 function listTests() {
@@ -61,7 +62,7 @@ const EXEMPT = [
 	{ file: "compile-run.mjs", fn: "compileAll", label: "the queue chain — the previous pass's failure must not poison the next one" },
 	{ file: "compile-run.mjs", fn: "compileAll", label: "the queue chain — the pass reference is the queue's own runner; its body is compileAllOnce, whose catches are checked" },
 	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)" },
-	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the orphan-sweep fault is reported fault:true — the removed zone stays dirty and the sweep is retried (B3)" },
+	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)" },
 	{ file: "zones.mjs", fn: "keepFaultedDirty", label: "the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen" },
 	{ file: "zones.mjs", fn: "tick", label: "the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff" },
 	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" }
@@ -90,7 +91,7 @@ describe("every catch in src/ fails closed (the mechanical check)", () => {
 		const violations = [];
 		const wireGates = [];
 		for (const file of files) {
-			const checked = checkSource(path.basename(file), readFileSync(file, "utf8"));
+			const checked = checkSource(path.basename(file), readFileSync(file, "utf8"), path.dirname(file));
 			violations.push(...checked.violations);
 			wireGates.push(...checked.wireGates);
 		}
@@ -125,13 +126,13 @@ describe("the checker itself, over small inline sources", () => {
 	});
 
 	it("the allowlist gate passes — the catch's first statement is the gate on its own param", () => {
-		const src = "import { isNameParseFailure } from './codec.mjs';\ntry { f(); } catch (err) { if (!isNameParseFailure(err)) throw err; x = null; }";
-		expect(checkSource("x.mjs", src).violations).toEqual([]);
+		const src = "import { isNameParseFailure } from './lib/codec.mjs';\ntry { f(); } catch (err) { if (!isNameParseFailure(err)) throw err; x = null; }";
+		expect(checkSource("x.mjs", src, SRC_DIR).violations).toEqual([]);
 	});
 
 	it("the N3 gate (isWireError) passes only where the pin allows it", () => {
-		const src = "import { isWireError } from './codec.mjs';\ntry { foldKey(n); } catch (err) { if (!isWireError(err)) throw err; key = null; }";
-		const { violations, wireGates } = checkSource("x.mjs", src);
+		const src = "import { isWireError } from './lib/codec.mjs';\ntry { foldKey(n); } catch (err) { if (!isWireError(err)) throw err; key = null; }";
+		const { violations, wireGates } = checkSource("x.mjs", src, SRC_DIR);
 		expect(violations).toEqual([]); // the gate itself passes rule (a)…
 		expect(wireGates).toEqual([{ file: "x.mjs", fn: "(module)" }]); // …and the TEST's pin rejects an unpinned site
 	});
@@ -193,20 +194,20 @@ describe("the checker itself, over small inline sources", () => {
 
 	it("an exempt comment with a reason passes; one two lines above does not", () => {
 		const src = "// catch-exempt: the logger — a throwing logger must not take the pass down\ntry { f(); } catch (e) { x = null; }";
-		expect(checkSource("x.mjs", src).violations).toEqual([]);
+		expect(checkSource("x.mjs", src, SRC_DIR).violations).toEqual([]);
 		const far = "// catch-exempt: the logger — a throwing logger must not take the pass down\n\ntry { f(); } catch (e) { x = null; }";
 		expect(checkSource("x.mjs", far).violations).toHaveLength(1);
 	});
 
 	it("a catch inside a comment or a string is ignored — the parser sees nodes, not text", () => {
 		const src = "// try { } catch (e) { }\nconst s = \"try { } catch (e) { }\";\nconst t = `try { } catch (e) { }`;";
-		expect(checkSource("x.mjs", src).violations).toEqual([]);
-		expect(checkSource("x.mjs", src).sites).toHaveLength(0);
+		expect(checkSource("x.mjs", src, SRC_DIR).violations).toEqual([]);
+		expect(checkSource("x.mjs", src, SRC_DIR).sites).toHaveLength(0);
 	});
 
 	it("two catches on one line need one exemption each — the second is not covered (B1)", () => {
 		const src = "// catch-exempt: the logger — a throwing logger must not take the pass down\ntry { f(); } catch (e) { x = null; } try { g(); } catch { y = null; }";
-		expect(checkSource("x.mjs", src).violations).toHaveLength(1);
+		expect(checkSource("x.mjs", src, SRC_DIR).violations).toHaveLength(1);
 	});
 });
 

@@ -269,3 +269,34 @@ describe("answers are refusals, transient answers are faults (digby#59 part 3, t
 		expect(h.tick.isDirty()).toBe(false);
 	});
 });
+
+describe("the classification table (the r4 review's M2 — one shared predicate)", () => {
+	it("F1 which thrown shapes are refusals and which are faults", async () => {
+		const shapes = {
+			zoneErrorBadZone: () => new ZoneError(ZoneErrorCode.BAD_ZONE, "x", {}),
+			zoneErrorWireNotReady: () => new ZoneError(ZoneErrorCode.WIRE_NOT_READY, "x", {}),
+			answerConflict: () => answer("conflict", "This record changed after the change was made"),
+			answerSerial: () => answer("SERIAL_SERVER_WRITTEN", "server-written"),
+			answerNotFound: () => answer("not-found", "this record does not exist"),
+			answerPermission: () => answer("PERMISSION_DENIED", "no"),
+			typeError: () => new TypeError("wire crashed"),
+			sqlite: () => Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" })
+		};
+		const out = {};
+		for (const [k, make] of Object.entries(shapes)) {
+			const zones = [zoneRow()];
+			const r = await compileAll({ query: async (type) => (type === "zone" ? zones : [nsRow()]).map((x) => ({ ...x })), apply: async () => { throw make(); }, options: { now: NOW }, snapshots: new Map(), log: () => {} });
+			out[k] = r[0].fault ? "FAULT" : "REFUSAL(" + r[0].code + ")";
+		}
+		expect(out).toEqual({
+			zoneErrorBadZone: "REFUSAL(BAD_ZONE)",
+			zoneErrorWireNotReady: "FAULT",
+			answerConflict: "FAULT",
+			answerSerial: "REFUSAL(SERIAL_SERVER_WRITTEN)",
+			answerNotFound: "REFUSAL(not-found)",
+			answerPermission: "REFUSAL(PERMISSION_DENIED)",
+			typeError: "FAULT",
+			sqlite: "FAULT"
+		});
+	});
+});
