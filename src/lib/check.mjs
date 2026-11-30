@@ -1,0 +1,279 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /src/lib/check.mjs
+ *	@Date: 2026-11-30T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	@Last modified time: 2026-11-30T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The zone check (digby#14): one zone value and its rrset values, examined without a host and without
+ * writing anything. The compiler (`src/lib/compiler.mjs`) stays the one source of truth — the check never restates a
+ * rule, it only RUNS the compiler and reports what it refused, per owner group, because the compiler stops at its
+ * first refusal and a zone is more than its first problem:
+ *
+ *   - the zone value is validated once up front (the compiler's own `validateZone`); a failure reports that one error
+ *     and stops — a malformed zone value is all the report can honestly say;
+ *   - the apex owner group is compiled with the completeness rules (`preview: false` — the apex NS is required, an
+ *     enabled primary carries its SOA), and every other owner group in the compiler's preview, over
+ *     `{ ...zone, disabled: false }` — a disabled zone checks as if enabled. Each group reports its FIRST refusal;
+ *     the docs say so;
+ *   - the warnings are computed only when there are no errors, from a successful full compile:
+ *
+ *       W1 `DANGLING_TARGET` — an in-zone CNAME/MX/NS/SRV target with no usable data in that view. Targets at or
+ *            below a delegation cut are skipped (the child zone owns the name space), a wildcard that could match the
+ *            target (RFC 4592's source of synthesis — `*` over the target's first label) absorbs the warning, and the
+ *            null target `.` is ignored. An MX, NS or SRV target needs A/AAAA at the name; a CNAME target needs any
+ *            data at all.
+ *       W2 `TARGET_IS_ALIAS` — an MX, NS or SRV target that is a CNAME owner in that view (RFC 2181 §10.3). The alias
+ *            is the diagnosis: where W2 fires, W1 stays out of the way.
+ *       W3 `MISSING_GLUE` — an NS target inside its own delegation's bailiwick with no A/AAAA there, named at the
+ *            cut. An apex NS target without an address is W1, not W3.
+ *       W4 `OVERRIDE_ACTIVE` — a manual rrset overriding a sourced one, computed from the rrset list (the compiled
+ *            snapshot has already dropped the overridden entry). Informational.
+ *
+ * `forward` and `stub` zones carry no record content (the Q4 decision): the check is only that the zone value
+ * validates. Pure over values — the check leaf (`src/api/zones/check.mjs`) hands it the stored rows as values, and
+ * the import's pre-check (`src/lib/import.mjs`) the would-be merged state.
+ */
+
+import { TYPE, typeToString } from "./codec.mjs";
+import { ZoneError } from "./errors.mjs";
+import { IMPLICIT_VIEW, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
+
+/**
+ * Check one zone: errors for every refusal the compiler raises (the first per owner group), warnings for the four
+ * soft findings when there are none. The result is a value, never a throw — a data problem is the report, not a fault.
+ * @param {object} zone - the zone value (see `zoneValueOf`)
+ * @param {object[]} [rrsets] - the zone's rrset values
+ * @returns {{ zone: string|undefined, ok: boolean, errors: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, warnings: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }> }}
+ */
+export function checkZone(zone, rrsets) {
+	const result = { zone: zone?.name, ok: true, errors: [], warnings: [] };
+	// The zone value first (R9): a failure there is the one error the report carries.
+	const value = collect(result, () => validateZone(zone));
+	if (!value.ok) {
+		result.ok = false;
+		return result;
+	}
+	// A forward or stub zone carries no record content (the Q4 decision) — the zone value validating is the whole check.
+	if (zone.kind === "forward" || zone.kind === "stub") return result;
+
+	const zoneKey = foldKey(zone.name);
+	const checked = { ...zone, disabled: false }; // a disabled zone checks as if enabled (R9)
+	const groups = new Map();
+	for (const rrset of Array.isArray(rrsets) ? rrsets : []) {
+		const key = foldKey(rrset.name);
+		let group = groups.get(key);
+		if (!group) groups.set(key, (group = []));
+		group.push(rrset);
+	}
+	// The apex group with the completeness rules; every other group in preview. The FIRST refusal per group is the
+	// report (R9) — the compiler stops at its first, and one honest refusal per owner is what the operator fixes by.
+	const apex = collect(result, () => compileZone(checked, groups.get(zoneKey) ?? [], null, {}));
+	if (!apex.ok) {
+		result.ok = false;
+		return result;
+	}
+	for (const [key, group] of groups) {
+		if (key === zoneKey) continue;
+		const other = collect(result, () => compileZone(checked, group, null, { preview: true }));
+		if (!other.ok) {
+			result.ok = false;
+			return result;
+		}
+	}
+	// The warnings wait for the errors (R9): a successful full compile is their source.
+	const full = collect(result, () => compileZone(checked, Array.isArray(rrsets) ? rrsets : [], null, {}));
+	if (!full.ok) {
+		result.ok = false;
+		return result;
+	}
+	targetWarnings(result, zoneKey, full.value.views);
+	overrideWarnings(result, checked, rrsets);
+	return result;
+}
+
+/**
+ * Run one compile for the check and collect its refusal into the result's errors — the check's whole job is to report
+ * the zone's problems, so the catch that receives one must not rethrow it. Anything that is not a `ZoneError` (a wire
+ * failure, a TypeError from a broken seam) is a fault and propagates.
+ * @param {{ errors: unknown[] }} result - the check result whose errors the refusal joins
+ * @param {() => unknown} run - the compile (or validate) call
+ * @returns {{ ok: boolean, value: unknown }} the compile's value, or `ok: false` after the refusal was collected
+ */
+function collect(result, run) {
+	try {
+		return { ok: true, value: run() };
+	} catch (err) {
+		// catch-exempt: the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently
+		if (!(err instanceof ZoneError)) throw err;
+		result.errors.push(entryOf(err));
+		return { ok: false };
+	}
+}
+
+/**
+ * The check's error entry: the code, where it came from (the folded owner, the numeric type, the view) and the
+ * compiler's message.
+ * @param {ZoneError} err
+ * @returns {{ code: string, owner?: string, type?: number, view?: string|null, message: string }}
+ */
+function entryOf(err) {
+	const entry = { code: err.code, message: err.message };
+	if (typeof err.owner === "string" && err.owner) entry.owner = err.owner;
+	if (typeof err.type === "number") entry.type = err.type;
+	if (err.view !== undefined && err.view !== null) entry.view = err.view;
+	return entry;
+}
+
+/** The name an rrset of `type` points at, or null for a type without one (the check's four target types). */
+function targetOf(type, data) {
+	if (!data || typeof data !== "object") return null;
+	if (type === TYPE.CNAME || type === TYPE.NS || type === TYPE.SRV) return typeof data.target === "string" ? data.target : null;
+	if (type === 15) return typeof data.exchange === "string" ? data.exchange : null; // MX
+	return null;
+}
+
+/**
+ * The view's target warnings (W1–W3), read off a successful compile: every served record that names an in-zone target
+ * is checked against that view's own node map.
+ * @param {{ errors: unknown[], warnings: unknown[] }} result
+ * @param {string} zoneKey - the zone's folded key
+ * @param {object} views - the compiled views (`{ [view]: { nodes } }`)
+ * @returns {void}
+ */
+function targetWarnings(result, zoneKey, views) {
+	for (const [view, compiled] of Object.entries(views ?? {})) {
+		const nodes = compiled?.nodes ?? {};
+		const cuts = Object.keys(nodes).filter((key) => nodes[key]?.delegation === true);
+		for (const [key, node] of Object.entries(nodes)) {
+			for (const [typeText, rrset] of Object.entries(node.rrsets ?? {})) {
+				const type = Number(typeText);
+				if (type === TYPE.SOA) continue;
+				for (const data of rrset?.records ?? []) {
+					const target = targetOf(type, data);
+					if (target === null || target === ".") continue; // the null target is ignored (R9)
+					const targetKey = foldKey(target);
+					if (targetKey !== zoneKey && !below(targetKey, zoneKey)) continue; // out of zone: not the check's business
+					// W2 first — the alias is the specific diagnosis, and where it fires W1 stays out of the way.
+					if (type !== TYPE.CNAME && nodes[targetKey]?.rrsets?.[TYPE.CNAME]) {
+						result.warnings.push({
+							code: "TARGET_IS_ALIAS",
+							owner: key,
+							type,
+							view,
+							message: `${typeToString(type)} target "${target}" is a CNAME owner in view "${view}" (RFC 2181 10.3)`
+						});
+						continue;
+					}
+					// W1 skips targets at or below a delegation cut — the child zone owns the name space there. W3 is the
+					// skip's other face: an NS target below its OWN cut is glue the parent should carry (R9).
+					const belowCut = cuts.some((cut) => targetKey === cut || below(targetKey, cut));
+					if (!belowCut) {
+						if (!usableData(nodes, targetKey, type)) {
+							result.warnings.push({
+								code: "DANGLING_TARGET",
+								owner: key,
+								type,
+								view,
+								message: `${typeToString(type)} target "${target}" has no ${type === TYPE.CNAME ? "data" : "A or AAAA"} in view "${view}"`
+							});
+						}
+					} else if (type === TYPE.NS && node.delegation === true && (targetKey === key || below(targetKey, key)) && !hasAddress(nodes, targetKey)) {
+						result.warnings.push({
+							code: "MISSING_GLUE",
+							owner: key,
+							type,
+							view,
+							message: `the delegation at "${key}" names "${target}", which has no A or AAAA in view "${view}"`
+						});
+					}
+				}
+			}
+		}
+	}
+}
+
+/**
+ * The override warnings (W4), computed from the rrset list (R9) — the compiled snapshot has already dropped the
+ * overridden entries, so the list is where an active override is still visible. One warning per (owner, type, view
+ * tag) that carries both a manual and a sourced entry with the same tag, exactly the pair the compiler's override
+ * precedence collapses.
+ * @param {{ warnings: unknown[] }} result
+ * @param {object} zone - the zone value as it checks (disabled already stripped)
+ * @param {object[]} [rrsets]
+ * @returns {void}
+ */
+function overrideWarnings(result, zone, rrsets) {
+	const hasViews = Array.isArray(zone.views) && zone.views.length > 0;
+	const viewNames = hasViews ? [...zone.views].sort() : [IMPLICIT_VIEW];
+	for (const view of viewNames) {
+		const groups = new Map();
+		for (const rrset of Array.isArray(rrsets) ? rrsets : []) {
+			const tag = rrset?.view ?? null;
+			if (tag !== view && tag !== null) continue; // the entries visible in this view (its own tag, or null)
+			const key = `${foldKey(rrset.name)}\u0000${rrset.type}`;
+			let group = groups.get(key);
+			if (!group) groups.set(key, (group = []));
+			group.push(rrset);
+		}
+		for (const group of groups.values()) {
+			for (const tag of new Set(group.map((e) => e.view ?? null))) {
+				const manual = group.filter((e) => (e.source ?? "manual") === "manual" && (e.view ?? null) === tag);
+				const sourced = group.filter((e) => (e.source ?? "manual") !== "manual" && (e.view ?? null) === tag);
+				if (manual.length === 0 || sourced.length === 0) continue;
+				const sources = [...new Set(sourced.map((e) => e.source ?? "manual"))].join("/");
+				result.warnings.push({
+					code: "OVERRIDE_ACTIVE",
+					owner: foldKey(group[0].name),
+					type: group[0].type,
+					view: tag,
+					message: `a manual rrset overrides the ${sources} rrset at "${foldKey(group[0].name)}" (${typeToString(group[0].type)})${tag === null ? "" : ` in view "${tag}"`}`
+				});
+			}
+		}
+	}
+}
+
+/**
+ * Does the view hold data the target can resolve to? An MX, NS or SRV target needs an A or AAAA at the name; a CNAME
+ * target needs any data at all (an empty non-terminal carries none). A wildcard that could match the target — `*` over
+ * the target's first label, RFC 4592's source of synthesis — covers it.
+ * @param {object} nodes - the view's node map
+ * @param {string} targetKey - the target's folded key
+ * @param {number} type - the pointing record's type
+ * @returns {boolean}
+ */
+function usableData(nodes, targetKey, type) {
+	if (hasAddress(nodes, targetKey)) return true;
+	if (type !== TYPE.CNAME) return wildcardCovers(nodes, targetKey);
+	const node = nodes[targetKey];
+	if (node && Object.keys(node.rrsets ?? {}).length > 0) return true;
+	return wildcardCovers(nodes, targetKey);
+}
+
+/** Does the view hold an A or AAAA at the name? */
+function hasAddress(nodes, key) {
+	const node = nodes[key];
+	return Boolean(node?.rrsets?.[TYPE.A] || node?.rrsets?.[TYPE.AAAA]);
+}
+
+/**
+ * Could a wildcard match the target? The source of synthesis for `targetKey` is `*` over its first label
+ * (RFC 4592 §4.1.3): `a.b.example.` is covered by `*.b.example.`, never by `*.example.`. The wildcard must carry data
+ * — an empty non-terminal at the wildcard's name synthesizes nothing.
+ * @param {object} nodes
+ * @param {string} targetKey
+ * @returns {boolean}
+ */
+function wildcardCovers(nodes, targetKey) {
+	const labels = splitLabels(targetKey); // label-aware: an escaped dot inside a label is label content
+	const wildcard = `*.${labels.slice(1).join(".")}.`;
+	const node = nodes[wildcard];
+	return Boolean(node && Object.keys(node.rrsets ?? {}).length > 0);
+}

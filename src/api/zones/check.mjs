@@ -1,0 +1,36 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /src/api/zones/check.mjs
+ *	@Date: 2026-11-30T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	@Last modified time: 2026-11-30T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * Slothlet leaf — exposed at `self.zones.check(name)`: check one stored zone — every compiler refusal reported per
+ * owner group, the four warnings beside them (`src/lib/check.mjs` is the lib; the rules are the compiler's). A zone
+ * that is not stored answers `null` (a getter, not a command). Not published: the host's surface, like the record
+ * leaves (digby#14).
+ */
+
+import { self } from "@cldmv/rummage/runtime";
+import { foldKey } from "../../lib/compiler.mjs";
+import { checkZone } from "../../lib/check.mjs";
+import { rrsetValueOf, zoneValueOf } from "../../lib/records.mjs";
+
+/**
+ * @param {string} name - the zone's name
+ * @returns {Promise<{ zone: string, ok: boolean, errors: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, warnings: Array<...> }|null>} the check result, or null when the zone is not stored
+ */
+export default async function check(name) {
+	if (typeof name !== "string" || name.length === 0) return null;
+	const key = foldKey(name);
+	const zone = (await self.host.records.find("zone", { key }))[0] ?? null;
+	if (!zone) return null;
+	const rows = await self.host.records.find("rrset", { zone: key });
+	return checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)));
+}
