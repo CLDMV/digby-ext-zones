@@ -45,7 +45,7 @@
 import { createRequire } from "node:module";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const req = createRequire(import.meta.url);
 
@@ -58,6 +58,9 @@ try {
 	const viteEntry = req.resolve("vite", { paths: [path.dirname(req.resolve("vitest/package.json"))] });
 	({ parseAst } = await import(pathToFileURL(viteEntry).href));
 }
+
+/** This package's own src/ — the codec a gate binding must come from. */
+const ZONES_SRC = fileURLToPath(new URL("../../src", import.meta.url));
 
 /** Every .mjs under a directory, recursively. */
 export function listSources(dir) {
@@ -154,16 +157,20 @@ function alwaysThrows(body) {
 }
 
 /**
- * Is `name` the codec's own binding in this file — imported from a module whose specifier ends in `codec.mjs`, with
- * no other declaration of the name anywhere in the file (a local function/variable/class, a parameter, or an aliased
- * import from another module would shadow it)?
+ * Is `name` the codec's own binding in this file — imported from ZONES' OWN `src/lib/codec.mjs` (the specifier is
+ * resolved against the importing file's directory; a suffix match is not enough — `./not-the-codec.mjs` and another
+ * package's `codec.mjs` both fail), with NO other declaration of the name anywhere in the file. The shadowing scan is
+ * deliberately simple — every binding position, no scope analysis: a function or class name, a variable or destructured
+ * const/let declarator, any parameter (including a destructured one), and a catch parameter.
  */
-function codecBindingOk(ast, name) {
+function codecBindingOk(ast, name, dir) {
+	const codecPath = path.join(ZONES_SRC, "lib", "codec.mjs");
 	let codecImport = false;
 	const others = [];
 	walkAst(ast, null, (node) => {
 		if (node.type === "ImportDeclaration" && typeof node.source?.value === "string") {
-			const fromCodec = node.source.value.endsWith("codec.mjs");
+			const resolved = resolveSpecifier(node.source.value, dir);
+			const fromCodec = resolved !== null && resolved === codecPath;
 			for (const spec of node.specifiers ?? []) {
 				const local = spec.local?.name;
 				if (local !== name) continue;
@@ -174,10 +181,34 @@ function codecBindingOk(ast, name) {
 		}
 		if (node.type === "FunctionDeclaration" && node.id?.name === name) others.push("function");
 		if (node.type === "ClassDeclaration" && node.id?.name === name) others.push("class");
-		if (node.type === "VariableDeclarator" && node.id?.type === "Identifier" && node.id.name === name) others.push("variable");
-		if (/Function/.test(node.type ?? "") && (node.params ?? []).some((p) => p.type === "Identifier" && p.name === name)) others.push("parameter");
+		if ((node.type === "VariableDeclarator" || node.type === "CatchClause") && bindingNames(node.id ?? node.param).includes(name)) others.push(node.type === "CatchClause" ? "catch parameter" : "variable");
+		if (/Function/.test(node.type ?? "")) {
+			for (const p of node.params ?? []) if (bindingNames(p).includes(name)) others.push("parameter");
+		}
 	});
 	return codecImport && others.length === 0;
+}
+
+/** Resolve an import specifier against the importing file's directory; bare specifiers do not resolve. */
+function resolveSpecifier(specifier, dir) {
+	if (typeof specifier !== "string" || dir == null) return null;
+	if (!specifier.startsWith("./") && !specifier.startsWith("../")) return null;
+	return path.resolve(dir, specifier);
+}
+
+/** Every name a binding pattern binds — an identifier, or the identifiers inside a destructuring pattern. */
+function bindingNames(node) {
+	const names = [];
+	const walk = (n) => {
+		if (!n || typeof n !== "object") return;
+		if (n.type === "Identifier") names.push(n.name);
+		if (n.type === "ObjectPattern") for (const prop of n.properties ?? []) walk(prop.type === "RestElement" ? prop.argument : prop.value);
+		if (n.type === "ArrayPattern") for (const el of n.elements ?? []) walk(el);
+		if (n.type === "AssignmentPattern") walk(n.left);
+		if (n.type === "RestElement") walk(n.argument);
+	};
+	walk(node);
+	return names;
 }
 
 /** The `// catch-exempt: <reason>` comment on the line above `line`, when its reason carries at least three words of letters. */
@@ -187,7 +218,8 @@ function exemptionAbove(lines, line) {
 	const match = /^\s*\/\/\s*catch-exempt:\s*(\S.*)$/.exec(text);
 	if (!match) return null;
 	const reason = match[1].trim();
-	return reason.split(/\s+/).filter((w) => /[a-zA-Z]/.test(w)).length >= 3 ? reason : null;
+	// At least three words of at least three LETTERS each ("a b c" and "- - - -" say nothing).
+	return reason.split(/\s+/).filter((w) => /[a-zA-Z]{3,}/.test(w)).length >= 3 ? reason : null;
 }
 
 /** Does this node's subtree contain a return, break or continue (the shapes that can swallow an exception)? */
@@ -199,23 +231,43 @@ function containsEscape(node) {
 	return found;
 }
 
-/** Is this CallExpression a `.catch(fn)` / `.then(ok, fn)` however it is written — plain, computed, optional, or via call/apply? */
-function promiseHandlerCall(node) {
-	const callee = node.callee;
-	if (callee?.type !== "MemberExpression" || callee.property?.type !== "Identifier") {
-		// Computed member access: x["catch"](fn) / x["then"](ok, fn).
-		if (callee?.type === "MemberExpression" && callee.computed && callee.property?.type === "Literal" && (callee.property.value === "catch" || callee.property.value === "then")) {
-			return callee.property.value;
-		}
-		return null;
-	}
-	const method = callee.property.name;
-	if (method === "catch" || method === "then") return method;
-	// .call / .apply on a catch/then member: Promise.prototype.catch.call(p, fn), p.then.apply(p, [ok, fn]).
-	if ((method === "call" || method === "apply") && callee.object?.type === "MemberExpression" && !callee.object.computed && callee.object.property?.type === "Identifier" && (callee.object.property.name === "catch" || callee.object.property.name === "then")) {
-		return callee.object.property.name;
+/** The `catch`/`then` name of a member expression, however it is written — a plain identifier, a string literal, or a template literal with one quasis. */
+function memberMethodName(member) {
+	if (member?.type !== "MemberExpression") return null;
+	const prop = member.property;
+	if (!member.computed && prop?.type === "Identifier") return prop.name;
+	if (member.computed && prop?.type === "Literal" && (prop.value === "catch" || prop.value === "then")) return prop.value;
+	if (member.computed && prop?.type === "TemplateLiteral" && (prop.expressions ?? []).length === 0 && (prop.quasis ?? []).length === 1) {
+		const cooked = prop.quasis[0].value.cooked;
+		if (cooked === "catch" || cooked === "then") return cooked;
 	}
 	return null;
+}
+
+/** Is this CallExpression a `.catch(fn)` / `.then(ok, fn)` however it is written — plain, computed (literal or template), optional, or via .call/.apply? */
+function promiseHandlerCall(node) {
+	const callee = node.callee;
+	const direct = memberMethodName(callee);
+	if (direct === "catch" || direct === "then") return direct;
+	// .call / .apply on a catch/then member: Promise.prototype.catch.call(p, handler), p.then.apply(p, [ok, handler]).
+	if ((callee?.property?.name === "call" || callee?.property?.name === "apply") && callee.type === "MemberExpression") {
+		const inner = memberMethodName(callee.object);
+		if (inner === "catch" || inner === "then") return inner;
+	}
+	return null;
+}
+
+/**
+ * The handler of a promise-handler call: `.catch(fn)` and `.then(ok, fn)` take it as the LAST argument; the `.call`
+ * form takes it as argument 1 (argument 0 is the thisArg); the `.apply` form carries it inside the argument array.
+ */
+function handlerArgument(node, method) {
+	if (method === "catch") return node.arguments[node.arguments.length - 1];
+	if (method === "then") return node.arguments.length >= 2 ? node.arguments[1] : undefined;
+	const callee = node.callee;
+	if (callee?.property?.name === "call") return node.arguments[1];
+	if (callee?.property?.name === "apply") return node.arguments[1]?.elements?.[1] ?? node.arguments[1];
+	return undefined;
 }
 
 /**
@@ -226,7 +278,7 @@ function promiseHandlerCall(node) {
  * @param {string} source - the file's text
  * @returns {{ sites: Array<{ file: string, line: number, fn: string, kind: string }>, violations: string[], wireGates: Array<{ file: string, fn: string }> }}
  */
-export function checkSource(file, source) {
+export function checkSource(file, source, dir = null) {
 	const ast = parseAst(source);
 	const starts = [];
 	for (let i = 0; i < source.length; i++) if (source[i] === "\n") starts.push(i + 1);
@@ -262,7 +314,7 @@ export function checkSource(file, source) {
 
 	const gateCache = new Map();
 	const gateAllowed = (name) => {
-		if (!gateCache.has(name)) gateCache.set(name, codecBindingOk(ast, name));
+		if (!gateCache.has(name)) gateCache.set(name, codecBindingOk(ast, name, dir));
 		return gateCache.get(name);
 	};
 
