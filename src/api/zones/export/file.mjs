@@ -19,11 +19,11 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey } from "../../lib/compiler.mjs";
-import { exportSnapshot } from "../../lib/export.mjs";
-import { snapshotOf } from "../../lib/state.mjs";
-import { ZoneErrorCode, refuse } from "../../lib/errors.mjs";
-import { toIoAnswer } from "../../lib/records.mjs";
+import { foldKey } from "../../../lib/compiler.mjs";
+import { exportSnapshot } from "../../../lib/export.mjs";
+import { snapshotOf } from "../../../lib/state.mjs";
+import { ZoneErrorCode, refuse } from "../../../lib/errors.mjs";
+import { toIoAnswer } from "../../../lib/records.mjs";
 
 /**
  * @param {string} name - the zone's name

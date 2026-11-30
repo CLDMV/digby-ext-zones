@@ -21,9 +21,9 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
-import { foldKey } from "../../lib/compiler.mjs";
-import { importZoneFile } from "../../lib/import.mjs";
-import { toIoAnswer } from "../../lib/records.mjs";
+import { foldKey } from "../../../lib/compiler.mjs";
+import { importZoneFile } from "../../../lib/import.mjs";
+import { toIoAnswer } from "../../../lib/records.mjs";
 
 /**
  * @param {string} text - the master file
