@@ -35,15 +35,18 @@ describe("a wire that stops publishing errors.is fails the boot probe (CLDMV/dig
 		const zonesDir = writeProbeFixture("unpublished");
 		try {
 			// One boot (a second host in one process is refused): activate's wrapped error reads "the errors.is leaf
-			// refused the boot probe call (<the gate's refusal>)" — the gate's own message inside the parenthetical
-			// proves the refusal came at the call (the publication gate), not from the leaf (which never throws) or
-			// the shape check (which passed).
+			// refused the boot probe call (<the gate's refusal>)" — and the parenthetical is asserted to be the
+			// publication gate's own refusal verbatim ("[PERMISSION_DENIED] Access denied: caller 'zones.activate' is
+			// not permitted to access 'wire.errors.is'"), so a throw from the leaf itself (or from anything else) cannot
+			// pass as this branch.
 			const err = await composeTestHost({ ext: pathToFileURL(zonesDir + "/"), store: null, app: "digby" }).then(
 				() => null,
 				(e) => e
 			);
 			expect(err, "the boot must reject").toBeInstanceOf(Error);
-			expect(err.message).toMatch(/the errors\.is leaf refused the boot probe call \(.+\)/);
+			expect(err.message).toMatch(
+				/the errors\.is leaf refused the boot probe call \(\[PERMISSION_DENIED\] Access denied: caller 'zones\.activate' is not permitted to access 'wire\.errors\.is'\)/
+			);
 		} finally {
 			removeProbeFixture(zonesDir);
 		}
