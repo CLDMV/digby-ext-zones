@@ -69,11 +69,22 @@ const settle = (p) =>
 	);
 const act = (leaf, args = []) => settle(t.actions.act(leaf, args, ADA));
 
-/** Wait out the tick's quiet window, then fire the changed job — the compile pass runs deterministically. */
-const compileNow = async () => {
+/** Wait out the tick's quiet window, fire the changed job, and — when the zone is one the pass should persist a
+ * serial for — POLL for the stored serial instead of sleeping a fixed stretch (the r2 review's S-d: the fixed sleep
+ * raced the pass under load, and an export before the snapshot lands is NOT_COMPILED). A call without a zone (the
+ * refusals whose shape does not depend on the pass — KIND_HAS_NO_DATA, ZONE_DISABLED, and a zone the pass itself
+ * refuses) just fires the job. */
+const compileNow = async (serialOf) => {
 	await new Promise((resolve) => setTimeout(resolve, 350));
 	await t.scheduler.run("digby-ext-zones.compile.changed");
+	if (!serialOf) return;
+	for (let at = 0; at < 100; at++) {
+		if (Number.isInteger(await serialOf())) return;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+	throw new Error("the compile pass did not persist a serial in 5 s");
 };
+const serialOf = (name) => async () => (await t.api.zones.get(name))?.serial;
 
 /** Merge parsed rrsets by folded (name, type): the R3 view of a file — records in file order, the first TTL wins.
  * Records compare through the canonical presentation strings (digby#61): the stored rows ARE the strings, a reparse
@@ -117,7 +128,7 @@ describe("the io round over the real host (digby#14)", () => {
 	}, 60_000);
 
 	it("the first compiled serial is strictly greater than the file's, across the migration (R4)", async () => {
-		await compileNow();
+		await compileNow(serialOf("example.com."));
 		const got = await t.api.zones.get("example.com.");
 		expect(Number.isInteger(got.serial)).toBe(true);
 		expect(got.serial).toBeGreaterThan(2026010101);
@@ -140,7 +151,7 @@ describe("the io round over the real host (digby#14)", () => {
 		const r = await act("zones.import.file", [fixture("empty.example.net.zone")]);
 		expect(r.ok).toBe(true);
 		expect(r.value.plan).toEqual({ zone: "create", create: 1, update: 0, remove: 0, unchanged: 0, sourced: 0 });
-		await compileNow();
+		await compileNow(serialOf("empty.example.net."));
 		const text = await act("zones.export.file", ["empty.example.net."]);
 		expect(text.ok).toBe(true);
 		expect(text.value).toMatch(/NS ns1\.empty\.example\.net\./);
@@ -152,7 +163,7 @@ describe("the io round over the real host (digby#14)", () => {
 		expect(missing.code).toBe("ZONE_NOT_FOUND");
 		const r = await act("zones.import.file", [fixture("2.0.192.in-addr.arpa.zone")]);
 		expect(r.ok).toBe(true);
-		await compileNow();
+		await compileNow(serialOf("2.0.192.in-addr.arpa."));
 		const text = await act("zones.export.file", ["2.0.192.in-addr.arpa."]);
 		expect(text.ok).toBe(true);
 		expect(text.value).toContain("20 PTR www.example.com.");
@@ -242,7 +253,7 @@ describe("the io round over the real host (digby#14)", () => {
 	it("export.file refuses VIEW_REQUIRED on a multi-view zone without one (the pin), and takes the view when given", async () => {
 		const made = await act("zones.import.file", [fixture("100.51.198.in-addr.arpa.zone"), { views: ["lan", "wan"] }]);
 		expect(made.ok).toBe(true);
-		await compileNow();
+		await compileNow(serialOf("100.51.198.in-addr.arpa."));
 		const refused = await act("zones.export.file", ["100.51.198.in-addr.arpa."]);
 		expect(refused.ok).toBe(false);
 		expect(refused.code).toBe("VIEW_REQUIRED");
@@ -262,7 +273,7 @@ describe("the io round over the real host (digby#14)", () => {
 		].join("\n") + "\n";
 		const made = await act("zones.import.file", [text, { views: ["all", "wan"] }]);
 		expect(made.ok).toBe(true);
-		await compileNow();
+		await compileNow(serialOf("allviews.example.com."));
 		const refused = await act("zones.export.file", ["allviews.example.com."]);
 		expect(refused.ok, refused.ok ? "" : JSON.stringify({ code: refused.code, message: refused.err?.message })).toBe(false);
 		expect(refused.code).toBe("VIEW_REQUIRED");
