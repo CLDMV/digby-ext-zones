@@ -127,6 +127,7 @@ export function toIoAnswer(err) {
 	if (typeof err.owner === "string" && err.owner) fields.owner = err.owner;
 	if (typeof err.type === "number") fields.type = String(err.type);
 	if (typeof err.line === "number") fields.line = String(err.line);
+	if (typeof err.rule === "string" && err.rule) fields.rule = err.rule;
 	const field = err.field ?? ANSWER_FIELD[err.code];
 	return answer(err.code, err.message, { ...(field ? { field } : {}), ...(Object.keys(fields).length > 0 ? { fields } : {}) });
 }

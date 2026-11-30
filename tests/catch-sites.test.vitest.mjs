@@ -50,7 +50,8 @@ const EXEMPT = [
 	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)" },
 	{ file: "zones.mjs", fn: "keepFaultedDirty", label: "the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen" },
 	{ file: "zones.mjs", fn: "tick", label: "the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff" },
-	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" }
+	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" },
+	{ file: "check.mjs", fn: "collect", label: "the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently" }
 ];
 
 /**

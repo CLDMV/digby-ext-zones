@@ -83,7 +83,7 @@ export class ZoneError extends Error {
 	/**
 	 * @param {string} code - one of {@link ZoneErrorCode}
 	 * @param {string} message - a human-readable description
-	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, line?: number, field?: string, cause?: unknown }} [context] - where the
+	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, line?: number, rule?: string, field?: string, cause?: unknown }} [context] - where the
 	 *   refusal came from; `field` names the input field the refusal is about when the code's own default answer field
 	 *   would name the wrong one (a bad `kind` is not about the zone's name); `line` is the master-file line an import
 	 *   refusal names (the reader's first line for the refused rrset); `cause` carries a wire failure underneath
@@ -104,6 +104,8 @@ export class ZoneError extends Error {
 		this.type = context?.type;
 		/** @type {number|undefined} the master-file line the refusal names (the import round, digby#14) */
 		this.line = context?.line;
+		/** @type {string|undefined} the inner rule's code an IMPORT_REFUSED wrap carries (the answer's `rule` field) */
+		this.rule = context?.rule;
 		/** @type {string|undefined} the input field the refusal is about, when it overrides the code's default */
 		this.field = context?.field;
 	}

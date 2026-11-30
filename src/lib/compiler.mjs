@@ -642,7 +642,7 @@ export function below(key, cut) {
  * @param {string} key
  * @returns {string[]}
  */
-function splitLabels(key) {
+export function splitLabels(key) {
 	const labels = [];
 	let label = "";
 	for (let i = 0; i < key.length; i++) {

@@ -75,26 +75,23 @@ export function checkZone(zone, rrsets) {
 	// The apex group with the completeness rules; every other group in preview. The FIRST refusal per group is the
 	// report (R9) — the compiler stops at its first, and one honest refusal per owner is what the operator fixes by.
 	const apex = collect(result, () => compileZone(checked, groups.get(zoneKey) ?? [], null, {}));
-	if (!apex.ok) {
-		result.ok = false;
-		return result;
-	}
+	if (!apex.ok) result.ok = false; // the apex group's refusal is one of the report, not the end of it
 	for (const [key, group] of groups) {
 		if (key === zoneKey) continue;
 		const other = collect(result, () => compileZone(checked, group, null, { preview: true }));
-		if (!other.ok) {
+		if (!other.ok) result.ok = false; // one refusal per group, every group heard (R9)
+	}
+	// The warnings wait for the errors (R9) — and so does the full compile: with a refusal already collected, the
+	// compile would only repeat the first group's (it stops there), so the report is already complete.
+	if (result.errors.length === 0) {
+		const full = collect(result, () => compileZone(checked, Array.isArray(rrsets) ? rrsets : [], null, {}));
+		if (!full.ok) {
 			result.ok = false;
 			return result;
 		}
+		targetWarnings(result, zoneKey, full.value.views);
+		overrideWarnings(result, checked, rrsets);
 	}
-	// The warnings wait for the errors (R9): a successful full compile is their source.
-	const full = collect(result, () => compileZone(checked, Array.isArray(rrsets) ? rrsets : [], null, {}));
-	if (!full.ok) {
-		result.ok = false;
-		return result;
-	}
-	targetWarnings(result, zoneKey, full.value.views);
-	overrideWarnings(result, checked, rrsets);
 	return result;
 }
 
@@ -109,8 +106,8 @@ export function checkZone(zone, rrsets) {
 function collect(result, run) {
 	try {
 		return { ok: true, value: run() };
+	// catch-exempt: the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently
 	} catch (err) {
-		// catch-exempt: the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently
 		if (!(err instanceof ZoneError)) throw err;
 		result.errors.push(entryOf(err));
 		return { ok: false };

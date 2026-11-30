@@ -58,5 +58,5 @@ export default {
 	// extension may call, the same four the compose suite exercises as a peer through t.run.
 	// Nothing else is published: the settings leaves are the host's (the settings UI reaches
 	// them with host standing), and activate/deactivate stay the host's.
-	public: ["import.file", "compile", "export.zone", "export.snapshot"]
+	public: ["import.parse", "compile", "export.zone", "export.snapshot"]
 };
