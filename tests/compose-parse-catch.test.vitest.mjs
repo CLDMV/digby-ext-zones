@@ -102,7 +102,10 @@ describe("the parse catch is fail closed — only a name-parse failure is swallo
 			armed = false;
 			off();
 		}
-		expect(faulted).toMatchObject({ ok: false, name: "TypeError", message: /the wire's name leaf crashed/ });
+		expect(faulted).toMatchObject({ ok: false, name: "TypeError" });
+		// The message is asserted separately: a RegExp inside toMatchObject is matched VACUOUSLY (an
+		// instrumented run on the reverted set.mjs showed a non-matching message pass), so it pins nothing there.
+		expect(faulted.message).toMatch(/the wire's name leaf crashed/);
 		// The row is still stored — the write never landed.
 		expect(await rrsetId("pz.", "hid.pz.", "manual")).toBeTruthy();
 	});
@@ -118,7 +121,9 @@ describe("the parse catch is fail closed — only a name-parse failure is swallo
 			armed = false;
 			off();
 		}
-		expect(faulted).toMatchObject({ ok: false, name: "TypeError", message: /the wire's name leaf crashed/ });
+		expect(faulted).toMatchObject({ ok: false, name: "TypeError" });
+		// The message is asserted separately (a RegExp inside toMatchObject is matched vacuously — see above).
+		expect(faulted.message).toMatch(/the wire's name leaf crashed/);
 		expect(faulted.code).not.toBe("BAD_OWNER");
 		expect(await rrsetId("pz.", "typerr.pz.")).toBeUndefined();
 	});
@@ -243,7 +248,10 @@ describe("the zone leaf and the set leaf's own resolution reads (S2, S3)", () =>
 		} finally {
 			off();
 		}
-		expect(faulted).toMatchObject({ ok: false, message: /S3 probe: the store is unavailable/ });
+		expect(faulted).toMatchObject({ ok: false });
+		// The message is asserted separately: a RegExp inside toMatchObject is matched VACUOUSLY (an
+		// instrumented run on the reverted set.mjs showed a non-matching message pass), so it pins nothing there.
+		expect(faulted.message).toMatch(/S3 probe: the store is unavailable/);
 		// The stored record is untouched — the write was never mistaken for a create.
 		const row = await rrsetRow("pz.", "s3.pz.");
 		expect(row.records).toEqual([{ address: "10.5.0.2" }]);
