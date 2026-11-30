@@ -31,10 +31,10 @@ describe("rummage.manifest.mjs", () => {
 	it("declares the zone/rrset record types over the shared records namespace (CLDMV/digby#55)", () => {
 		// Both types are unique on their DERIVED folded `key` (the r2 review's S1/M2): the zone's name folded, so
 		// `EXAMPLE.` and `example.` are one zone; the rrset's zone|owner|type|view|source, so a manual override stands
-		// beside the sourced row it overrides.
+		// beside the sourced row it overrides. Scope `org` (PLAN §3).
 		expect(manifest.records).toEqual({
-			zone: { scope: "global", title: "{name}", unique: ["key"] },
-			rrset: { scope: "global", title: "{name}", unique: ["key"] }
+			zone: { scope: "org", title: "{name}", unique: ["key"] },
+			rrset: { scope: "org", title: "{name}", unique: ["key"] }
 		});
 	});
 
