@@ -112,6 +112,26 @@ export function zoneValueOf(row) {
 }
 
 /**
+ * The compile PREVIEW a record write is validated by: compile the zone (with the write applied) through the compiler —
+ * the one source of truth for the DNS rules — and let its refusal speak. The ONE compile refusal a write allows
+ * through is the apex NS (`APEX_NS_REQUIRED`): a zone is built record by record, so a zone without its NS yet is
+ * incomplete, not invalid; the compile enforces the rule when the zone is served, and the persisted compile pass
+ * reports the zone as skipped until then.
+ *
+ * @param {object} zoneValue - the zone value (see {@link zoneValueOf})
+ * @param {object[]} rrsets - the zone's rrsets with the write applied
+ * @throws {import("./errors.mjs").ZoneError} on any refusal but the apex NS
+ */
+export function previewZone(zoneValue, rrsets) {
+	try {
+		compileZone(zoneValue, rrsets ?? [], null);
+	} catch (err) {
+		if (err instanceof ZoneError && err.code === ZoneErrorCode.APEX_NS_REQUIRED) return;
+		throw err;
+	}
+}
+
+/**
  * Validate a ZONE write (the `zone` record type's rules). Returns the normalized fields to write, or `undefined` for a
  * delete (a delete has no fields and cannot make a zone invalid). A partial update writes only the fields it names —
  * the store patches; the returned fields are exactly the write's own, plus `serial` when the write names it.
@@ -141,10 +161,35 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	}
 
 	// THE RULES of the zone record (each red-proven in tests/zones/records.test.vitest.mjs before it landed):
-	// RULE (serial, server-written): ...
-	// RULE (a zone is not renamed): ...
-	// RULE (apex SOA): ...
-	// RULE (the zone still compiles with its rrsets — the compile preview, apex NS allowed through): ...
+	// RULE (serial, server-written): the plan's §6.4 — `serial` is server-written. Only this package's own compile
+	// pass writes it: a write from its module with NO verified caller (the pass runs from the root leaf's debounce and
+	// from self.zones.recompile, this package's server work). A caller present — even this module's — is an admin
+	// path, and the admin path never names the serial.
+	if (fields.serial !== undefined) {
+		if (by?.module !== SELF_MODULE || by?.caller) {
+			refuse(ZoneErrorCode.SERIAL_SERVER_WRITTEN, "the serial is server-written — only the compile pass writes it", { zone: out.name ?? current?.name });
+		}
+		out.serial = fields.serial;
+	}
+	// RULE (a zone is not renamed): its rrsets belong to it by name — a rename would orphan every one of them.
+	if (current && out.name !== undefined && foldKey(out.name) !== foldKey(current.name)) {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone "${current.name}" is not renamed — remove it and create the new one`, { zone: current.name });
+	}
+	// RULE (apex SOA): a primary zone carries its SOA on the zone value — on create, and an update may not drop it.
+	// A disabled zone may be half-built (the compiler skips its content rules too), so the rule holds only enabled.
+	const kind = out.kind ?? current?.kind;
+	const soa = out.soa !== undefined ? out.soa : current?.soa;
+	const disabled = (out.disabled ?? current?.disabled) === true;
+	if (!disabled && kind === "primary" && !(soa && typeof soa === "object" && !Array.isArray(soa))) {
+		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${out.name ?? current?.name}" (primary) carries no soa rdata`, { zone: out.name ?? current?.name });
+	}
+	// RULE (the zone still compiles with its rrsets): the compiler is the one source of truth for the DNS rules, so a
+	// zone write is validated by compiling the MERGED zone over its stored rrsets. The apex NS is the completeness
+	// rule a WRITE allows through (a zone is built record by record); the compile enforces it when the zone is served.
+	if (typeof deps.rrsetsOf === "function") {
+		const zoneValue = zoneValueOf({ ...stripRow(current), ...out });
+		if (!zoneValue.disabled) previewZone(zoneValue, deps.rrsetsOf(zoneValue.name));
+	}
 	return { fields: out };
 }
 
@@ -182,16 +227,44 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	}
 
 	// THE RULES of the rrset record (each red-proven in tests/zones/records.test.vitest.mjs before it landed):
-	// RULE (source write rules, by.module): ...
-	// RULE (the SOA lives on the zone value): ...
-	// RULE (the zone must exist): ...
-	// RULE (the zone still compiles with this rrset applied — CNAME exclusivity per view, the wildcard rules, the
-	//       owner inside the zone, the view tag, the ttl — the compile preview, apex NS allowed through): ...
+	// RULE (source write rules, by.module): a non-manual source is writable only by its owning module (the plan's
+	// §6.4; the owners per §6.11 / §5.7 / §6.13). A write that does not name source skips the rule — touching an
+	// owned rrset's comment is not writing its source. A client write reaches the rules with NO module at all (the
+	// framework's records.client path) — nobody's, so never an owner's.
+	if (out.source !== undefined && out.source !== "manual") {
+		if (!SOURCES.includes(out.source)) {
+			refuse(ZoneErrorCode.BAD_SOURCE, `source ${JSON.stringify(out.source)} is not one of ${SOURCES.join(", ")}`, { zone: out.zone, owner: out.name });
+		}
+		if (by?.module !== SOURCE_OWNERS[out.source]) {
+			refuse(ZoneErrorCode.BAD_SOURCE, `the "${out.source}" source is written by ${SOURCE_OWNERS[out.source] ?? "no extension"} — not by ${String(by?.module ?? "a caller with no module")}`, { zone: out.zone, owner: out.name });
+		}
+	}
+	// RULE (the SOA lives on the zone value): an rrset never carries type SOA — the compiler silently ignores SOA
+	// rrsets on input, so a stored one would be shadow data that does nothing.
+	if (merged.type === TYPE.SOA) {
+		refuse(ZoneErrorCode.SOA_ON_RRSET, "the SOA lives on the zone value — an rrset never carries type SOA", { zone: merged.zone, owner: merged.name });
+	}
+	// RULE (the zone must exist): an rrset belongs to a stored zone.
+	const zone = typeof deps.zoneOf === "function" ? deps.zoneOf(merged.zone) : null;
+	if (typeof deps.zoneOf === "function" && !zone) {
+		refuse(ZoneErrorCode.BAD_OWNER, `no zone "${merged.zone}" is stored`, { zone: merged.zone, owner: merged.name });
+	}
+	// RULE (the zone still compiles with this rrset applied): the compiler is the one source of truth for the DNS
+	// rules — CNAME exclusivity per view, the wildcard rules, the owner inside the zone, the view tag, the ttl. The
+	// preview compiles the zone over its stored rrsets with THIS write applied (replacing the record it updates). The
+	// apex NS is the completeness rule a WRITE allows through (a zone is built record by record); the compile enforces
+	// it when the zone is served.
+	if (zone && typeof deps.rrsetsOf === "function") {
+		const previewRow = { ...merged, view: merged.view ?? null, source: merged.source ?? "manual", ...(out.records !== undefined ? { records: out.records } : {}) };
+		const list = deps.rrsetsOf(merged.zone).map((r) => (current && r.id === current.id ? previewRow : r));
+		if (!list.some((r) => r === previewRow)) list.push(previewRow);
+		previewZone(zoneValueOf(zone), list);
+	}
 
 	// Normalization (not rules): the rdata is parsed by the codec's presentation parser, and the derived unique `key`
 	// names the rrset's (zone, name, type, view) in the codec's canonical folded form — the store's unique constraint
 	// reads it, so `example.` and `EXAMPLE.` are one name.
-	if (out.records !== undefined) out.records = normalizeRdata(out.type ?? merged.type, out.records);
+	if (out.records !== undefined) out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone, owner: out.name });
 	out.key = rrsetKey(merged);
 	return { fields: out };
 }

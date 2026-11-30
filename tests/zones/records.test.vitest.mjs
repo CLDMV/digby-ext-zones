@@ -148,11 +148,11 @@ describe("rule: CNAME exclusivity per view (the compile preview, on the merged p
 		);
 	});
 
-	it("an update is previewed against the merged record: retyping an A into a CNAME beside an A is refused", () => {
-		const other = rrsetRow({ id: "r2", name: "gw.example.", type: TYPE.A, view: "lan", records: [{ address: "10.0.0.9" }], source: "machines" });
-		const current = rrsetRow({ id: "r3", name: "alias.example.", type: TYPE.A, view: "lan", records: [{ address: "10.0.0.8" }] });
+	it("an update is previewed against the merged record: renaming an A onto a name that carries a CNAME is refused", () => {
+		const cname = rrsetRow({ id: "r2", name: "gw.example.", type: TYPE.CNAME, view: "lan", records: ["other.example."] });
+		const current = rrsetRow({ id: "r3", name: "old.example.", type: TYPE.A, view: "lan", records: [{ address: "10.0.0.8" }] });
 		expectRefusal(
-			() => validateRrsetWrite({ op: "update", fields: { type: TYPE.CNAME, records: ["other.example."] } }, current, by(), store([zoneRow({ views: ["lan"] })], [other, current])),
+			() => validateRrsetWrite({ op: "update", fields: { name: "gw.example." } }, current, by(), store([zoneRow({ views: ["lan"] })], [cname, current])),
 			ZoneErrorCode.CNAME_COEXISTENCE
 		);
 	});
