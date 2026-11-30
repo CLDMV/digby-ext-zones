@@ -9,8 +9,9 @@ import { settings } from "../../../../sql/settings.mjs";
  * are silently omitted from the listing.
  */
 
-// The leaf's own function node (see settings/get.mjs): a single top-level expression reads 0/0 forever in V8's
-// coverage pipeline, however it is tested. Same contract, same calls — a body of its own to attribute.
+// The leaf's own function node (see settings/get.mjs): a single top-level expression reads 0/0 in the suite's
+// coverage however it is loaded (V8 reports the executed top-level range; the pipeline attributes nothing to the
+// file). Same contract, same calls — a body of its own to attribute.
 const list = protectedList(settings);
 
 export default function settingsList() {
