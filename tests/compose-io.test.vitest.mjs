@@ -249,6 +249,23 @@ describe("the io round over the real host (digby#14)", () => {
 		expect(lan.value).toContain("1 PTR www.example.net.");
 	});
 
+	it("a zone whose views include a literal \"all\" still refuses VIEW_REQUIRED without one (M1)", async () => {
+		const text = [
+			"$ORIGIN allviews.example.com.",
+			"$TTL 300",
+			"@ SOA ns1.allviews.example.com. hostmaster.allviews.example.com. 1 7200 900 1209600 300",
+			"@ NS ns1.allviews.example.com.",
+			"ns1 A 192.0.2.1"
+		].join("\n") + "\n";
+		const made = await act("zones.import.file", [text, { views: ["all", "wan"] }]);
+		expect(made.ok).toBe(true);
+		await compileNow();
+		const refused = await act("zones.export.file", ["allviews.example.com."]);
+		expect(refused.ok, refused.ok ? "" : JSON.stringify({ code: refused.code, message: refused.err?.message })).toBe(false);
+		expect(refused.code).toBe("VIEW_REQUIRED");
+		expect(refused.field).toBe("view");
+	});
+
 	it("the size cap: 500 rrsets land inside the default action deadline; 501 refuse IMPORT_TOO_LARGE (R2)", async () => {
 		const t0 = Date.now();
 		const r = await act("zones.import.file", [bulkZone(500), { name: "bulk.example.com." }]);

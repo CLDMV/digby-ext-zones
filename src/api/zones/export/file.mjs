@@ -65,8 +65,9 @@ async function exportFile(name, view) {
 	const views = Object.keys(snapshot.views ?? {});
 	let chosen = view ?? null;
 	if (chosen === null) {
+		// A viewless zone's snapshot has exactly one entry (the implicit "all"); a zone with several views — one of
+		// them literally NAMED "all" among them — is still several: it refuses VIEW_REQUIRED like any other (M1).
 		if (views.length === 1) chosen = views[0];
-		else if (views.includes("all")) chosen = "all";
 		else {
 			refuse(ZoneErrorCode.VIEW_REQUIRED, `zone "${zone.name}" has ${views.length} views (${views.join(", ")}); pass the view to export`, { zone: zone.name, field: "view" });
 		}
