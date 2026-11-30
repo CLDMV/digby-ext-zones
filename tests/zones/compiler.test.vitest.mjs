@@ -750,6 +750,25 @@ describe("zone value validation — the structured shapes (the r2 review's S3/M4
 		expectRefusal(() => compileZone(homelabZone({ dnssec: "yes" }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
 	});
 
+	it("RED — a forward or stub zone carries no dnssec (the r4 follow-up): BAD_ZONE on the field; a primary and a secondary do", () => {
+		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, dnssec: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "s.example.", kind: "stub", secondary: { primaries: FORWARD_TO }, dnssec: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		// The refusal names the `dnssec` field, and null drops it — the same drop a kind change wants.
+		const caught = (() => {
+			try {
+				compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, dnssec: true }, [], null, { now: NOW });
+			} catch (err) {
+				return err;
+			}
+		})();
+		expect(caught.field).toBe("dnssec");
+		expect(compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, dnssec: null }, [], null, { now: NOW }).kind).toBe("forward");
+		// A primary and a secondary carry it as before.
+		expect(compileZone(homelabZone({ dnssec: true }), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")])], null, { now: NOW }).kind).toBe("primary");
+		const sec = compileZone({ name: "example.", kind: "secondary", secondary: { primaries: FORWARD_TO }, soa: SOA, defaultTtl: 3600, dnssec: true }, [NS_RR()], null, { now: NOW });
+		expect(sec.kind).toBe("secondary");
+	});
+
 	it("refuses an rrset that is not an object, and one with no name", () => {
 		expectRefusal(() => compileZone(homelabZone(), [null], null, { now: NOW }), ZoneErrorCode.BAD_RECORD);
 		expectRefusal(() => compileZone(homelabZone(), [{ zone: "homelab.cldmv.net.", type: TYPE.A, records: [A("10.0.0.2")] }], null, { now: NOW }), ZoneErrorCode.BAD_OWNER);
@@ -923,6 +942,12 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 		const ok = compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO, views: [] } }, [], null, { now: NOW });
 		expect(Object.keys(ok.views)).toEqual(["all"]);
 		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", views: ["lan"], forward: { to: FORWARD_TO, views: ["wan"] }, disabled: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("forward.views narrows the covered views: a multi-view forward zone's snapshot carries only the named view (the r4 follow-up's positive pin)", () => {
+		const snap = compileZone({ name: "f.example.", kind: "forward", views: ["lan", "wan"], forward: { to: FORWARD_TO, views: ["wan"] } }, [], null, { now: NOW });
+		expect(Object.keys(snap.views)).toEqual(["wan"]);
+		expect(snap.views.wan).toEqual({ forward: { to: FORWARD_TO } });
 	});
 
 	it("a forwarder change moves the snapshot and the fingerprint; the serial stays absent", () => {
