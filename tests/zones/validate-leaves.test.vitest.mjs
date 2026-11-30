@@ -41,8 +41,9 @@ import "../setup-wire.mjs";
 import { validate as validateRrset } from "../../src/api/records/rrset/validate.mjs";
 import { validate as validateZone } from "../../src/api/records/zone/validate.mjs";
 import { TYPE, setWire } from "../../src/lib/codec.mjs";
+import { compileZone, validateZone as validateZoneValue } from "../../src/lib/compiler.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
-import { SELF_MODULE } from "../../src/lib/records.mjs";
+import { SELF_MODULE, validateRrsetWrite } from "../../src/lib/records.mjs";
 import { fakeWire, FakeWireError, fakeCodes } from "../helpers/fake-wire.mjs";
 
 const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
@@ -75,11 +76,7 @@ beforeEach(() => {
 
 describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not a parse failure — #59 S1)", () => {
 	it("an rrset delete fails WIRE_NOT_READY when the codec's parse raises the wire's refusal — it is never accepted", async () => {
-		const calls = [];
-		state.find = async (...args) => {
-			calls.push(args);
-			return [];
-		};
+		state.find = async () => [];
 		setWire(brokenParseWire());
 		try {
 			let err;
@@ -97,11 +94,7 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 	});
 
 	it("a zone delete fails WIRE_NOT_READY when the codec's parse raises the wire's refusal — it is never accepted", async () => {
-		const calls = [];
-		state.find = async (...args) => {
-			calls.push(args);
-			return [];
-		};
+		state.find = async () => [];
 		setWire(brokenParseWire());
 		try {
 			let err;
@@ -121,11 +114,7 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 	});
 
 	it("a plain parse failure stays the one swallow — the rrset leaf reads nothing and the lib rules' derivation refuses", async () => {
-		const calls = [];
-		state.find = async (...args) => {
-			calls.push(args);
-			return [];
-		};
+		state.find = async () => [];
 		let err;
 		try {
 			// A relative owner name: the fake's parse refuses it with a plain wire error, the leaf swallows it, reads
@@ -139,11 +128,7 @@ describe("the parse catch rethrows a ZoneError (the seam's wiring refusal is not
 	});
 
 	it("a plain parse failure stays the one swallow — the zone leaf reads nothing and the lib rules refuse", async () => {
-		const calls = [];
-		state.find = async (...args) => {
-			calls.push(args);
-			return [];
-		};
+		state.find = async () => [];
 		let err;
 		try {
 			// A relative zone name: the fake's parse refuses it with a plain wire error, the leaf swallows it, reads
@@ -174,11 +159,7 @@ describe("the unreadable stored record (the rrset leaf's priorKey catch — #59 
 
 describe("the zone leaf's name branch (a write with no name — #59 nit)", () => {
 	it("a zone write with no name reads nothing and the lib rules refuse it", async () => {
-		const calls = [];
-		state.find = async (...args) => {
-			calls.push(args);
-			return [];
-		};
+		state.find = async () => [];
 		let err;
 		try {
 			await validateZone({ op: "create", fields: { kind: "primary", soa: SOA } }, null, BY);
@@ -256,5 +237,96 @@ describe("the parse catch is fail closed — only a name-parse failure is swallo
 			err = e;
 		}
 		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_OWNER, message: /an rrset needs a name/ });
+	});
+});
+
+describe("every allowlisted catch is pinned — a non-allowlisted error propagates from each site (S2, N3)", () => {
+	/**
+	 * Make the fake wire's name parse throw a TypeError for the names `hit` accepts, for the body's duration — the
+	 * shape a broken wire leaf reaches every gate as (not a parse refusal, not a ZoneError).
+	 */
+	function parseFault(hit, body) {
+		const original = fakeWire.domain.parse;
+		fakeWire.domain.parse = (name) => {
+			if (hit(name)) throw new TypeError(`probe: wire leaf crashed on ${name}`);
+			return original(name);
+		};
+		try {
+			return body();
+		} finally {
+			fakeWire.domain.parse = original;
+		}
+	}
+
+	it("records.mjs's zone fold propagates a TypeError — the write fails with it, never BAD_OWNER (S2)", () => {
+		let err;
+		parseFault((n) => n === "example.", () => {
+			try {
+				validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, BY, {});
+			} catch (e) {
+				err = e;
+			}
+		});
+		expect(err).toBeInstanceOf(TypeError);
+	});
+
+	it("records.mjs's preview owner-key derivation propagates a TypeError — the delete is never accepted without its preview (S2)", () => {
+		let err;
+		parseFault((n) => n === "gw.example.", () => {
+			try {
+				// A DELETE: the owner-group preview is the ONLY fold of the record's names the lib does (the zone fold
+				// and the key derivation are create/update-only), so this pin is 409's alone — the preview must run,
+				// and a broken wire leaf must fail the write, never let it through unpreviewed.
+				validateRrsetWrite({ op: "delete", id: "r1" }, rrsetRow(), BY, { zoneOf: () => zoneRow(), rrsetsOf: () => [rrsetRow()] });
+			} catch (e) {
+				err = e;
+			}
+		});
+		expect(err).toBeInstanceOf(TypeError);
+	});
+
+	it("records.mjs's ZONE_IMMUTABLE fold propagates a TypeError — the move is never allowed by a swallowed fold (M2)", () => {
+		let err;
+		// The fault hits only the FIRST parse of the stored zone's name: the ZONE_IMMUTABLE fold (:366) is the first,
+		// the key derivation at the end folds the same name again, and the pin must fail at the fold it names.
+		let hit = false;
+		parseFault((n) => {
+			if (n !== "example." || hit) return false;
+			hit = true;
+			return true;
+		}, () => {
+			try {
+				// The write's NEW zone parses (the fault hits only the stored zone's name — the fold the
+				// ZONE_IMMUTABLE check wraps). With the fold swallowed the move would be allowed.
+				validateRrsetWrite({ op: "update", id: "r1", fields: { zone: "qz." } }, rrsetRow(), BY, {});
+			} catch (e) {
+				err = e;
+			}
+		});
+		expect(err).toBeInstanceOf(TypeError);
+	});
+
+	it("compiler.mjs's zone-name parse propagates a TypeError — never a BAD_ZONE refusal (S2)", () => {
+		let err;
+		parseFault((n) => n === "example.", () => {
+			try {
+				validateZoneValue({ name: "example.", kind: "primary", soa: SOA });
+			} catch (e) {
+				err = e;
+			}
+		});
+		expect(err).toBeInstanceOf(TypeError);
+	});
+
+	it("the compiler's owner parse propagates a TypeError from the wire — a wire bug is never a caller's BAD_OWNER (N3)", () => {
+		let err;
+		parseFault((n) => n === "www.example.", () => {
+			try {
+				compileZone({ name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600 }, [rrsetRow({ name: "www.example.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })], null, {});
+			} catch (e) {
+				err = e;
+			}
+		});
+		expect(err).toBeInstanceOf(TypeError);
 	});
 });

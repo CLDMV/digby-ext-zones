@@ -25,7 +25,10 @@
  *   - a wire error with a code OUTSIDE the name-parse allowlist (`isNameParseFailure`, `src/lib/codec.mjs`) also
  *     propagates — the test that pins the default (fail closed, digby#59 part 3);
  *   - no fault at all: a rename of a manual override OUT of its owner group is refused CNAME_MULTIPLE through the
- *     real leaf — the departing group's read (`priorRowsOf`) and preview, exercised end to end.
+ *     real leaf — the departing group's read (`priorRowsOf`) and preview, exercised end to end;
+ *   - the catches the r2 review proved fail open (M1 the departing read, M2 the ZONE_IMMUTABLE fold) and the two
+ *     reads that must never be swallowed (S2 the zone leaf's parse, S3 the set leaf's resolution read) — every one
+ *     with its control: the same write without the fault is refused by the rule it must not skip.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -62,6 +65,7 @@ afterAll(() => {
 });
 
 const rrsetId = async (zone, name, source = "manual") => (await t.api.zones.get(zone)).rrsets.find((r) => r.name === name && r.source === source)?.id;
+const rrsetRow = async (zone, name, source = "manual") => (await t.api.zones.get(zone))?.rrsets.find((r) => r.name === name && r.source === source) ?? null;
 
 /**
  * The override the owner-group preview refuses a delete of: a manual one-record CNAME beside a machines-sourced
@@ -149,5 +153,99 @@ describe("the departing-group preview through the real leaf (the r4 review's M9 
 		// Nothing moved: the override is still at its old owner with its old name.
 		expect(await rrsetId("pz.", "leaving.pz.", "manual")).toBeTruthy();
 		expect(await rrsetId("pz.", "elsewhere.pz.")).toBeUndefined();
+	});
+
+	it("a TypeError on the record's OLD owner name fails a rename out of the owner group — the departing read is never skipped (M1)", async () => {
+		const mid = await writeHiddenOverride("m1.pz.");
+		// Control: with no fault the rename out of the owner group is refused by the departing-group preview.
+		const control = await outcome(t.api.zones.record.set({ id: mid, type: 5, name: "m1away.pz." }));
+		expect(control).toMatchObject({ ok: false, code: "CNAME_MULTIPLE" });
+		// The fault hits ONLY the record's old owner name — exactly the read the leaf's priorKey catch wraps. That
+		// catch must swallow only a name-parse failure: a TypeError escaping it must fail the write, never fall back
+		// to the arriving owner's rows and preview nothing.
+		let armed = false;
+		const off = t.fault("wire.domain.parse", { throw: new TypeError("M1 probe: wire leaf crashed on the old owner"), when: (args) => args?.[0] === "m1.pz." });
+		let faulted;
+		try {
+			armed = true;
+			faulted = await outcome(t.api.zones.record.set({ id: mid, type: 5, name: "m1away.pz." }));
+		} finally {
+			armed = false;
+			off();
+		}
+		expect(faulted).toMatchObject({ ok: false, name: "TypeError" });
+		// Nothing moved.
+		expect(await rrsetId("pz.", "m1.pz.", "manual")).toBeTruthy();
+		expect(await rrsetId("pz.", "m1away.pz.", "manual")).toBeUndefined();
+	});
+
+	it("a TypeError on the STORED zone name fails a zone move — ZONE_IMMUTABLE is never skipped (M2)", async () => {
+		expect((await t.api.zones.record.set({ zone: "pz.", name: "m2.pz.", type: 1, records: [{ address: "10.5.0.1" }] })).status).toBe("applied");
+		const id = await rrsetId("pz.", "m2.pz.");
+		// Control: the move is refused ZONE_IMMUTABLE (an rrset is not moved between zones).
+		const control = await outcome(t.api.zones.record.set({ id, type: 1, zone: "qz.", name: "m2.qz." }));
+		expect(control).toMatchObject({ ok: false, code: "ZONE_IMMUTABLE" });
+		// The fault hits ONLY the stored zone's name — the fold the ZONE_IMMUTABLE check wraps. That catch must
+		// swallow only a name-parse failure: a TypeError escaping it must fail the write, never skip the rule and
+		// move the record into a zone whose old copy would keep serving.
+		let armed = false;
+		const off = t.fault("wire.domain.parse", { throw: new TypeError("M2 probe: wire leaf crashed on the stored zone"), when: (args) => args?.[0] === "pz." });
+		let faulted;
+		try {
+			armed = true;
+			faulted = await outcome(t.api.zones.record.set({ id, type: 1, zone: "qz.", name: "m2.qz." }));
+		} finally {
+			armed = false;
+			off();
+		}
+		expect(faulted).toMatchObject({ ok: false, name: "TypeError" });
+		// The record never landed in qz.
+		expect(await rrsetRow("qz.", "m2.qz.")).toBeNull();
+	});
+});
+
+describe("the zone leaf and the set leaf's own resolution reads (S2, S3)", () => {
+	it("a TypeError at wire.domain.parse fails a zone DELETE with it — the leaf's parse catch is pinned (S2)", async () => {
+		expect((await t.api.zones.record.set({ name: "zdel.", kind: "primary", soa: SOA })).status).toBe("applied");
+		const zid = (await t.api.zones.get("zdel.")).id;
+		let armed = false;
+		const off = t.fault("wire.domain.parse", { throw: new TypeError("S2 probe: wire leaf crashed on the zone name") });
+		let faulted;
+		try {
+			armed = true;
+			faulted = await outcome(t.api.zones.record.remove({ id: zid, type: "zone" }));
+		} finally {
+			armed = false;
+			off();
+		}
+		expect(faulted).toMatchObject({ ok: false, name: "TypeError" });
+		// The zone still stands — the write never landed.
+		expect(await t.api.zones.get("zdel.")).toBeTruthy();
+	});
+
+	it("a store fault on record.set's resolution read surfaces as that fault — never as a create (S3)", async () => {
+		expect((await t.api.zones.record.set({ zone: "pz.", name: "s3.pz.", type: 1, records: [{ address: "10.5.0.2" }] })).status).toBe("applied");
+		// The fault hits ONLY the resolution's keyed read (find("rrset", { key })), and only ONCE: the create path's
+		// own duplicate-key read would hit the same shape, and the pin must fail at the read it names — the
+		// resolution's. (The validate leaves' own reads go by owner or by the zone key, so they are untouched.)
+		let fired = false;
+		const off = t.fault("host.records.find", {
+			throw: new Error("S3 probe: the store is unavailable"),
+			when: (args) => {
+				if (!(args?.[0] === "rrset" && args?.[1]?.key !== undefined) || fired) return false;
+				fired = true;
+				return true;
+			}
+		});
+		let faulted;
+		try {
+			faulted = await outcome(t.api.zones.record.set({ zone: "pz.", name: "s3.pz.", type: 1, records: [{ address: "10.5.0.3" }] }));
+		} finally {
+			off();
+		}
+		expect(faulted).toMatchObject({ ok: false, message: /S3 probe: the store is unavailable/ });
+		// The stored record is untouched — the write was never mistaken for a create.
+		const row = await rrsetRow("pz.", "s3.pz.");
+		expect(row.records).toEqual([{ address: "10.5.0.2" }]);
 	});
 });
