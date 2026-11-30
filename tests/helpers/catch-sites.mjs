@@ -13,25 +13,33 @@
  */
 
 /**
- * @fileoverview The mechanical "every catch" checker (digby#59 part 3, the r2 addendum) — parsed, never a regex: every
- * .mjs under src/ is parsed with Vite's exported `parseAst` (estree), and every catch-like handler is collected:
+ * @fileoverview The mechanical "every catch" checker (digby#59 part 3, the r2 addendum; the r3 review's B1 closed its
+ * evasions) — parsed, never a regex: every .mjs under src/ is parsed with Vite's exported `parseAst` (estree), and
+ * every catch-like handler is collected:
  *
  *   - every `try … catch` clause;
- *   - every inline function passed as the handler of `.catch(fn)`;
- *   - every inline function passed as the second argument of `.then(ok, fn)`.
+ *   - every handler of `.catch(fn)` and every second handler of `.then(ok, fn)` — reached however it is written: a
+ *     plain `.catch(`, a computed `x["catch"](`, an optional `x?.catch(`, and `.call`/`.apply` on a `catch`/`then`
+ *     member. The handler argument must be an INLINE function — a named reference, a member expression or a
+ *     conditional fails (a named function's body is NOT checked "where it lives": the site itself is what the rule
+ *     gates); a non-inline handler needs a catch-exempt comment;
+ *   - every `try` whose `finally` contains a `return`, `break` or `continue` — any of them can swallow an exception.
  *
- * A named function REFERENCE passed as a handler is not a site: the function's own body is checked wherever it is
- * defined, and a reference cannot be judged locally. A handler passes when ANY of these holds:
+ * A handler passes when ANY of these holds:
  *
  *   (a) ALLOWLIST GATE — its first statement is exactly `if (!isNameParseFailure(<param>)) throw <param>;` or the N3
- *       form `if (!isWireError(<param>)) throw <param>;` (the param is the catch's own binding);
- *   (b) IT ALWAYS THROWS — the body's LAST statement is a `throw` and the body contains no `return` anywhere (kept
- *       deliberately conservative: any shape other than the simple one fails and needs the exemption);
+ *       form `if (!isWireError(<param>)) throw <param>;` (the param is the catch's own binding), where the called
+ *       binding is the one imported from this package's `src/lib/codec.mjs` — a local declaration, a shadowing param
+ *       or an aliased import from another module fails. The broader `isWireError` gate is accepted only at the pinned
+ *       N3 sites (plus the reader's decorator, blessed by the r1 review) — see the test's pin;
+ *   (b) IT ALWAYS THROWS — the body's LAST statement is a `throw` and the body contains no `return`, `break` or
+ *       `continue` anywhere (kept deliberately conservative: any shape other than the simple one fails);
  *   (c) EXPLICIT EXEMPTION — the line directly above the `catch` keyword (or above the `.catch(`/`.then(` call) is
- *       `// catch-exempt: <reason>` with a reason of at least four words; an empty or stub reason fails.
+ *       `// catch-exempt: <reason>` whose reason carries at least three words containing letters; an empty, stub or
+ *       punctuation-only reason fails.
  *
- * The exemption sites themselves are pinned by the test (file + function + label), so adding an exemption shows up as
- * a test diff in review. Comments and strings can never produce a site — the parser sees nodes, not text.
+ * Exemptions are pinned by the test (file + function + label), so adding one is a review-visible diff. Comments and
+ * strings can never produce a site — the parser sees nodes, not text.
  */
 
 import { createRequire } from "node:module";
@@ -115,48 +123,108 @@ function paramName(handler) {
 	return p?.type === "Identifier" ? p.name : undefined;
 }
 
-/** Does the body's FIRST statement match the allowlist gate `if (!isNameParseFailure(p)) throw p;` (or isWireError)? */
-function isAllowlistGate(body, param) {
+/**
+ * Does the body's FIRST statement match the allowlist gate `if (!<predicate>(<param>)) throw <param>;`? Returns the
+ * predicate's name (`isNameParseFailure` or `isWireError`) or null.
+ */
+function gateOf(body, param) {
 	const first = body?.body?.[0];
-	if (!first || first.type !== "IfStatement" || param === undefined) return false;
+	if (!first || first.type !== "IfStatement" || param === undefined) return null;
 	const test = first.test;
-	if (test?.type !== "UnaryExpression" || test.operator !== "!" || test.prefix !== true) return false;
+	if (test?.type !== "UnaryExpression" || test.operator !== "!" || test.prefix !== true) return null;
 	const call = test.argument;
-	if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier" || call.arguments?.length !== 1) return false;
-	if (call.callee.name !== "isNameParseFailure" && call.callee.name !== "isWireError") return false;
-	if (call.arguments[0]?.type !== "Identifier" || call.arguments[0].name !== param) return false;
+	if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier" || call.arguments?.length !== 1) return null;
+	if (call.callee.name !== "isNameParseFailure" && call.callee.name !== "isWireError") return null;
+	if (call.arguments[0]?.type !== "Identifier" || call.arguments[0].name !== param) return null;
 	const thrower = first.consequent?.type === "BlockStatement" ? first.consequent.body?.[0] : first.consequent;
-	return thrower?.type === "ThrowStatement" && thrower.argument?.type === "Identifier" && thrower.argument.name === param;
+	if (thrower?.type !== "ThrowStatement" || thrower.argument?.type !== "Identifier" || thrower.argument.name !== param) return null;
+	return call.callee.name;
 }
 
-/** Does the body ALWAYS throw — the last statement is a throw and no return appears anywhere in the body? */
+/** Does the body ALWAYS throw — the last statement is a throw and no return/break/continue appears anywhere? */
 function alwaysThrows(body) {
 	const statements = body?.body;
 	if (!Array.isArray(statements) || statements.length === 0) return false;
 	if (statements[statements.length - 1]?.type !== "ThrowStatement") return false;
-	let hasReturn = false;
+	let escapes = false;
 	walkAst(body, null, (node) => {
-		if (node.type === "ReturnStatement") hasReturn = true;
+		if (node.type === "ReturnStatement" || node.type === "BreakStatement" || node.type === "ContinueStatement") escapes = true;
 	});
-	return !hasReturn;
+	return !escapes;
 }
 
-/** The `// catch-exempt: <reason>` comment on the line above `line`, when its reason is at least four words. */
+/**
+ * Is `name` the codec's own binding in this file — imported from a module whose specifier ends in `codec.mjs`, with
+ * no other declaration of the name anywhere in the file (a local function/variable/class, a parameter, or an aliased
+ * import from another module would shadow it)?
+ */
+function codecBindingOk(ast, name) {
+	let codecImport = false;
+	const others = [];
+	walkAst(ast, null, (node) => {
+		if (node.type === "ImportDeclaration" && typeof node.source?.value === "string") {
+			const fromCodec = node.source.value.endsWith("codec.mjs");
+			for (const spec of node.specifiers ?? []) {
+				const local = spec.local?.name;
+				if (local !== name) continue;
+				const imported = spec.type === "ImportSpecifier" ? spec.imported?.name : local;
+				if (fromCodec && imported === name) codecImport = true;
+				else others.push(node.source.value);
+			}
+		}
+		if (node.type === "FunctionDeclaration" && node.id?.name === name) others.push("function");
+		if (node.type === "ClassDeclaration" && node.id?.name === name) others.push("class");
+		if (node.type === "VariableDeclarator" && node.id?.type === "Identifier" && node.id.name === name) others.push("variable");
+		if (/Function/.test(node.type ?? "") && (node.params ?? []).some((p) => p.type === "Identifier" && p.name === name)) others.push("parameter");
+	});
+	return codecImport && others.length === 0;
+}
+
+/** The `// catch-exempt: <reason>` comment on the line above `line`, when its reason carries at least three words of letters. */
 function exemptionAbove(lines, line) {
 	if (line <= 1) return null;
 	const text = lines[line - 2] ?? "";
 	const match = /^\s*\/\/\s*catch-exempt:\s*(\S.*)$/.exec(text);
 	if (!match) return null;
 	const reason = match[1].trim();
-	return reason.split(/\s+/).length >= 4 ? reason : null;
+	return reason.split(/\s+/).filter((w) => /[a-zA-Z]/.test(w)).length >= 3 ? reason : null;
+}
+
+/** Does this node's subtree contain a return, break or continue (the shapes that can swallow an exception)? */
+function containsEscape(node) {
+	let found = false;
+	walkAst(node, null, (n) => {
+		if (n.type === "ReturnStatement" || n.type === "BreakStatement" || n.type === "ContinueStatement") found = true;
+	});
+	return found;
+}
+
+/** Is this CallExpression a `.catch(fn)` / `.then(ok, fn)` however it is written — plain, computed, optional, or via call/apply? */
+function promiseHandlerCall(node) {
+	const callee = node.callee;
+	if (callee?.type !== "MemberExpression" || callee.property?.type !== "Identifier") {
+		// Computed member access: x["catch"](fn) / x["then"](ok, fn).
+		if (callee?.type === "MemberExpression" && callee.computed && callee.property?.type === "Literal" && (callee.property.value === "catch" || callee.property.value === "then")) {
+			return callee.property.value;
+		}
+		return null;
+	}
+	const method = callee.property.name;
+	if (method === "catch" || method === "then") return method;
+	// .call / .apply on a catch/then member: Promise.prototype.catch.call(p, fn), p.then.apply(p, [ok, fn]).
+	if ((method === "call" || method === "apply") && callee.object?.type === "MemberExpression" && !callee.object.computed && callee.object.property?.type === "Identifier" && (callee.object.property.name === "catch" || callee.object.property.name === "then")) {
+		return callee.object.property.name;
+	}
+	return null;
 }
 
 /**
- * Check one source string. Returns `{ sites, violations }` — every catch-like site with its file-relative position and
- * enclosing function, and the sites that pass NONE of the rules, each as `file:line — why`.
+ * Check one source string. Returns `{ sites, violations, wireGates }` — every catch-like site with its file-relative
+ * position and enclosing function, the sites that pass NONE of the rules (each as `file:line — why`), and the sites
+ * whose allowlist gate is the broader `isWireError` (the test pins where those may be).
  * @param {string} file - the file's name (for the report)
  * @param {string} source - the file's text
- * @returns {{ sites: Array<{ file: string, line: number, fn: string, kind: string }>, violations: string[] }}
+ * @returns {{ sites: Array<{ file: string, line: number, fn: string, kind: string }>, violations: string[], wireGates: Array<{ file: string, fn: string }> }}
  */
 export function checkSource(file, source) {
 	const ast = parseAst(source);
@@ -167,37 +235,164 @@ export function checkSource(file, source) {
 	walkAst(ast, null, (node, parent) => parents.set(node, parent));
 
 	const sites = [];
+	const violations = [];
+	const wireGates = [];
+	const usedExemptLines = new Set();
 	const inline = (n) => n?.type === "ArrowFunctionExpression" || n?.type === "FunctionExpression";
+
 	const visit = (node) => {
+		// A finally that returns, breaks or continues can swallow an exception — flagged whatever the try's handler does.
+		if (node.type === "TryStatement" && node.finalizer && containsEscape(node.finalizer)) {
+			violations.push(`${file}:${lineOf(starts, node.finalizer.start)} — the try's finally contains a return, break or continue, which can swallow an exception`);
+		}
 		if (node.type === "TryStatement" && node.handler) {
 			sites.push({ kind: "catch", handler: node.handler, line: lineOf(starts, node.handler.start), body: node.handler.body, param: paramName(node.handler) });
 		}
-		if (node.type === "CallExpression" && node.callee?.type === "MemberExpression" && !node.callee.computed && node.callee.property?.type === "Identifier") {
-			const method = node.callee.property.name;
-			// A named function REFERENCE as a handler is not a site: its own body is checked wherever it is defined,
-			// and a reference cannot be judged locally.
-			if (method === "catch" && node.arguments.length >= 1 && inline(node.arguments[0])) {
-				sites.push({ kind: ".catch", handler: node.arguments[0], line: lineOf(starts, node.callee.property.start), body: node.arguments[0].body, param: paramName(node.arguments[0]) });
+		if (node.type === "CallExpression") {
+			const method = promiseHandlerCall(node);
+			if (method === "catch" && node.arguments.length >= 1) {
+				sites.push({ kind: ".catch", handler: node.arguments[0], line: lineOf(starts, calleeToken(node)), body: node.arguments[0]?.body, param: paramName(node.arguments[0]) });
 			}
-			if (method === "then" && node.arguments.length >= 2 && inline(node.arguments[1])) {
-				sites.push({ kind: ".then", handler: node.arguments[1], line: lineOf(starts, node.callee.property.start), body: node.arguments[1].body, param: paramName(node.arguments[1]) });
+			if (method === "then" && node.arguments.length >= 2) {
+				sites.push({ kind: ".then", handler: node.arguments[1], line: lineOf(starts, calleeToken(node)), body: node.arguments[1]?.body, param: paramName(node.arguments[1]) });
 			}
 		}
 	};
 	walkAst(ast, null, visit);
 
-	const violations = [];
+	const gateCache = new Map();
+	const gateAllowed = (name) => {
+		if (!gateCache.has(name)) gateCache.set(name, codecBindingOk(ast, name));
+		return gateCache.get(name);
+	};
+
 	for (const site of sites) {
-		const fn = enclosingFunctionName(parents, site.handler);
+		const fn = enclosingFunctionName(parents, site.handler ?? { start: -1 });
 		site.fn = fn;
-		const gate = isAllowlistGate(site.body, site.param);
+		// An exemption covers ONE site: two catches sharing an exempt line are not both covered (the reviewer's b11).
+		let exempt = exemptionAbove(lines, site.line);
+		if (exempt !== null) {
+			if (usedExemptLines.has(site.line - 1)) exempt = null;
+			else usedExemptLines.add(site.line - 1);
+		}
+		// A .catch/.then handler argument must be an inline function; a try/catch's clause is the handler itself.
+		// A non-inline handler passes only under a catch-exempt comment.
+		if (site.kind !== "catch" && (!site.body || !inline(site.handler))) {
+			if (!exempt) violations.push(`${file}:${site.line} — the ${site.kind} handler in ${fn} is not an inline function (${site.handler?.type ?? "none"}); it must be inline or carry a catch-exempt reason`);
+			continue;
+		}
+		const gate = gateOf(site.body, site.param);
+		let gateOk = false;
+		if (gate === "isNameParseFailure") gateOk = gateAllowed("isNameParseFailure");
+		if (gate === "isWireError") {
+			gateOk = gateAllowed("isWireError");
+			wireGates.push({ file, fn });
+		}
 		const throws = alwaysThrows(site.body);
-		const exempt = exemptionAbove(lines, site.line);
-		if (!gate && !throws && !exempt) {
+		if (!gateOk && !throws && !exempt) {
 			violations.push(`${file}:${site.line} — the ${site.kind} handler in ${fn} neither gates on the parse allowlist, nor always throws, nor carries a catch-exempt reason`);
 		}
 	}
-	return { sites, violations };
+	return { sites, violations, wireGates };
+}
+
+/** Strip comments and string/template literals (newlines preserved) so a source scan sees only code. */
+function stripLiterals(source) {
+	let out = "";
+	let i = 0;
+	const n = source.length;
+	let mode = "code";
+	while (i < n) {
+		const c = source[i];
+		const d = source[i + 1];
+		if (mode === "code") {
+			if (c === "/" && d === "/") {
+				mode = "line";
+				out += "  ";
+				i += 2;
+			} else if (c === "/" && d === "*") {
+				mode = "block";
+				out += "  ";
+				i += 2;
+			} else if (c === "'" || c === '"' || c === "`") {
+				mode = c === "'" ? "single" : c === '"' ? "double" : "template";
+				out += " ";
+				i++;
+			} else {
+				out += c;
+				i++;
+			}
+			continue;
+		}
+		if (mode === "line") {
+			if (c === "\n") {
+				mode = "code";
+				out += c;
+			} else out += " ";
+			i++;
+			continue;
+		}
+		if (mode === "block") {
+			if (c === "*" && d === "/") {
+				mode = "code";
+				out += "  ";
+				i += 2;
+			} else out += c === "\n" ? "\n" : " ";
+			i++;
+			continue;
+		}
+		if (c === "\\") {
+			out += "  ";
+			i += 2;
+			continue;
+		}
+		if ((mode === "single" && c === "'") || (mode === "double" && c === '"') || (mode === "template" && c === "`")) {
+			mode = "code";
+			out += " ";
+			i++;
+			continue;
+		}
+		out += c === "\n" ? "\n" : " ";
+		i++;
+	}
+	return out;
+}
+
+/**
+ * Find a RegExp literal used as a PROPERTY VALUE inside a `toMatchObject(...)` call — such an assertion matches
+ * anything (the r3 review's B2, its D11 finding), so the message must be asserted with `toMatch` instead.
+ * @param {string} file - the file's name (for the report)
+ * @param {string} source - the file's text
+ * @returns {string[]} one `file:line — why` per offending call
+ */
+export function findVacuousRegexMatchers(file, source) {
+	const stripped = stripLiterals(source);
+	const starts = [];
+	for (let i = 0; i < stripped.length; i++) if (stripped[i] === "\n") starts.push(i + 1);
+	const out = [];
+	const call = /toMatchObject\s*\(/g;
+	let m;
+	while ((m = call.exec(stripped)) !== null) {
+		const start = m.index + m[0].length;
+		let depth = 1;
+		let end = start;
+		for (; end < stripped.length && depth > 0; end++) {
+			const c = stripped[end];
+			if (c === "(" || c === "{" || c === "[") depth++;
+			else if (c === ")" || c === "}" || c === "]") depth--;
+		}
+		if (/:\s*\//.test(stripped.slice(start, end))) {
+			out.push(`${file}:${lineOf(starts, m.index)} — a RegExp literal as a property value inside toMatchObject(...) matches anything; assert the message with toMatch`);
+		}
+	}
+	return out;
+}
+
+/** The line the `.catch(`/`.then(` token sits on — the callee's property for a plain member, the callee itself for computed. */
+function calleeToken(node) {
+	const callee = node.callee;
+	if (callee?.type === "MemberExpression") return callee.property?.start ?? callee.start;
+	return callee?.start ?? node.start;
 }
 
 /** Every `// catch-exempt:` reason in a set of files, as `file — function — reason` (the pinned list's shape). */

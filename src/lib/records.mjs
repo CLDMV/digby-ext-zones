@@ -538,28 +538,41 @@ function normalizeRdata(type, records, ctx = {}) {
 	if (!Array.isArray(records) || records.length === 0) {
 		refuse(ZoneErrorCode.BAD_RECORD, `an rrset carries its records as a non-empty array (got ${JSON.stringify(records)})`, ctx);
 	}
-	return records.map((value) => {
-		if (typeof value === "string") {
-			try {
-				return parseRdata(type, value);
-			} catch (err) {
-				// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is
-				// mapped to the refusal the rdata error is; anything else propagates — a wire bug is never a
-				// caller's BAD_RECORD.
-				if (!isWireError(err)) throw err;
-				refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) does not parse: ${JSON.stringify(value)}`, { ...ctx, cause: err });
-			}
-		}
+	// The per-value normalize is a named function, not an inline map callback: the two N3 wire-failure gates inside
+	// it are pinned by file and FUNCTION (the catch-sites checker), and an "(anonymous)" pin would not survive an
+	// edit.
+	return records.map((value) => normalizeValue(type, value, ctx));
+}
+
+/**
+ * Normalize ONE rdata value (see {@link normalizeRdata}): a presentation string is parsed; a value is checked by
+ * formatting it — the wire refuses a value it cannot carry. The parsed/check value is what the record stores.
+ * @param {number} type - the rrset's type number
+ * @param {unknown} value - one record value (a presentation string, or a structured value)
+ * @param {{ zone?: string, owner?: string }} ctx
+ * @returns {unknown}
+ */
+function normalizeValue(type, value, ctx = {}) {
+	if (typeof value === "string") {
 		try {
-			formatRdata(type, value);
+			return parseRdata(type, value);
 		} catch (err) {
-			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to
-			// the refusal the rdata error is; anything else propagates — a wire bug is never a caller's BAD_RECORD.
+			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is
+			// mapped to the refusal the rdata error is; anything else propagates — a wire bug is never a
+			// caller's BAD_RECORD.
 			if (!isWireError(err)) throw err;
-			refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) is not a value the wire can carry: ${JSON.stringify(value)}`, { ...ctx, cause: err });
+			refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) does not parse: ${JSON.stringify(value)}`, { ...ctx, cause: err });
 		}
-		return value;
-	});
+	}
+	try {
+		formatRdata(type, value);
+	} catch (err) {
+		// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to
+		// the refusal the rdata error is; anything else propagates — a wire bug is never a caller's BAD_RECORD.
+		if (!isWireError(err)) throw err;
+		refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) is not a value the wire can carry: ${JSON.stringify(value)}`, { ...ctx, cause: err });
+	}
+	return value;
 }
 
 /**
