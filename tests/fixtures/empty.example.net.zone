@@ -1,0 +1,5 @@
+; The empty zone (digby#14): SOA and apex NS only.
+$ORIGIN empty.example.net.
+$TTL 3600
+@ SOA ns1.empty.example.net. hostmaster.empty.example.net. 2026010101 7200 900 1209600 3600
+@ NS ns1.empty.example.net.
