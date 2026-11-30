@@ -199,7 +199,7 @@ describe("T3 — value form and text form store the same strings, and compile to
 		"txt.forms.example.com.": ['"hello world" "say \\"hi\\"" "trailing space "'], // one multi-string record, the canonical text (a TXT record tokenizes per string)
 		"caa.forms.example.com.": ["0 issue ca.example.net"], // the value unquoted
 		"ssh.forms.example.com.": ["1 2 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"], // lower-case hex
-		"tlsa.forms.example.com.": ["3 1 1 deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"], // lower-case hex
+		"tlsa.forms.example.com.": ["3 1 1 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"], // lower-case hex, the same bytes the value form carries
 		"a.forms.example.com.": ["\\# 4 C0000201"], // the A record as the generic form
 		"gen.forms.example.com.": ["\\# 4 de adbe ef"] // split hex, lower-case
 	};
