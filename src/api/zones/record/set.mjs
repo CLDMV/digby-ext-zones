@@ -35,6 +35,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { UUID } from "@cldmv/rummage/uuid";
+import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey } from "../../../lib/compiler.mjs";
 import { rrsetKeyOf } from "../../../lib/records.mjs";
 
@@ -52,28 +53,38 @@ export default async function set(mutation) {
 	// The record the write names, resolved BY KEY (the r3 review's M7.5 — never a query over the table): by its id
 	// when the mutation names one, else by its derived unique key — (zone, name, type, view, source) for an rrset,
 	// the folded name for a zone. A name that does not parse resolves to nothing: the validate leaf refuses the write
-	// with the same code the derivation would carry (BAD_OWNER), as an answer.
+	// with the same code the derivation would carry (BAD_OWNER), as an answer. The derivation's catch swallows ONLY a
+	// name-parse failure (the `isNameParseFailure` allowlist, digby#59 part 3) — the STORE READ sits OUTSIDE it
+	// (the r2 review's S3): a store fault on the resolution surfaces as that fault, never as `current = null` turning
+	// an update into a create.
 	let current = null;
 	if (rrset) {
 		if (typeof mutation.id === "string" && mutation.id) {
 			const row = await self.host.records.get("rrset", mutation.id);
 			current = row && row.deletedAt == null ? row : null;
 		} else if (typeof mutation.zone === "string" && mutation.zone && typeof mutation.name === "string" && mutation.name) {
+			let namesParse = true;
 			try {
-				current = (await self.host.records.find("rrset", { key: rrsetKeyOf(mutation) }))[0] ?? null;
-			} catch {
-				current = null; // an unparseable zone or owner name — the validate leaf refuses it
+				foldKey(mutation.zone);
+				foldKey(mutation.name);
+			} catch (err) {
+				if (!isNameParseFailure(err)) throw err;
+				namesParse = false; // an unparseable zone or owner name — the validate leaf refuses it
 			}
+			if (namesParse) current = (await self.host.records.find("rrset", { key: rrsetKeyOf(mutation) }))[0] ?? null;
 		}
 	} else {
 		if (typeof mutation.name !== "string" || mutation.name.length === 0) {
 			throw answer("invalid-request", "a zone write names its zone (name)", { field: "name" });
 		}
+		let key = null;
 		try {
-			current = (await self.host.records.find("zone", { key: foldKey(mutation.name) }))[0] ?? null;
-		} catch {
-			current = null; // an unparseable zone name — the validate leaf refuses it
+			key = foldKey(mutation.name);
+		} catch (err) {
+			if (!isNameParseFailure(err)) throw err;
+			key = null; // an unparseable zone name — the validate leaf refuses it
 		}
+		if (key !== null) current = (await self.host.records.find("zone", { key }))[0] ?? null;
 	}
 
 	// The write's fields: the mutation IS the value — what the caller named, merged onto the record as it stands (the
