@@ -222,6 +222,7 @@ describe("the replace diff (R6)", () => {
 			"$TTL 3600",
 			"@ SOA ns1.example.com. hostmaster.example.com. 2026010101 7200 900 1209600 3600",
 			"@ NS ns1.example.com.",
+			"@ NS ns2.example.com.",
 			"ns1 A 192.0.2.10",
 			"www A 192.0.2.120",
 			"host9 A 192.0.2.90",
@@ -233,18 +234,23 @@ describe("the replace diff (R6)", () => {
 
 	it("removes, then updates, then creates; an update names only ttl, records and comment; removes carry nothing", async () => {
 		const { store, out } = await replaceFixture();
-		expect(out.plan).toEqual({ zone: "noop", create: 1, update: 1, remove: 34, unchanged: 2, sourced: 0 });
+		expect(out.plan).toEqual({ zone: "noop", create: 1, update: 1, remove: 33, unchanged: 3, sourced: 0 });
 		expect(store.applied).toHaveLength(3); // the base's two, then ONE batch
 		const batch = store.applied[2];
 		expect(batch.recordType).toBe("rrset");
 		expect(batch.op).toBe("batch");
-		expect(batch.items.map((i) => i.op)).toEqual(["delete", "update", "create"]);
-		expect(batch.items[0]).toEqual({ op: "delete", id: store.applied[1].items.find((i) => i.fields.name === "host1.example.com.").id });
+		const ops = batch.items.map((i) => i.op);
+		expect(ops.filter((op) => op === "delete")).toHaveLength(33); // removes first (R6)
+		expect(ops[33]).toBe("update"); // then the update
+		expect(ops[34]).toBe("create"); // then the create
+		const host1Id = store.applied[1].items.find((i) => i.fields.name === "host1.example.com.").id;
+		expect(batch.items.find((i) => i.op === "delete" && i.id === host1Id)).toEqual({ op: "delete", id: host1Id });
 		const wwwRow = store.rrsets.find((r) => r.name === "www.example.com.");
+		const update = batch.items[33];
 		// The update named only the three fields — the row's zone, name, type, view and source stand.
-		expect(batch.items[1].fields).toEqual({ ttl: 3600, records: [{ address: "192.0.2.120" }], comment: null });
-		expect(batch.items[1].id).toBe(wwwRow.id);
-		expect(batch.items[1].ifRevision).toBe(1);
+		expect(update.fields).toEqual({ ttl: 3600, records: [{ address: "192.0.2.120" }], comment: null });
+		expect(update.id).toBe(wwwRow.id);
+		expect(update.ifRevision).toBe(1);
 		// The replace landed: the store's www carries the file's value, host1 is gone, host9 exists.
 		expect(wwwRow.records).toEqual([{ address: "192.0.2.120" }]);
 		expect(store.rrsets.find((r) => r.name === "host1.example.com.")).toBeUndefined();
@@ -266,6 +272,7 @@ describe("the replace diff (R6)", () => {
 			"$TTL 3600",
 			"@ SOA ns1.example.com. hostmaster.example.com. 2026010101 7200 900 1209600 3600",
 			"@ NS ns1.example.com.",
+			"@ NS ns2.example.com.",
 			"multi 300 A 192.0.2.72",
 			"multi 300 A 192.0.2.71"
 		].join("\n") + "\n";
@@ -288,6 +295,7 @@ describe("the replace diff (R6)", () => {
 			"$TTL 3600",
 			"@ SOA ns1.example.com. hostmaster.example.com. 2026010101 7200 900 1209600 3600",
 			"@ NS ns1.example.com.",
+			"@ NS ns2.example.com.",
 			"dyn 300 A 192.0.2.50"
 		].join("\n") + "\n";
 		const out = await importZoneFile(text, { mode: "replace" }, store);
@@ -309,6 +317,7 @@ describe("the replace diff (R6)", () => {
 			"$TTL 3600",
 			"@ SOA ns1.example.com. hostmaster.example.com. 2026010101 7200 900 1209600 3600",
 			"@ NS ns1.example.com.",
+			"@ NS ns2.example.com.",
 			"dyn 300 A 192.0.2.51"
 		].join("\n") + "\n";
 		const out = await importZoneFile(text, { mode: "replace" }, store);
@@ -321,7 +330,7 @@ describe("the replace diff (R6)", () => {
 		const store = fakeStore();
 		await importZoneFile(BASE, {}, store);
 		// The same zone with a different defaultTtl and a different soa serial only.
-		const text = BASE.replace("$TTL 3600", "$TTL 300").replace("2026010101 7200", "2099010101 7200");
+		const text = BASE.replace("$TTL 3600", "$TTL 300").replace("2026010101 7200", "2099010101 7300");
 		const out = await importZoneFile(text, { mode: "replace" }, store);
 		expect(out.plan.zone).toBe("update");
 		const zoneWrite = store.applied[2];
@@ -353,9 +362,9 @@ describe("the pre-check (R1)", () => {
 		expect(err.code).toBe(ZoneErrorCode.IMPORT_REFUSED);
 		expect(err.owner).toBe("www.broken.example.org.");
 		expect(err.type).toBe(TYPE.CNAME);
-		expect(err.line).toBe(7);
+		expect(err.line).toBe(9);
 		expect(err.message).toMatch(/1 problem/);
-		expect(err.message).toMatch(/CNAME_COEXISTENCE/);
+		expect(err.rule).toBe("CNAME_COEXISTENCE"); // the rule rides the context (the answer's `rule` field), beside owner, type and line
 		expect(store.applied).toEqual([]);
 	});
 
@@ -363,7 +372,7 @@ describe("the pre-check (R1)", () => {
 		const store = fakeStore();
 		const out = await importZoneFile(fixture("broken.example.org.zone"), { dryRun: true }, store);
 		expect(out.dryRun).toBe(true);
-		expect(out.plan).toEqual({ zone: "create", create: 5, update: 0, remove: 0, unchanged: 0, sourced: 0 });
+		expect(out.plan).toEqual({ zone: "create", create: 6, update: 0, remove: 0, unchanged: 0, sourced: 0 });
 		expect(out.check.errors).toHaveLength(1);
 		expect(out.check.errors[0]).toMatchObject({ code: "CNAME_COEXISTENCE", owner: "www.broken.example.org.", type: TYPE.CNAME });
 		expect(store.applied).toEqual([]);

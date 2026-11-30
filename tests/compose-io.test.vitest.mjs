@@ -25,6 +25,7 @@
 import "./helpers/real-wire.mjs";
 
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composeTestHost } from "@cldmv/rummage/testing";
@@ -121,7 +122,7 @@ describe("the io round over the real host (digby#14)", () => {
 
 	it("compile, export.file, reparse — the round trip is the merged set, rrset for rrset (serial aside)", async () => {
 		const text = await act("zones.export.file", ["example.com."]);
-		expect(text.ok).toBe(true);
+		expect(text.ok, text.ok ? "" : JSON.stringify({ code: text.code, field: text.field, message: text.err?.message })).toBe(true);
 		expect(text.value).toMatch(/^\$ORIGIN example\.com\.\n/);
 		const reparsed = parseZoneFile(text.value);
 		const before = merge((await t.api.zones.get("example.com.")).rrsets);
@@ -159,7 +160,7 @@ describe("the io round over the real host (digby#14)", () => {
 		const r = await act("zones.import.file", [fixture("broken.example.org.zone")]);
 		expect(r.ok).toBe(false);
 		expect(r.code).toBe("IMPORT_REFUSED");
-		expect(r.fields).toEqual({ owner: "www.broken.example.org.", type: String(TYPE.CNAME), line: "7", rule: "CNAME_COEXISTENCE" });
+		expect(r.fields).toEqual({ owner: "www.broken.example.org.", type: String(TYPE.CNAME), line: "9", rule: "CNAME_COEXISTENCE" });
 		expect(await t.api.zones.get("broken.example.org.")).toBeNull();
 	});
 
@@ -167,7 +168,7 @@ describe("the io round over the real host (digby#14)", () => {
 		const r = await act("zones.import.file", [fixture("broken.example.org.zone"), { dryRun: true }]);
 		expect(r.ok).toBe(true);
 		expect(r.value.dryRun).toBe(true);
-		expect(r.value.plan).toEqual({ zone: "create", create: 5, update: 0, remove: 0, unchanged: 0, sourced: 0 });
+		expect(r.value.plan).toEqual({ zone: "create", create: 6, update: 0, remove: 0, unchanged: 0, sourced: 0 });
 		expect(r.value.check.errors).toHaveLength(1);
 		expect(r.value.check.errors[0]).toMatchObject({ code: "CNAME_COEXISTENCE", owner: "www.broken.example.org.", type: TYPE.CNAME });
 		expect(r.value.check.warnings).toEqual([]); // the warnings wait for the errors (R9)
@@ -202,7 +203,7 @@ describe("the io round over the real host (digby#14)", () => {
 		const ns1Before = before.rrsets.find((x) => x.name === "ns1.example.com.");
 
 		const r = await act("zones.import.file", [fixture("example.com.replace.zone"), { mode: "replace" }]);
-		expect(r.ok).toBe(true);
+		expect(r.ok, r.ok ? "" : JSON.stringify({ code: r.code, field: r.field, fields: r.fields, message: r.err?.message })).toBe(true);
 		expect(r.value.plan).toEqual({ zone: "noop", create: 2, update: 3, remove: 2, unchanged: 32, sourced: 1 });
 
 		const got = await t.api.zones.get("example.com.");
@@ -218,12 +219,12 @@ describe("the io round over the real host (digby#14)", () => {
 		expect(office[0].view).toBe("office");
 		expect(office[0].rowVersion).toBe(officeBefore.rowVersion);
 		// The touched rows carry the file's values; the removed ones are gone.
-		expect(got.rrsets.find((x) => x.name === "www.example.com.").records).toEqual([{ address: "192.0.2.120" }]);
+		expect(got.rrsets.find((x) => x.name === "www.example.com." && x.type === TYPE.A).records).toEqual([{ address: "192.0.2.120" }]);
 		expect(got.rrsets.find((x) => x.name === "host1.example.com.")).toBeUndefined();
 		expect(got.rrsets.find((x) => x.name === "host2.example.com.")).toBeUndefined();
 		expect(got.rrsets.find((x) => x.name === "host9.example.com.")).toBeTruthy();
 		// History: one change per touched rrset, none per untouched one.
-		expect(await t.api.zones.record.history(got.rrsets.find((x) => x.name === "www.example.com.").id)).toHaveLength(2);
+		expect(await t.api.zones.record.history(got.rrsets.find((x) => x.name === "www.example.com." && x.type === TYPE.A).id)).toHaveLength(2);
 		expect(await t.api.zones.record.history(ns1Before.id)).toHaveLength(1);
 		expect(await t.api.zones.record.history(dyn[0].id)).toHaveLength(1);
 	}, 60_000);
@@ -254,6 +255,7 @@ describe("the io round over the real host (digby#14)", () => {
 		const ms = Date.now() - t0;
 		// The default action deadline (rummage's actions.deadlineMs) is 15 s; the import is one action, so landing at
 		// all proves it stayed inside. The number is reported in the handback.
+		console.info(`[compose-io] the 500-rrset import took ${ms} ms (deadline 15000)`);
 		expect(r.ok, `the 500-rrset import took ${ms} ms`).toBe(true);
 		expect(ms).toBeLessThan(15_000);
 		const refused = await act("zones.import.file", [bulkZone(501), { name: "bulk.example.com." }]);

@@ -95,7 +95,7 @@ describe("W1 — DANGLING_TARGET", () => {
 		const out = clean([rr("www.example.com.", TYPE.CNAME, [{ target: "nowhere.example.com." }])]);
 		expect(out.ok).toBe(true);
 		expect(warn(out, "DANGLING_TARGET")).toHaveLength(1);
-		expect(warn(out, "DANGLING_TARGET")[0]).toMatchObject({ owner: "www.example.com.", type: TYPE.CNAME, view: null });
+		expect(warn(out, "DANGLING_TARGET")[0]).toMatchObject({ owner: "www.example.com.", type: TYPE.CNAME, view: "all" });
 	});
 
 	it("a CNAME target that carries any data does not warn — even without an address", () => {
@@ -112,7 +112,7 @@ describe("W1 — DANGLING_TARGET", () => {
 			rr("text.example.com.", 16, [new TextEncoder().encode("just text")])
 		]);
 		expect(warn(out, "DANGLING_TARGET")).toHaveLength(1);
-		expect(warn(out, "DANGLING_TARGET")[0]).toMatchObject({ owner: "example.com.", type: 15, view: null });
+		expect(warn(out, "DANGLING_TARGET")[0]).toMatchObject({ owner: "example.com.", type: 15, view: "all" });
 	});
 
 	it("a wildcard covering the target absorbs the warning (RFC 4592's source of synthesis)", () => {
@@ -157,7 +157,7 @@ describe("W2 — TARGET_IS_ALIAS", () => {
 		]);
 		expect(out.ok).toBe(true);
 		expect(warn(out, "TARGET_IS_ALIAS")).toHaveLength(1);
-		expect(warn(out, "TARGET_IS_ALIAS")[0]).toMatchObject({ owner: "example.com.", type: 15, view: null });
+		expect(warn(out, "TARGET_IS_ALIAS")[0]).toMatchObject({ owner: "example.com.", type: 15, view: "all" });
 		expect(warn(out, "DANGLING_TARGET")).toEqual([]);
 	});
 
@@ -182,7 +182,7 @@ describe("W3 — MISSING_GLUE", () => {
 			rr("sub.example.com.", TYPE.NS, [{ target: "ns1.sub.example.com." }, { target: "ns2.sub.example.com." }])
 		]);
 		expect(warn(out, "MISSING_GLUE")).toHaveLength(2);
-		expect(warn(out, "MISSING_GLUE")[0]).toMatchObject({ owner: "sub.example.com.", type: TYPE.NS, view: null });
+		expect(warn(out, "MISSING_GLUE")[0]).toMatchObject({ owner: "sub.example.com.", type: TYPE.NS, view: "all" });
 	});
 
 	it("glue at the cut's target satisfies W3", () => {

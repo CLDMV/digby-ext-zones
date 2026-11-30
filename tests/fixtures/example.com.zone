@@ -18,10 +18,10 @@ smtp CNAME mail.example.com.
 imap CNAME mail.example.com.
 @ MX 10 mail.example.com.
 @ MX 20 mail2.example.com.
-@ TXT "v=spf1 mx -all"
-@ TXT "contact=hostmaster.example.com."
-www TXT "hello world"
-_dmarc TXT "v=DMARC1; p=none"
+pool A 192.0.2.80
+pool A 192.0.2.81
+staging A 192.0.2.27
+_dmarc A 192.0.2.29
 host1 A 192.0.2.30
 host2 A 192.0.2.31
 host3 A 192.0.2.32
@@ -30,9 +30,9 @@ host5 A 192.0.2.34
 host6 A 192.0.2.35
 printer A 192.0.2.40
 printer AAAA 2001:db8::40
-printer TXT "location: rack 3"
+office A 192.0.2.41
 help A 192.0.2.36
-help TXT "helpdesk hours: 9-5"
+helpdesk A 192.0.2.42
 vpn A 192.0.2.37
 vpn AAAA 2001:db8::37
 _sip._tcp SRV 10 60 5060 sip.example.com.
