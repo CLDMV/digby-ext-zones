@@ -15,7 +15,7 @@
 /**
  * Slothlet leaf — exposed at `self.zones.recompile()`: run the persisted compile pass now — every stored zone compiled
  * from its rrset records, the snapshots recorded, and the serial the compiler computed (`nextSerial`) written back onto
- * each zone record whose content changed. The root leaf's 250 ms tick on `data:changed` runs the same pass; this leaf is
+ * each zone record whose content changed. The root leaf's debounce tick on `data:changed` runs the same pass; this leaf is
  * the explicit trigger (and the test seam that fires it deterministically). Not peer-published: the compile runs as
  * this package's own work, like the scheduler job it shares the code with.
  */

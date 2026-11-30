@@ -21,10 +21,14 @@ import { foldKey } from "../../lib/compiler.mjs";
 import { compileAll } from "../../lib/compile-run.mjs";
 import { clearSnapshots } from "../../lib/state.mjs";
 
-/** The compile cadence: a burst of record writes coalesces into the next tick, and steady writes compile every
- * interval — the tick is a fixed 250 ms poll AND the change's maximum wait, so a quiet stretch never delays a compile
- * past one tick (the r2 review's S5; named for what it is, the r2 review's nit). */
-const DEBOUNCE_MS = 250;
+/** The compile cadence (the r4 review's M11): the tick is a real DEBOUNCE with a maximum wait — a dirty zone compiles
+ * once it has been quiet for `QUIET_MS`, and no later than `MAX_WAIT_MS` after its first unserved mark,
+ * even under constant writes. So a sustained import compiles a zone at most once every 5 s (one serial bump, one zone
+ * version, one push to the org), not once per 250 ms poll. */
+const QUIET_MS = 250;
+/** The debounce's maximum wait: how long after a zone's first UNSERVED mark its compile may still be held off, quiet
+ * or not — a sustained import cannot starve a compile past this. */
+const MAX_WAIT_MS = 5000;
 /** How long a failed pass waits before the tick retries it — at most one retry every 5 s while it keeps failing
  * (the r3 review's S-new-5; the dirty zones stay dirty, so the retry needs no new record write). */
 const RETRY_MS = 5000;
@@ -34,16 +38,18 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
 
 /**
  * The tick the changed job runs: one pass when something changed — ONLY the zones the change announcements named
- * (the r3 review's M7.6; the full pass stays the authority at boot and on `recompile`) — nothing otherwise. The dirty
- * state is cleared only when a pass SUCCEEDS: a pass that rejects (a store not ready, an apply that throws) stays
- * dirty and is retried by the next tick, at most one retry every {@link RETRY_MS} while it keeps failing, the failure
- * logged (the r3 review's S-new-5 — the old tick cleared the flag first, so a failed pass waited for the next record
- * write). A zone the pass REPORTS (an incomplete one, `ok: false`) is not a rejection: the pass ran, the zone's next
- * record write re-marks it.
+ * (the r3 review's M7.6; the full pass stays the authority at boot and on `recompile`) — and only when the DEBOUNCE
+ * says so (the r4 review's M11): a dirty zone compiles once it has been quiet for `QUIET_MS`, and no later than
+ * `MAX_WAIT_MS` after its first UNSERVED mark — so a burst of writes coalesces into one compile a quiet 250 ms
+ * later, and a sustained import cannot compile more often than once every 5 s. The dirty state is cleared only when a
+ * pass SUCCEEDS: a pass that rejects (a store not ready, an apply that throws) stays dirty and is retried by the next
+ * tick, at most one retry every `RETRY_MS` while it keeps failing, the failure logged (the r3 review's S-new-5 —
+ * the old tick cleared the flag first, so a failed pass waited for the next record write). A zone the pass REPORTS
+ * (an incomplete one, `ok: false`) is not a rejection: the pass ran, the zone's next record write re-marks it.
  *
  * The zone keys arrive from the data:changed listener — {@link compileTick.markDirty}, which records the changed
  * row's zone key — and a pass the announcements name nothing for (the boot tick's) compiles everything. Exported for
- * the unit suite (the retry and backoff shape is lib-adjacent and the root leaf is the one place it lives); activate
+ * the unit suite (the debounce and retry shape is lib-adjacent and the root leaf is the one place it lives); activate
  * is the only production caller.
  *
  * @param {{ run(zones?: string[]): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number }} deps - `run`
@@ -53,27 +59,40 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
  *   promise (a no-op tick a resolved one)
  */
 export function compileTick({ run, readRow, log = (message) => void (console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`), now = () => Date.now() } = {}) {
-	const dirty = { all: true, zones: new Set(), retryAfter: 0 };
+	const dirty = { all: true, zones: new Set(), retryAfter: 0, firstMark: null, lastMark: 0 };
 	return {
 		tick() {
-			// A no-op tick (nothing dirty, or the backoff holding the retry off) still answers a resolved promise, so
-			// every caller chains the same way.
+			// A no-op tick (nothing dirty, the backoff holding the retry off, or the debounce holding the compile
+			// until the writes go quiet) still answers a resolved promise, so every caller chains the same way.
 			if (!dirty.all && dirty.zones.size === 0) return Promise.resolve();
 			if (dirty.retryAfter && now() < dirty.retryAfter) return Promise.resolve(); // backing off — the next tick past 5 s retries
+			// THE DEBOUNCE (the r4 review's M11): hold the compile while the writes have not been quiet for
+			// `QUIET_MS` — unless the first UNSERVED mark is `MAX_WAIT_MS` old, the maximum wait. The
+			// boot state (no mark yet) runs at once.
+			if (dirty.firstMark !== null) {
+				const t = now();
+				const quiet = t - dirty.lastMark >= QUIET_MS;
+				const waited = t - dirty.firstMark >= MAX_WAIT_MS;
+				if (!quiet && !waited) return Promise.resolve();
+			}
 			const all = dirty.all;
 			const zones = [...dirty.zones];
 			dirty.all = false;
 			dirty.zones.clear();
+			// The marks this pass serves are served: a mark landing DURING the pass starts a fresh window.
+			dirty.firstMark = null;
 			return run(all ? undefined : zones).then(
 				() => {
 					dirty.retryAfter = 0;
 				},
 				(err) => {
 					// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
-					// for one interval.
+					// for one interval. The debounce window resets with it — the next tick past the backoff retries
+					// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
 					dirty.all = dirty.all || all;
 					for (const key of zones) dirty.zones.add(key);
 					dirty.retryAfter = now() + RETRY_MS;
+					dirty.firstMark = null;
 					log(`the compile pass failed; it stays dirty and the next tick retries it: ${err?.message ?? String(err)}`);
 				}
 			);
@@ -81,9 +100,17 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 		// The data:changed listener: the frame is content-free ({ type, scopeId, ids? }), so the changed row's zone key
 		// is read from the store — one `records.get` per id, the tombstone included (a removed zone's own frame names
 		// its id, and the sweep must run for it). A row that cannot be read marks everything dirty — a missed zone key
-		// must not become a missed compile.
+		// must not become a missed compile. The frame's arrival stamps the debounce window (the r4 review's M11):
+		// quiet is measured from the last mark, the maximum wait from the first UNSERVED one.
 		markDirty(frame) {
 			if (frame?.type !== "zone" && frame?.type !== "rrset") return;
+			const t = now();
+			if (dirty.firstMark === null) {
+				dirty.firstMark = t;
+				dirty.lastMark = t;
+			} else {
+				dirty.lastMark = t;
+			}
 			const ids = Array.isArray(frame.ids) && frame.ids.length > 0 ? frame.ids : null;
 			if (!ids) {
 				dirty.all = true;
@@ -178,20 +205,25 @@ export function activate(context) {
 	// a signed-in caller cannot write the serial (the zone record's own rule admits only this package's uncalled
 	// server work — that was the r1 review's swallowed `SERIAL_SERVER_WRITTEN`). Activate runs with no verified
 	// caller, so both jobs are this package's own server work forever, and the listener below only marks the changed
-	// zones dirty. The changed job is an `every` tick — the fixed 250 ms poll AND the change's maximum wait (a burst
-	// coalesces into the next tick; a quiet stretch never delays the compile past one interval, the r2 review's S5) —
+	// zones dirty. The changed job is an `every` tick — the fixed 250 ms poll behind the tick's real debounce (the r4
+	// review's M11: a dirty zone compiles once the writes have been quiet for `QUIET_MS`, and no later than
+	// `MAX_WAIT_MS` after its first unserved mark, so a sustained import compiles at most once every 5 s) —
 	// and the boot job is the first tick, so the snapshots a consumer reads exist without a first write. Everything
 	// the jobs and the listener touch is captured here at entry — `self` is in-call-only, a stored closure has none.
 	clearSnapshots();
 	const recordsQuery = self.host.records.query;
+	const recordsFind = self.host.records.find;
 	const recordsApply = self.host.records.apply;
 	const recordsGet = self.host.records.get;
 	const schedulerEvery = self.host.scheduler.every;
 	const schedulerOnce = self.host.scheduler.once;
-	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones.
+	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones,
+	// whose rows the pass reads by the stored folded `zone` field through the keyed read (the r4 review's M11) —
+	// never a full read of the rrset table per tick.
 	const run = (zones) =>
 		compileAll({
 			query: (type) => recordsQuery(type),
+			find: (type, filter) => recordsFind(type, filter),
 			apply: (mutation) => recordsApply(mutation),
 			...(zones ? { zones } : {})
 		});
@@ -202,7 +234,7 @@ export function activate(context) {
 		run,
 		readRow: (type, id) => recordsGet(type, id)
 	});
-	_changedJob = schedulerEvery(DEBOUNCE_MS, tickState.tick, { name: CHANGED_JOB });
+	_changedJob = schedulerEvery(QUIET_MS, tickState.tick, { name: CHANGED_JOB });
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });
 	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
 	// `data:changed` goes out on (emitHost: the ext-host's own listeners hear every emit whatever its addressee).

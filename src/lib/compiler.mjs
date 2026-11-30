@@ -56,12 +56,18 @@ function glueTypes() {
  * @param {object} zone - the zone value (#14): `name`, `kind`, `views[]`, `soa`, `serialPolicy`, `defaultTtl`, `disabled`, ...
  * @param {object[]} rrsets - the rrset values belonging to this zone (#14)
  * @param {object|null} [previous] - the previous snapshot for this zone, or null on first compile
- * @param {{ now?: Date|number }} [options] - `now` pins the clock for the `date` serial policy (tests); default the real clock
- * @returns {object} the frozen snapshot (shape in docs/snapshot.md)
+ * @param {{ now?: Date|number, preview?: boolean }} [options] - `now` pins the clock for the `date` serial policy
+ *   (tests); default the real clock. `preview: true` (the r4 review's M8) relaxes ONLY the completeness checks — a
+ *   missing apex SOA compiles against the stand-in SOA, the apex NS is required in NO view, and a secondary whose
+ *   transfer has not brought its SOA is not refused — so a WRITE can be validated against a zone that is still being
+ *   built, while every content, kind and shape rule still runs in every view. The served compile (the pass) never
+ *   passes it.
+ * @returns {object} the frozen snapshot (shape in docs/snapshot.md); a preview returns the compiled views for discard
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
 export function compileZone(zone, rrsets, previous, options = {}) {
 	const now = options.now instanceof Date ? options.now : typeof options.now === "number" ? new Date(options.now) : new Date();
+	const preview = options.preview === true;
 	validateZone(zone);
 
 	const zoneLabels = parseOwner(zone.name, { zone: zone.name });
@@ -110,17 +116,28 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// An ENABLED secondary that has not been transferred (no SOA yet) is not served: the compile reports
 	// NOT_TRANSFERRED and the pass leaves the zone's last good snapshot standing. Enabling it is not a write refusal
 	// (the record rules admit it); the transfer brings the SOA, and from then on the zone compiles like a primary.
-	if (zone.kind === "secondary" && !(zone.soa && typeof zone.soa === "object")) {
+	// A PREVIEW never refuses it (the r4 review's M8): the write runs every per-view content rule against the stand-in
+	// SOA instead, so a coexistence hiding behind the transfer gate is refused at the write that creates it.
+	if (zone.kind === "secondary" && !(zone.soa && typeof zone.soa === "object") && !preview) {
 		refuse(ZoneErrorCode.NOT_TRANSFERRED, `zone "${zone.name}" is a secondary whose transfer has not brought its soa yet — nothing is served until then`, { zone: zone.name });
 	}
 
 	if (!zone.soa || typeof zone.soa !== "object") {
-		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
+		if (!preview) refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
 	}
 
 	// The synthesized apex SOA, one frozen object shared by every view (the zone value owns the SOA; an rrset never carries
-	// one — SOA-typed rrsets on input are ignored).
-	const soa = { ttl: ttlOf(zone), records: [zone.soa], source: "manual", comment: null };
+	// one — SOA-typed rrsets on input are ignored). A preview of a zone whose SOA has not landed yet carries the
+	// stand-in (a null record) — the completeness refusal is relaxed, the apex node is not: CNAME_AT_APEX still fires.
+	const soa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
+
+	// A PREVIEW runs every per-view content rule with the apex NS required in NO view (the r4 review's M8): the
+	// snapshot itself is discarded — the verdict is the refusals — so the early return skips the serial bookkeeping.
+	if (preview) {
+		const previewViews = {};
+		for (const view of viewNames) previewViews[view] = compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs: false });
+		return { views: previewViews };
+	}
 
 	const views = {};
 	for (const view of viewNames) views[view] = compileView(zone, zoneKey, view, rrsetList, soa);
@@ -208,6 +225,27 @@ export function validateZone(zone) {
 	if ((zone.kind === "forward" || zone.kind === "stub") && zone.soa !== undefined && zone.soa !== null) {
 		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no soa — its snapshot has none`, { zone: zone.name, field: "soa" });
 	}
+	// THE BLOCKS A KIND USES (the r4 review's nit): a zone carries only the block(s) its kind uses — a `secondary`
+	// block on a primary or forward zone, a `forward` block on anything but a forward zone, is leftover shape from
+	// another kind, refused on the field it names. A kind change drops the old block in the same write: the merged
+	// value is what is ruled here, so the write itself must carry the drop (the block field set to null).
+	if (zone.secondary !== undefined && zone.secondary !== null && zone.kind !== "secondary" && zone.kind !== "stub") {
+		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no secondary block — drop it with the kind change`, { zone: zone.name, field: "secondary" });
+	}
+	if (zone.forward !== undefined && zone.forward !== null && zone.kind !== "forward") {
+		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no forward block — drop it with the kind change`, { zone: zone.name, field: "forward" });
+	}
+	// `forward.views` narrows the covered views (the Q4 decision): it names views the zone itself lists — so a
+	// viewless zone accepts only an EMPTY one (the r4 review's nit), and the rule runs whatever `disabled` says (the
+	// shapes are ruled in both states; the enabling write is not the first refusal).
+	if (zone.kind === "forward" && Array.isArray(zone.forward?.views) && zone.forward.views.length > 0) {
+		const listed = Array.isArray(zone.views) && zone.views.length > 0 ? zone.views : [];
+		for (const v of zone.forward.views) {
+			if (!listed.includes(v)) {
+				refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names "${v}", which the zone does not list${listed.length === 0 ? " (the zone has no views)" : ` (its views: ${listed.join(", ")})`}`, { zone: zone.name, view: v });
+			}
+		}
+	}
 }
 
 /**
@@ -219,12 +257,17 @@ export function validateZone(zone) {
  */
 export function isForwarderAddress(value) {
 	if (typeof value !== "string" || value.length === 0) return false;
+	// An IPv6 ZONE ID (`fe80::1%eth0`) is not a dialable literal here — the interface is a property of the dialing
+	// host, not of the forwarder (the r4 review's nit).
+	if (value.includes("%")) return false;
 	let host = value;
 	let port = null;
 	if (value.startsWith("[")) {
 		const close = value.indexOf("]");
 		if (close === -1) return false;
 		host = value.slice(1, close);
+		// The brackets are the IPv6 literal's spelling — a bracketed IPv4 (`[1.2.3.4]:53`) is refused (the r4 review's nit).
+		if (isIP(host) !== 6) return false;
 		const rest = value.slice(close + 1);
 		if (rest !== "" && !rest.startsWith(":")) return false;
 		port = rest === "" ? null : rest.slice(1);
@@ -789,6 +832,18 @@ function canon(v) {
  * @returns {object}
  */
 function disabledSnapshot(zone, previous, now) {
+	// A forward or stub zone owns NO serial (the Q4 decision — the r4 review's should-fix 1): its disabled snapshot
+	// carries none either, whatever the record's stored serial says, so the pass writes its fingerprint only and the
+	// snapshot keeps the forwarding shape's surface (no serial, no soa, no defaultTtl).
+	if (zone.kind === "forward" || zone.kind === "stub") {
+		return deepFreeze({
+			zone: zone.name,
+			kind: zone.kind,
+			disabled: true,
+			views: {},
+			fingerprint: zoneFingerprint({})
+		});
+	}
 	const prev = previous && typeof previous.serial === "number" ? previous.serial : null;
 	const serial = prev ?? baseSerial(zone.serialPolicy ?? "date", now);
 	return deepFreeze({

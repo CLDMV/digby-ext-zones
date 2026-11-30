@@ -18,11 +18,14 @@
  * (`src/api/records/<type>/validate.mjs`) run these functions. The DNS rules (CNAME exclusivity per view, the wildcard
  * rules, the owner/view/ttl/source shapes) are NOT restated here: a write is validated by compiling the zone with the
  * mutation applied (`previewZone`) — the compiler (`src/lib/compiler.mjs`) is the one source of truth, and the merged
- * per-view data it computes is exactly what the server will serve. The apex NS is the one compile refusal a write
- * allows through (a zone is built record by record; the completeness rule stays the compile's). What this file adds on
- * top of the compiler are the record-model rules the compiler cannot see: the source write rules (`by.module`), the
- * server-written serial, the SOA that lives on the zone value, the no-rename rule, and the normalization (rdata parsed
- * by the codec's presentation parser, the derived unique `key` and `owner`).
+ * per-view data it computes is exactly what the server will serve. The preview compiles in the compiler's PREVIEW mode
+ * (the r4 review's M8): the completeness checks are relaxed, never swallowed — every per-view content rule runs in
+ * every view against the stand-in SOA, so the COMPLETENESS refusals (the apex NS, a secondary's NOT_TRANSFERRED) are
+ * the ones a write allows through (a zone is built record by record; the completeness rules stay the served compile's).
+ * What this file adds on top of the compiler are the record-model rules the compiler cannot see: the source write
+ * rules (`by.module`), the server-written serial, the SOA that lives on the zone value, the no-rename rule, the
+ * rrset's own immovable zone (the r4 review's M10), and the normalization (rdata parsed by the codec's presentation
+ * parser, the derived unique `key` and `owner`).
  *
  * The functions are PURE over injected store accessors (`zoneOf`, `rrsetsOf`) so the unit suite runs them with no host;
  * the validate leaves wire the accessors to `self.host.records.query`. Every refusal is a `ZoneError` — the validate
@@ -82,7 +85,8 @@ const ANSWER_FIELD = Object.freeze({
 	CNAME_AT_APEX: "name",
 	CNAME_COEXISTENCE: "name",
 	CNAME_MULTIPLE: "records",
-	BAD_PRESENTATION: "records"
+	BAD_PRESENTATION: "records",
+	ZONE_IMMUTABLE: "zone"
 });
 
 /**
@@ -121,26 +125,21 @@ export function zoneValueOf(row) {
 
 /**
  * The compile PREVIEW a record write is validated by: compile the zone (with the write applied) through the compiler —
- * the one source of truth for the DNS rules — and let its refusal speak. The ONE compile refusal a write allows
- * through is the apex NS (`APEX_NS_REQUIRED`): a zone is built record by record, so a zone without its NS yet is
- * incomplete, not invalid; the compile enforces the rule when the zone is served, and the persisted compile pass
- * reports the zone as skipped until then.
+ * the one source of truth for the DNS rules — in its PREVIEW mode (the r4 review's M8) and let its refusal speak.
+ * Preview mode relaxes ONLY the completeness checks — a missing apex SOA compiles against the stand-in, the apex NS
+ * is required in no view, a secondary whose transfer has not brought its SOA is not refused — so every per-view
+ * content rule RUNS in every view, whatever the zone is missing: a write is refused for what it breaks, never for
+ * what the zone is still waiting for (the compile enforces the completeness rules when the zone is served, and the
+ * persisted compile pass reports the zone as skipped until then). Nothing else is relaxed — every content, kind and
+ * shape rule refuses the write exactly as the served compile would.
  *
  * @param {object} zoneValue - the zone value (see {@link zoneValueOf})
  * @param {object[]} rrsets - the zone's rrsets with the write applied
- * @throws {import("./errors.mjs").ZoneError} on any refusal but the COMPLETENESS ones (the apex NS, and a secondary's
- *   NOT_TRANSFERRED — the Q4 decision's transfer gate)
+ * @throws {import("./errors.mjs").ZoneError} on any refusal the compiler raises against the write; the COMPLETENESS
+ *   codes (the apex NS, and a secondary's NOT_TRANSFERRED — the Q4 decision's transfer gate) are never raised here
  */
 export function previewZone(zoneValue, rrsets) {
-	try {
-		compileZone(zoneValue, rrsets ?? [], null);
-	} catch (err) {
-		// The COMPLETENESS rules a WRITE allows through (a zone is built record by record; the compile enforces them
-		// when the zone is served): the apex NS, and — the Q4 decision — a secondary whose transfer has not brought
-		// its SOA yet. Everything else refuses the write exactly as the compile would.
-		if (err instanceof ZoneError && (err.code === ZoneErrorCode.APEX_NS_REQUIRED || err.code === ZoneErrorCode.NOT_TRANSFERRED)) return;
-		throw err;
-	}
+	compileZone(zoneValue, rrsets ?? [], null, { preview: true });
 }
 
 /**
@@ -265,8 +264,10 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
  * @param {object} mutation - the record mutation
  * @param {object|null} current - the record as it stands (flattened), null on a create
  * @param {{ caller: object|null, module: string|null }} by - who writes
- * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[] }} [deps] - store accessors;
- *   both turn on their checks (zone existence, the compile preview)
+ * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[] }} [deps] - store
+ *   accessors; `zoneOf`/`rrsetsOf` turn on their checks (zone existence, the compile preview) and `priorRowsOf` — the
+ *   departing owner's rows, the leaf's second keyed read — turns on the rename's departing-group preview (the r4
+ *   review's M9; a delete needs no second read, the write's own owner read IS the departing group)
  * @returns {{ fields: object }|undefined} the normalized fields, or `undefined` for a delete
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -351,33 +352,52 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		}
 		merged.zone = out.zone;
 	}
-	// RULE (the zone must exist): an rrset belongs to a stored zone. A DELETE is exempt — an orphaned rrset (its zone
-	// was removed; a remove never cascades) can be deleted, never updated (the r2 review's S7).
+	// RULE (an rrset's zone cannot change, the r4 review's M10): an update whose zone differs from the stored row's
+	// (after folding) is refused ZONE_IMMUTABLE, the same way a zone is not renamed — the old zone would keep serving
+	// the record, because the change frame names only the NEW zone and the pass would never recompile the old one. To
+	// move a record: delete it and create it in the new zone.
+	if (!isDelete && current && out.zone !== undefined && typeof current.zone === "string") {
+		let storedZone = null;
+		try {
+			storedZone = foldKey(current.zone);
+		} catch {
+			storedZone = null; // an unreadable stored zone: nothing to compare against, the other rules speak
+		}
+		if (storedZone !== null && out.zone !== storedZone) {
+			refuse(ZoneErrorCode.ZONE_IMMUTABLE, `the rrset "${merged.name}" is not moved between zones — delete it and create it in the new zone`, { zone: merged.zone, owner: merged.name, field: "zone" });
+		}
+	}
+	// The zone the previews compile against: an rrset belongs to a stored zone — a DELETE is exempt from the existence
+	// rule (an orphaned rrset — its zone was removed; a remove never cascades — can be deleted, never updated, the r2
+	// review's S7), but the delete's own departing-group preview (the r4 review's M9) still runs when the zone stands.
 	let zone = null;
 	if (!isDelete) {
 		zone = typeof deps.zoneOf === "function" ? deps.zoneOf(merged.zone) : null;
 		if (typeof deps.zoneOf === "function" && !zone) {
 			refuse(ZoneErrorCode.BAD_OWNER, `no zone "${merged.zone}" is stored`, { zone: merged.zone, owner: merged.name });
 		}
+	} else if (typeof deps.zoneOf === "function") {
+		zone = deps.zoneOf(merged.zone) ?? null;
 	}
 	// RULE (the zone still compiles with this rrset applied): the compiler is the one source of truth for the DNS
 	// rules — CNAME exclusivity per view, the wildcard rules, the owner inside the zone, the view tag, the ttl. The
-	// preview compiles the zone over its stored rrsets with THIS write applied (replacing the record it updates).
-	// OWNER-LOCAL (the r3 review's M7): every compiler refusal is per rrset or per owner name, so the preview compiles
-	// ONLY this write's owner group — the stored rrsets whose folded (zone, owner) matches, the row it replaces among
-	// them — instead of the whole zone. The apex SOA stand-in is the compiler's own (the zone value's, synthesized onto
-	// the apex node either way), so CNAME_AT_APEX still fires for a write at the apex, and APEX_NS_REQUIRED is the
-	// completeness rule a WRITE allows through (a zone is built record by record; the compile enforces it when the
-	// zone is served). A differential test proves owner-local refuse/accept equals the full-zone preview's
-	// (tests/zones/records.test.vitest.mjs, "owner-local differential").
+	// preview compiles the zone over its stored rrsets with THIS write applied (replacing the record it updates,
+	// removing it on a delete).
+	// OWNER-LOCAL (the r3 review's M7), over the PRODUCTION read (the r4 review's M8): every compiler refusal is per
+	// rrset or per owner name, so the preview compiles ONLY this write's owner group — the stored rrsets whose folded
+	// (zone, owner) matches, which is exactly what the validate leaf's `find("rrset", { owner })` hands in — instead
+	// of the whole zone. The preview runs in the compiler's PREVIEW mode (the r4 review's M8): the completeness checks
+	// are relaxed, never swallowed — every per-view content rule runs in every view against the stand-in SOA, so a
+	// coexistence hiding behind a missing apex NS or an untransferred secondary is refused at the write that creates
+	// it. The apex SOA stand-in is the compiler's own (the zone value's, synthesized onto the apex node either way),
+	// so CNAME_AT_APEX still fires for a write at the apex. A differential test proves owner-local refuse/accept
+	// equals the full-zone preview's over the production read (tests/zones/records.test.vitest.mjs).
+	// The write's owner key, hoisted for the departing-group rule below. A name the codec refuses arrives at the
+	// derived-key derivation further down as the BAD_OWNER it is — the previews run only when the key derives.
+	let ownerKey = null;
 	if (zone && typeof deps.rrsetsOf === "function") {
 		const previewRow = { ...merged, view: merged.view ?? null, source: merged.source ?? "manual", ...(out.records !== undefined ? { records: out.records } : {}) };
-		// The write's owner key. A name the codec refuses arrives at the derived-key derivation below as the BAD_OWNER
-		// it is — the preview runs only when the key derives.
-		let ownerKey = null;
-		let zoneKey = null;
 		try {
-			zoneKey = foldKey(previewRow.zone);
 			ownerKey = rrsetOwnerOf(previewRow);
 		} catch (err) {
 			if (err instanceof ZoneError) throw err;
@@ -385,18 +405,25 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		if (ownerKey !== null) {
 			const rows = deps.rrsetsOf(merged.zone);
 			const group = rows
-				.filter((r) => rowOwnerKey(r) === ownerKey)
-				.map((r) => (current && r.id === current.id ? previewRow : r));
-			if (!group.some((r) => r === previewRow)) group.push(previewRow);
-			// The zone's apex NS row rides the preview too (the design's apex stand-ins keep the apex rules honest):
-			// without it the owner-local compile would throw APEX_NS_REQUIRED — the completeness rule a WRITE allows
-			// through — from the FIRST view, and the later views' content rules (a CNAME coexistence in view tail,
-			// say) would never run, so the write would be accepted where the full-zone preview refuses it. The apex
-			// SOA stand-in is the compiler's own; the differential test pins the equivalence.
-			if (ownerKey !== `${zoneKey}|${zoneKey}`) {
-				const apexNs = rows.find((r) => rowOwnerKey(r) === `${zoneKey}|${zoneKey}` && Number(r.type) === TYPE.NS);
-				if (apexNs && !group.some((r) => r === apexNs)) group.push(apexNs);
-			}
+				.filter((r) => rowOwnerKey(r) === ownerKey && !(isDelete && current && r.id === current.id))
+				.map((r) => (!isDelete && current && r.id === current.id ? previewRow : r));
+			if (!isDelete && !group.some((r) => r === previewRow)) group.push(previewRow);
+			previewZone(zoneValueOf(zone), group);
+		}
+	}
+	// RULE (the group the row is LEAVING is previewed too, the r4 review's M9): an update that renames the row away
+	// removes it from its old owner group — and the removal can EXPOSE a refusal the arriving group never sees (the
+	// manual override that hid a two-record CNAME). The departing group is previewed with the row gone from it —
+	// owner-local and cheap, and it runs for every row, manual or sourced. A DELETE needs no second preview here: the
+	// write's owner key IS the row's own, so the owner-group preview above already compiled the departing group with
+	// the row gone from it. The rename needs the old owner's rows, which the validate leaf fetches as a second keyed
+	// read (`deps.priorRowsOf`); without it (a unit store) the departing preview does not run.
+	const renamed = !isDelete && current && typeof current.name === "string" && ownerKey !== null && ownerKey !== rowOwnerKey(current);
+	if (renamed && zone && current) {
+		const priorKey = rowOwnerKey(current);
+		if (priorKey !== null && typeof deps.priorRowsOf === "function") {
+			const priorRows = deps.priorRowsOf(priorKey);
+			const group = (Array.isArray(priorRows) ? priorRows : []).filter((r) => rowOwnerKey(r) === priorKey && r.id !== current.id);
 			previewZone(zoneValueOf(zone), group);
 		}
 	}

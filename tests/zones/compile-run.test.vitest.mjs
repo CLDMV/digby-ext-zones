@@ -25,7 +25,7 @@ import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
 import { compileAll } from "../../src/lib/compile-run.mjs";
-import { zoneFingerprint } from "../../src/lib/compiler.mjs";
+import { foldKey, zoneFingerprint } from "../../src/lib/compiler.mjs";
 import { clearSnapshots, setSnapshot, snapshotNames } from "../../src/lib/state.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { TYPE } from "../../src/lib/codec.mjs";
@@ -298,6 +298,60 @@ describe("the tick compiles only the dirty zones (the r3 review's M7.6)", () => 
 		expect(deletes.map((m) => m.id)).toEqual(["r2"]);
 		expect(lines.join("\n")).toMatch(/orphaned rrset/);
 	});
+
+	it("RED — the dirty pass reads each dirty zone's rows by the stored zone field (the r4 review's M11): the rrset table is never read whole", async () => {
+		const s = fakeStore({
+			zones: [zoneRow(), zoneRow({ id: "z2", name: "other.", soa: { ...SOA, mname: "ns1.other." }, serial: 7 })],
+			rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "other.", name: "other.", type: TYPE.NS, records: [{ ns: "ns1.other." }] })]
+		});
+		const queries = [];
+		const finds = [];
+		const out = await compileAll({
+			query: async (type) => {
+				queries.push(type);
+				return s.query(type);
+			},
+			find: async (type, filter) => {
+				finds.push([type, { ...filter }]);
+				return (await s.query(type)).filter((r) => foldKey(r.zone) === filter.zone);
+			},
+			apply: s.apply,
+			options: { now: NOW },
+			snapshots: new Map(),
+			zones: ["other."]
+		});
+		// The keyed read named the dirty zone's stored folded zone field; the rrset table was never scanned.
+		expect(queries).toEqual(["zone"]);
+		expect(finds).toEqual([["rrset", { zone: "other." }]]);
+		expect(out.map((r) => r.zone)).toEqual(["other."]);
+		expect(out[0].ok).toBe(true);
+		expect(s.applied).toHaveLength(1);
+	});
+
+	it("the keyed read carries the removed-zone sweep too: the orphans the find returns are tombstoned", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "gone.", name: "gw.gone.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })] });
+		const { lines, log } = collectingLog();
+		const out = await compileAll({
+			query: s.query,
+			find: async (type, filter) => (await s.query(type)).filter((r) => foldKey(r.zone) === filter.zone),
+			apply: s.apply,
+			options: { now: NOW },
+			snapshots: new Map(),
+			log,
+			zones: ["gone."]
+		});
+		expect(out).toEqual([]); // the asked-for zone record is gone
+		const deletes = s.applied.filter((m) => m.recordType === "rrset" && m.op === "delete");
+		expect(deletes.map((m) => m.id)).toEqual(["r2"]);
+		expect(lines.join("\n")).toMatch(/orphaned rrset/);
+	});
+
+	it("without a keyed reader the pass falls back to the full read (the unit stores' shape)", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), zones: ["example."] });
+		expect(out.map((r) => r.zone)).toEqual(["example."]);
+		expect(out[0].ok).toBe(true);
+	});
 });
 
 describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
@@ -362,6 +416,24 @@ describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 		expect(out[0].changed).toBe(true);
 		expect(out[0].serial).toBeUndefined();
 		expect(s.applied[1].fields).toEqual({ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) });
+	});
+
+	it("a DISABLED forward or stub zone's pass writes the fingerprint and NO serial (the r4 review's should-fix 1 — K3)", async () => {
+		const s = fakeStore({
+			zones: [
+				{ id: "zf", rowVersion: 1, name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, disabled: true, serial: 2026113001 },
+				{ id: "zs", rowVersion: 1, name: "s.example.", kind: "stub", secondary: { primaries: ["10.0.0.1"] }, disabled: true, serial: 2026113001 }
+			],
+			rrsets: []
+		});
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(out.map((r) => r.zone)).toEqual(["f.example.", "s.example."]);
+		expect(out.every((r) => r.ok && r.serial === undefined && r.changed)).toBe(true);
+		// The write carries the fingerprint and nothing else — a forward/stub zone owns no serial, disabled included.
+		expect(s.applied.map((m) => m.fields)).toEqual([
+			{ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) },
+			{ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) }
+		]);
 	});
 
 	it("an enabled secondary whose transfer has not landed reports NOT_TRANSFERRED; with the soa and apex NS it compiles", async () => {

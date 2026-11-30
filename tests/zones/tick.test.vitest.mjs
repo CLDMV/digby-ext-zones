@@ -51,45 +51,49 @@ async function bootTick(tick, stub) {
 
 describe("the tick compiles only the dirty zones (the r3 review's M7.6)", () => {
 	it("the change frames' zone keys drive the pass: an rrset frame marks its zone, by the folded key", async () => {
-		const { now } = clock();
+		const { now, advance } = clock();
 		const stub = runStub(async () => []);
 		const tick = compileTick({ run: stub.run, readRow: async (type, id) => ({ id, zone: "EXAMPLE.", name: "gw.example." }), now });
 		await bootTick(tick, stub);
 		tick.markDirty({ type: "rrset", ids: ["r1"] });
 		await new Promise((r) => setImmediate(r)); // the row read is async; the mark lands on its resolution
+		advance(250); // the debounce: the compile runs once the writes have been quiet for QUIET_MS
 		await tick.tick();
 		expect(stub.calls).toEqual([["example."]]); // only the changed row's zone compiled
 		expect(tick.isDirty()).toBe(false);
 	});
 
 	it("a zone frame marks the zone the changed row names (a tombstone included — the sweep must run for it)", async () => {
-		const { now } = clock();
+		const { now, advance } = clock();
 		const stub = runStub(async () => []);
 		const tick = compileTick({ run: stub.run, readRow: async (_type, id) => ({ id, name: "gone.example.", deletedAt: 7 }), now });
 		await bootTick(tick, stub);
 		tick.markDirty({ type: "zone", ids: ["z1"] });
 		await new Promise((r) => setImmediate(r));
+		advance(250);
 		await tick.tick();
 		expect(stub.calls).toEqual([["gone.example."]]);
 	});
 
 	it("a frame that names no ids marks everything dirty — the full pass", async () => {
-		const { now } = clock();
+		const { now, advance } = clock();
 		const stub = runStub(async () => []);
 		const tick = compileTick({ run: stub.run, readRow: async () => null, now });
 		await bootTick(tick, stub);
 		tick.markDirty({ type: "rrset" });
+		advance(250);
 		await tick.tick();
 		expect(stub.calls).toEqual([undefined]);
 	});
 
 	it("a row that cannot be read marks everything dirty — a missed zone key must not become a missed compile", async () => {
-		const { now } = clock();
+		const { now, advance } = clock();
 		const stub = runStub(async () => []);
 		const tick = compileTick({ run: stub.run, readRow: async () => { throw new Error("store not ready"); }, now });
 		await bootTick(tick, stub);
 		tick.markDirty({ type: "rrset", ids: ["r1"] });
 		await new Promise((r) => setImmediate(r));
+		advance(250);
 		await tick.tick();
 		expect(stub.calls).toEqual([undefined]);
 	});
@@ -148,7 +152,7 @@ describe("a pass that rejects is retried without any new record write (the r3 re
 	});
 
 	it("a rejected all-zones pass stays all-dirty; a rejected dirty-zones pass keeps its zones", async () => {
-		const { now } = clock();
+		const { now, advance } = clock();
 		const stub = runStub(async () => {
 			throw new Error("no");
 		});
@@ -164,8 +168,64 @@ describe("a pass that rejects is retried without any new record write (the r3 re
 		await tick2.tick().catch(() => {}); // the boot tick
 		tick2.markDirty({ type: "rrset", ids: ["x"] });
 		await new Promise((r) => setImmediate(r));
+		advance(250); // past the debounce's quiet window
 		await tick2.tick().catch(() => {});
 		// The failed zones survive the failure; the next (unbacked-off) tick would retry exactly them.
 		expect(tick2.isDirty()).toBe(true);
+	});
+});
+
+describe("the debounce: a real quiet window with a maximum wait (the r4 review's M11)", () => {
+	it("RED — a single write compiles about 250 ms later, not at the very next tick", async () => {
+		const { now, advance } = clock();
+		const stub = runStub(async () => []);
+		const tick = compileTick({ run: stub.run, readRow: async () => ({ zone: "example." }), now });
+		await bootTick(tick, stub);
+		tick.markDirty({ type: "rrset", ids: ["r1"] });
+		await new Promise((r) => setImmediate(r));
+		advance(100);
+		await tick.tick(); // the writes have not been quiet for QUIET_MS yet — the tick holds
+		expect(stub.calls).toEqual([]);
+		expect(tick.isDirty()).toBe(true);
+		advance(150); // 250 ms since the mark
+		await tick.tick();
+		expect(stub.calls).toEqual([["example."]]);
+		expect(tick.isDirty()).toBe(false);
+	});
+
+	it("RED — constant writes every 100 ms for 12 s compile at most 3 times (the maximum wait, not the 250 ms poll)", async () => {
+		const { now, advance } = clock();
+		const stub = runStub(async () => []);
+		const tick = compileTick({ run: stub.run, readRow: async () => ({ zone: "example." }), now });
+		await bootTick(tick, stub);
+		// The sustained import: a write every 100 ms, the `every` tick firing on its 250 ms cadence. The quiet window
+		// never opens, so the maximum wait is what compiles — at most once every 5 s (one serial bump, one zone
+		// version, one push to the org), not once per tick.
+		for (let t = 0; t < 12_000; t += 50) {
+			if (t % 100 === 0) {
+				tick.markDirty({ type: "rrset", ids: ["r1"] });
+				await new Promise((r) => setImmediate(r));
+			}
+			advance(50);
+			if (t % 250 === 0) await tick.tick();
+		}
+		expect(stub.calls.length).toBeLessThanOrEqual(3);
+		expect(stub.calls.length).toBeGreaterThanOrEqual(2); // the maximum wait cannot starve a compile either
+	});
+
+	it("RED — a delete followed by a create in another zone marks BOTH zones dirty (the r4 review's M10)", async () => {
+		const { now, advance } = clock();
+		const rows = { del: { id: "del", zone: "old." }, created: { id: "created", zone: "new." } };
+		const stub = runStub(async () => []);
+		const tick = compileTick({ run: stub.run, readRow: async (_type, id) => rows[id], now });
+		await bootTick(tick, stub);
+		tick.markDirty({ type: "rrset", ids: ["del"] });
+		await new Promise((r) => setImmediate(r));
+		tick.markDirty({ type: "rrset", ids: ["created"] });
+		await new Promise((r) => setImmediate(r));
+		advance(250);
+		await tick.tick();
+		expect(stub.calls).toEqual([["old.", "new."]]);
+		expect(tick.isDirty()).toBe(false);
 	});
 });

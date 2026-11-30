@@ -61,8 +61,13 @@ afterAll(() => {
 const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 const APEX_NS = { zone: "example.", name: "example.", type: 2, records: [{ target: "ns1.example." }] };
 
-/** Fire the compile pass by name and wait for it — the deterministic trigger the 250 ms tick serves. */
-const compileNow = () => t.scheduler.run(CHANGED_JOB);
+/** Fire the compile pass by name and wait for it. The tick is a real debounce now (the r4 review's M11): a dirty zone
+ * compiles once the writes have been quiet for 250 ms, so the fired tick needs a quiet stretch first — the settle below
+ * is that quiet, and the deterministic trigger the 250 ms poll serves. */
+const compileNow = async () => {
+	await new Promise((r) => setTimeout(r, 350));
+	return t.scheduler.run(CHANGED_JOB);
+};
 
 describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	it("creates a zone record through record.set and answers it through list/get", async () => {
@@ -210,7 +215,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	});
 
 	it("the pinned compile persists the serial: a write marks the state dirty, the fired tick runs the pass, and the serial lands on the zone record", async () => {
-		// The writes above announced data:changed and marked the state dirty; the tick (the fixed 250 ms poll and its maximum
+		// The writes above announced data:changed and marked the state dirty; the tick (the 250 ms poll behind a real debounce,
 		// wait) is fired BY NAME — the harness owns the clock, so this is deterministic.
 		await compileNow();
 		const serialOf = async () => (await t.api.zones.get("example.")).serial;
@@ -263,7 +268,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	it("recompile runs the same pass on demand and persists a pending change through its own write path", async () => {
 		const serialOf = async () => (await t.api.zones.get("example.")).serial;
 		const before = await serialOf();
-		// A content change the 250 ms tick has not necessarily run yet: the pass on demand persists the serial itself.
+		// A content change the debounce tick has not necessarily run yet: the pass on demand persists the serial itself.
 		await t.api.zones.record.set({ zone: "example.", name: "gw.example.", type: 1, records: [{ address: "10.0.0.5" }] });
 		const out = await t.api.zones.recompile();
 		expect(out.find((r) => r.zone === "example.").ok).toBe(true);
@@ -329,6 +334,32 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(again.status).toBe("applied");
 		const rebuilt = await t.api.zones.get("doomed.");
 		expect(rebuilt.rrsets).toEqual([]);
+	});
+	it("RED — an rrset's zone cannot change: the move by id is refused ZONE_IMMUTABLE (the r4 review's M10)", async () => {
+		const w = await t.api.zones.record.set({ zone: "example.", name: "ch1.example.", type: 1, records: [{ address: "10.0.0.7" }] });
+		expect(w.status).toBe("applied");
+		// The move names another zone on the record's own id — the same shape the zone no-rename rule refuses for zones.
+		let code = null;
+		let field = null;
+		try {
+			await t.api.zones.record.set({ id: w.record.id, zone: "sub.example.", name: "ch1.example.", type: 1, records: [{ address: "10.0.0.7" }] });
+		} catch (err) {
+			code = err?.code;
+			field = err?.field;
+		}
+		expect(code).toBe("ZONE_IMMUTABLE");
+		expect(field).toBe("zone");
+		// To move a record: delete it and create it in the new zone — the delete marks the old zone dirty (its frame's
+		// tombstone row names it), the create the new one.
+		await t.api.zones.record.remove({ id: w.record.id });
+		await t.api.zones.record.set({ name: "sub.example.", kind: "primary", soa: SOA });
+		const created = await t.api.zones.record.set({ zone: "sub.example.", name: "gw.sub.example.", type: 1, records: [{ address: "10.0.0.7" }] });
+		expect(created.status).toBe("applied");
+		await compileNow();
+		const sub = await t.api.zones.get("sub.example.");
+		expect(sub.rrsets.map((r) => r.name)).toEqual(["gw.sub.example."]);
+		const old = await t.api.zones.get("example.");
+		expect(old.rrsets.find((r) => r.name === "ch1.example.")).toBeUndefined();
 	});
 	it("the slice-1 forward zones compile to forwarding snapshots, served as kind forward (the Q4 decision)", async () => {
 		await t.api.zones.record.set({ name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } });

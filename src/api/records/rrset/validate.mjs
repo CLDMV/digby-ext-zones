@@ -18,10 +18,12 @@
  * and delegates to the lib rules (`src/lib/records.mjs`), reading the store through `self.host.records.find` (this
  * package's own partition — the identity-scoped read the tree grants its declaring extension).
  *
- * Both reads are BY KEY (the r2 review's S5, narrowed by the r3 review's M7): the zone row by its folded unique `key`,
- * the zone's rrsets for THIS write's owner group by the derived folded `owner` — the write's preview compiles only its
- * owner's rows, so the read fetches only those. A zone or owner name that does not parse reads nothing: the lib rules
- * refuse it with their own answer (the derived key's parse refusal).
+ * The reads are BY KEY (the r2 review's S5, narrowed by the r3 review's M7): the zone row by its folded unique `key`,
+ * the write's owner group by the derived folded `owner` — the write's preview compiles only its owner's rows, so the
+ * read fetches only those — and, for a rename (the r4 review's M9), the DEPARTING owner's rows by the record's own
+ * owner key as a second keyed read: the group the row is leaving is previewed with the row gone from it, so a removal
+ * that exposes a refusal is refused at the write. A zone or owner name that does not parse reads nothing: the lib
+ * rules refuse it with their own answer (the derived key's parse refusal).
  *
  * A refusal is an ANSWER (lib/records.mjs's {@link toAnswer}): a plain Error inside a record write is a code fault
  * the journal parks, and a validation "no" must go back to the caller.
@@ -43,21 +45,37 @@ export async function validate(mutation, current, by) {
 	const ownerName = mutation?.fields?.name ?? current?.name;
 	let zoneOf;
 	let rrsetsOf;
+	let priorRowsOf;
 	if (typeof zoneName === "string" && zoneName.length > 0 && typeof ownerName === "string" && ownerName.length > 0) {
 		try {
 			const zoneKey = foldKey(zoneName);
 			const ownerKey = rrsetOwnerOf({ zone: zoneName, name: ownerName });
-			const [zoneRows, ownerRows] = await Promise.all([self.host.records.find("zone", { key: zoneKey }), self.host.records.find("rrset", { owner: ownerKey })]);
+			// The DEPARTING read (the r4 review's M9): a rename previews the group the row is leaving — the record's
+			// own owner key, a different one from the write's. A delete needs no second read: its owner key IS the
+			// record's, so the read below already fetches the departing group.
+			let priorKey = null;
+			if (current && mutation?.op !== "delete" && typeof current.zone === "string" && typeof current.name === "string") {
+				try {
+					const key = rrsetOwnerOf({ zone: current.zone, name: current.name });
+					if (key !== ownerKey) priorKey = key;
+				} catch {
+					priorKey = null; // an unreadable record: no departing read, the lib rules decide with what they have
+				}
+			}
+			const reads = [self.host.records.find("zone", { key: zoneKey }), self.host.records.find("rrset", { owner: ownerKey })];
+			if (priorKey !== null) reads.push(self.host.records.find("rrset", { owner: priorKey }));
+			const [zoneRows, ownerRows, priorRows] = await Promise.all(reads);
 			zoneOf = () => zoneRows[0] ?? null;
 			// The owner read returns the owner's stored rows; the lib's owner-group filter is a no-op over them (and
 			// keeps the preview honest for the unit stores, which hand it the whole zone).
 			rrsetsOf = () => ownerRows;
+			if (priorKey !== null) priorRowsOf = () => priorRows ?? [];
 		} catch {
 			zoneOf = undefined; // the read failed; the lib rules decide with what they have
 		}
 	}
 	try {
-		return validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf });
+		return validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, ...(priorRowsOf ? { priorRowsOf } : {}) });
 	} catch (err) {
 		throw toAnswer(err);
 	}

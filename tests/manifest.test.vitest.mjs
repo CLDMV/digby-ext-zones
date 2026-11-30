@@ -38,7 +38,7 @@ describe("rummage.manifest.mjs", () => {
 		});
 	});
 
-	it("subscribes to data:changed — the 250 ms compile tick hears the records' change announcements", () => {
+	it("subscribes to data:changed — the compile debounce tick hears the records' change announcements", () => {
 		expect(manifest.subscribes).toEqual(["data:changed"]);
 	});
 });
