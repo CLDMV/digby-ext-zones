@@ -312,11 +312,11 @@ function checkSoaShape(soa, zoneName) {
 		}
 		try {
 			parseName(value);
-			} catch (err) {
-				// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped
-				// to the refusal the name error is; anything else propagates — a wire bug is never a caller's BAD_ZONE.
-				if (!isWireError(err)) throw err;
-				refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} "${value}" does not parse as an absolute name`, { zone: zoneName, field: "soa", cause: err });
+		} catch (err) {
+			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped
+			// to the refusal the name error is; anything else propagates — a wire bug is never a caller's BAD_ZONE.
+			if (!isWireError(err)) throw err;
+			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} "${value}" does not parse as an absolute name`, { zone: zoneName, field: "soa", cause: err });
 		}
 	}
 	for (const key of ["serial", "refresh", "retry", "expire", "minimum"]) {

@@ -99,7 +99,6 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 					dirty.retryAfter = 0;
 					return;
 				}
-				dirty.all = dirty.all || all;
 				for (const f of faulted) {
 					try {
 						dirty.zones.add(foldKey(f.zone));
@@ -114,16 +113,15 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 			};
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
-					// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
-					// for one interval. The debounce window resets with it — the next tick past the backoff retries
-					// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
-					dirty.all = dirty.all || all;
-					for (const key of zones) dirty.zones.add(key);
-					dirty.retryAfter = now() + RETRY_MS;
-					dirty.firstMark = null;
-					log(`the compile pass failed; it stays dirty and the next tick retries it: ${err?.message ?? String(err)}`);
-				}
-			);
+				// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
+				// for one interval. The debounce window resets with it — the next tick past the backoff retries
+				// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
+				dirty.all = dirty.all || all;
+				for (const key of zones) dirty.zones.add(key);
+				dirty.retryAfter = now() + RETRY_MS;
+				dirty.firstMark = null;
+				log(`the compile pass failed; it stays dirty and the next tick retries it: ${err?.message ?? String(err)}`);
+			});
 		},
 		// The data:changed listener: the frame is content-free ({ type, scopeId, ids? }), so the changed row's zone key
 		// is read from the store — one `records.get` per id, the tombstone included (a removed zone's own frame names
@@ -237,9 +235,9 @@ export function activate(context) {
 	// zones dirty. The changed job is an `every` tick — the fixed 250 ms poll behind the tick's real debounce (the r4
 	// review's M11: a dirty zone compiles once the writes have been quiet for `QUIET_MS`, and no later than
 	// `MAX_WAIT_MS` after the first unserved mark — the window is GLOBAL, one shared debounce over the org's writes,
-	// so a sustained import compiles at most once every 5 s) — and the boot job is the first tick, so the snapshots
-	// a consumer reads exist without a first write. Everything
-	// the jobs and the listener touch is captured here at entry — `self` is in-call-only, a stored closure has none.
+	// so a sustained import compiles at most once every 5 s) — and the boot job is the first tick, so the
+	// snapshots a consumer reads exist without a first write. Everything the jobs and the listener touch is
+	// captured here at entry — `self` is in-call-only, a stored closure has none.
 	clearSnapshots();
 	const recordsQuery = self.host.records.query;
 	const recordsFind = self.host.records.find;
