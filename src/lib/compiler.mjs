@@ -23,7 +23,7 @@
 
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import { TYPE, formatName, parseName } from "./codec.mjs";
+import { TYPE, formatName, isNameParseFailure, parseName } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** The rrset source values (#14). `manual` outranks the others inside one view. */
@@ -178,9 +178,11 @@ export function validateZone(zone) {
 	try {
 		parseName(zone.name);
 	} catch (err) {
-		// A ZoneError escaping the seam is this package's own wiring refusal (e.g. WIRE_NOT_READY) — never a
-		// name-parse failure; only a wire failure gets mapped, with the original as cause.
-		if (err instanceof ZoneError) throw err;
+		// Only a wire error whose code is a name-parse failure (the `isNameParseFailure` allowlist) gets mapped, with
+		// the original as cause. Everything else propagates (fail closed, digby#59 part 3): a ZoneError escaping the
+		// seam is this package's own wiring refusal (e.g. WIRE_NOT_READY), a TypeError is a broken wire leaf — never
+		// a name-parse failure.
+		if (!isNameParseFailure(err)) throw err;
 		refuse(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name, field: "name", cause: err });
 	}
 	if (!ZONE_KINDS.includes(zone.kind)) refuse(ZoneErrorCode.BAD_ZONE, `zone kind ${JSON.stringify(zone.kind)} is not one of ${ZONE_KINDS.join(", ")}`, { zone: zone.name, field: "kind" });

@@ -33,7 +33,7 @@
  * the journal parks, and a refusal must go back to the caller (rummage's actions.md, "Answers").
  */
 
-import { TYPE, parseRdata, formatRdata } from "./codec.mjs";
+import { TYPE, isNameParseFailure, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
 import { compileZone, foldKey, SOURCES, validateZone } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
@@ -346,9 +346,11 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		try {
 			out.zone = foldKey(out.zone);
 		} catch (err) {
-			// A ZoneError escaping the seam is this package's own wiring refusal (WIRE_NOT_READY) — never a parse
-			// failure; anything else is a zone name the codec refuses, the owner error it is.
-			if (err instanceof ZoneError) throw err;
+			// Only a wire error whose code is a name-parse failure (the `isNameParseFailure` allowlist) is a zone name
+			// the codec refuses — the owner error it is. Everything else propagates (fail closed, digby#59 part 3): a
+			// ZoneError escaping the seam is this package's own wiring refusal (WIRE_NOT_READY), a TypeError is a
+			// broken wire leaf — never mislabelled BAD_OWNER.
+			if (!isNameParseFailure(err)) throw err;
 			refuse(ZoneErrorCode.BAD_OWNER, `zone "${out.zone}" does not parse as an absolute name`, { zone: out.zone, owner: out.name, cause: err });
 		}
 		merged.zone = out.zone;
@@ -401,7 +403,10 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		try {
 			ownerKey = rrsetOwnerOf(previewRow);
 		} catch (err) {
-			if (err instanceof ZoneError) throw err;
+			// Fail closed (digby#59 part 3): only a wire error whose code is a name-parse failure is swallowed (the
+			// write's own derivation refuses it further down) — a ZoneError, a TypeError or any other error
+			// propagates, never swallowed into "no preview".
+			if (!isNameParseFailure(err)) throw err;
 		}
 		if (ownerKey !== null) {
 			const rows = deps.rrsetsOf(merged.zone);

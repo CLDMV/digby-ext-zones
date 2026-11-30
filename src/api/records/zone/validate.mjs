@@ -23,8 +23,8 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
+import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey } from "../../../lib/compiler.mjs";
-import { ZoneError } from "../../../lib/errors.mjs";
 import { toAnswer, validateZoneWrite } from "../../../lib/records.mjs";
 
 /**
@@ -42,18 +42,20 @@ export async function validate(mutation, current, by) {
 	let zoneOf;
 	let rrsetsOf;
 	if (typeof name === "string" && name.length > 0) {
-		// The name parses first — the ONE failure this leaf swallows: a name that does not parse reads nothing, and
-		// the lib rules refuse the write with their own answer. A ZoneError escaping the seam is NOT that failure —
-		// it is this package's own wiring refusal (WIRE_NOT_READY), and it is rethrown the way the lib's own
-		// validateZone rethrows one. Everything else FAILS THE WRITE (the r4 review's S-r4-1, the zone leaf's twin):
-		// the reads sit OUTSIDE every swallow below, so a read that fails — a rejected one, or one that throws where
-		// it is made — propagates, and the write fails with it. Running the rules with no store behind them would
-		// skip the orphan rule and the zone's preview, and a write the preview never saw must not land.
+		// The name parses first — the ONE failure this leaf swallows: a name the codec refuses (a wire error whose
+		// code is a name-parse failure, the `isNameParseFailure` allowlist) reads nothing, and the lib rules refuse
+		// the write with their own answer. EVERYTHING ELSE PROPAGATES (fail closed with an explicit allowlist,
+		// digby#59 part 3): a ZoneError escaping the seam is this package's own wiring refusal (WIRE_NOT_READY), a
+		// TypeError is a broken wire leaf, and a wire error with any other code is not a parse refusal — none of them
+		// may run the rules with no store behind them. The reads also sit OUTSIDE every swallow below (the r4
+		// review's S-r4-1, the zone leaf's twin): a read that fails — a rejected one, or one that throws where it is
+		// made — propagates, and the write fails with it. Running the rules with no store behind them would skip the
+		// orphan rule and the zone's preview, and a write the preview never saw must not land.
 		let key = null;
 		try {
 			key = foldKey(name);
 		} catch (err) {
-			if (err instanceof ZoneError) throw err;
+			if (!isNameParseFailure(err)) throw err;
 			key = null; // an unparseable name: the leaf reads nothing, the lib rules refuse the write
 		}
 		if (key !== null) {

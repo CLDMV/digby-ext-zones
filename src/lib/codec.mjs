@@ -223,3 +223,26 @@ export const isWireError = delegate("isWireError", "errors.is");
 
 /** The wire's error-code table — `self.wire.errors.codes()`, read per property. */
 export const WireErrorCode = liveNamespace("errors.codes");
+
+/**
+ * The wire error codes a NAME parse raises for a name that does not parse — the ONLY failures the parse catches in this
+ * package may swallow. The list is the wire's own, not a guess: the presentation parse the catches wrap (the codec's
+ * `parseName`, re-exported at `self.wire.domain.parse`, and the `foldKey`/`rrsetOwnerOf` derivations built on it) raises
+ * exactly the codes its contract names — digby-ext-wire `src/lib/names.mjs:78` (`parseName`'s `@throws`:
+ * BAD_PRESENTATION, RELATIVE_NAME, LABEL_TOO_LONG, NAME_TOO_LONG; raised across names.mjs:81-139) —
+ * and those four are values of the wire's code table (`src/lib/errors.mjs:19-51`). A wire error with any OTHER code
+ * (BAD_RDATA, TRUNCATED, …), a ZoneError, a TypeError or anything else propagates — fail closed with an explicit
+ * allowlist (digby#59 part 3), never one check per error type.
+ */
+export const NAME_PARSE_FAILURE_CODES = Object.freeze(new Set(["BAD_PRESENTATION", "RELATIVE_NAME", "LABEL_TOO_LONG", "NAME_TOO_LONG"]));
+
+/**
+ * Is this error a wire failure that means "the name does not parse" — the one thing a name-parse catch may swallow?
+ * A wire error whose code is not a name-parse failure, a ZoneError escaping the seam (the wiring refusal
+ * WIRE_NOT_READY among them), a TypeError or any other error is NOT — the caller must let it propagate.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isNameParseFailure(err) {
+	return isWireError(err) && NAME_PARSE_FAILURE_CODES.has(err.code);
+}

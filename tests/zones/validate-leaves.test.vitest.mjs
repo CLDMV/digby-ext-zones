@@ -18,10 +18,11 @@
  * `self` mocked — there is no composed instance in a unit run) and the wire this suite's fake
  * (`tests/setup-wire.mjs`). What the composed suites cannot drive lives here:
  *
- *   1. The parse catch RETHROWS a ZoneError (#59, S1): a ZoneError escaping the codec's seam is this package's own
- *      wiring refusal (WIRE_NOT_READY), never a name-parse failure — the write fails with it instead of running the
- *      rules with no store behind it (an rrset delete must fail, never be accepted). A plain parse failure stays the
- *      one swallow: the leaf reads nothing and the lib rules' derivation refuses the write.
+ *   1. The parse catch is FAIL CLOSED (digby#59 part 3): only a wire error whose code is a name-parse failure — the
+ *      `isNameParseFailure` allowlist (`src/lib/codec.mjs`) — is swallowed, and then the leaf reads nothing while the
+ *      lib rules' derivation refuses the write. A ZoneError escaping the seam (the wiring refusal WIRE_NOT_READY), a
+ *      TypeError from a broken wire leaf, and a wire error with any OTHER code all propagate: the write fails with
+ *      them, never runs the rules with no store behind it (an rrset delete must fail, never be accepted).
  *   2. The unreadable stored record (rrset/validate.mjs's `priorKey` catch): a rename of a stored row whose own
  *      names do not parse skips the departing read — the lib rules decide with what they have (#59 nit).
  *   3. A zone write with no name reads nothing and the lib rules refuse it (the zone leaf's name branch, #59 nit).
@@ -41,7 +42,7 @@ import { validate as validateZone } from "../../src/api/records/zone/validate.mj
 import { TYPE, setWire } from "../../src/lib/codec.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { SELF_MODULE } from "../../src/lib/records.mjs";
-import { fakeWire } from "../helpers/fake-wire.mjs";
+import { fakeWire, FakeWireError, fakeCodes } from "../helpers/fake-wire.mjs";
 
 const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 
@@ -191,5 +192,52 @@ describe("the zone leaf's name branch (a write with no name — #59 nit)", () =>
 		// The leaf converts the refusal to its ANSWER (a validation "no" goes back to the caller).
 		expect(err).toMatchObject({ answer: true, code: ZoneErrorCode.BAD_ZONE });
 		expect(calls).toEqual([]); // nothing was read — there is no name to read by
+	});
+});
+
+describe("the parse catch is fail closed — only a name-parse failure is swallowed (digby#59 part 3)", () => {
+	/** The wire whose name parse raises a wire error with a code that is NOT a name-parse failure. */
+	const otherCodeWire = () => ({
+		...fakeWire,
+		domain: {
+			...fakeWire.domain,
+			parse: () => {
+				throw new FakeWireError(fakeCodes.BAD_RDATA, "probe: not a name-parse failure");
+			}
+		}
+	});
+
+	it("a wire error with a code OUTSIDE the name-parse allowlist propagates from an rrset write — fail closed", async () => {
+		setWire(otherCodeWire());
+		try {
+			let err;
+			try {
+				// BAD_RDATA is a real wire code, but a name parse never raises it: swallowing it would run the rules
+				// with no store behind the write, so it must escape the leaf.
+				await validateRrset({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, BY);
+			} catch (e) {
+				err = e;
+			}
+			expect(err).toBeInstanceOf(FakeWireError);
+			expect(err.code).toBe(fakeCodes.BAD_RDATA);
+		} finally {
+			setWire(fakeWire);
+		}
+	});
+
+	it("a wire error with a code OUTSIDE the name-parse allowlist propagates from a zone write — fail closed", async () => {
+		setWire(otherCodeWire());
+		try {
+			let err;
+			try {
+				await validateZone({ op: "create", fields: { name: "example.", kind: "primary", soa: SOA } }, null, BY);
+			} catch (e) {
+				err = e;
+			}
+			expect(err).toBeInstanceOf(FakeWireError);
+			expect(err.code).toBe(fakeCodes.BAD_RDATA);
+		} finally {
+			setWire(fakeWire);
+		}
 	});
 });
