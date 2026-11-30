@@ -340,3 +340,43 @@ describe("the fingerprint is a digest at scale (the r3 review's M6)", () => {
 		expect(s.applied[0].fields.fingerprint).toMatch(/^[0-9a-f]{64}$/);
 	});
 });
+
+describe("the pass over the kind-aware zones (the Q4 decision)", () => {
+	it("a forward zone's pass writes the fingerprint and NO serial — and an unchanged forwarding shape writes nothing", async () => {
+		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } }], rrsets: [] });
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(out[0]).toEqual({ zone: "localdomain.", ok: true, serial: undefined, changed: true });
+		expect(s.applied[0].fields).toEqual({ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) });
+		expect(s.applied[0].fields.serial).toBeUndefined();
+		const again = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(again[0].changed).toBe(false);
+		expect(s.applied).toHaveLength(1);
+	});
+
+	it("a forwarder change moves the fingerprint (and nothing else): the write carries the new digest", async () => {
+		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } }], rrsets: [] });
+		const snapshots = new Map();
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (n) => snapshots.delete(n) } });
+		s.zones[0].forward = { to: ["100.100.100.100"] };
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (n) => snapshots.delete(n) } });
+		expect(out[0].changed).toBe(true);
+		expect(out[0].serial).toBeUndefined();
+		expect(s.applied[1].fields).toEqual({ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) });
+	});
+
+	it("an enabled secondary whose transfer has not landed reports NOT_TRANSFERRED; with the soa and apex NS it compiles", async () => {
+		const s = fakeStore({
+			zones: [{ id: "z1", rowVersion: 1, name: "example.", kind: "secondary", secondary: { primaries: ["10.0.0.1"] } }],
+			rrsets: []
+		});
+		const { lines, log } = collectingLog();
+		let out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
+		expect(out[0]).toMatchObject({ zone: "example.", ok: false, code: ZoneErrorCode.NOT_TRANSFERRED });
+		expect(lines.join("\n")).toMatch(/NOT_TRANSFERRED/);
+		// The transfer lands: the soa on the zone value and the apex NS rrset.
+		s.zones[0].soa = SOA;
+		s.rrsets.push(rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ ns: "ns1.example." }] }));
+		out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(out[0]).toMatchObject({ zone: "example.", ok: true, serial: 2026112501, changed: true });
+	});
+});

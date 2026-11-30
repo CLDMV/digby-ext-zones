@@ -53,12 +53,12 @@ Rdata names (CNAME targets, MX exchanges, SOA mname/rname, NS targets) always re
 
 | Where | Code | When |
 | --- | --- | --- |
-| `exportZone` | `BAD_ZONE` | the zone is not an object, or `name` is missing/empty |
+| `exportZone` | `BAD_ZONE` | the zone is not an object, or `name` is missing/empty, or the zone is a forward/stub one (no record content to export, the Q4 decision) |
 | `exportZone` | `APEX_SOA_REQUIRED` | the zone carries no `soa` rdata |
 | `exportZone` | `BAD_VIEW` | an rrset carries a view tag (a master file has no views) |
 | `exportZone` | `BAD_RECORD` | an rrset is not an object, its type is not a number in 0–65535, or it carries no records |
 | `exportZone` | `BAD_TTL` | an rrset's ttl is neither null/undefined nor a non-negative integer |
-| `exportSnapshot` | `BAD_ZONE` | the snapshot is disabled (no content to export), or the view is not named on a multi-view snapshot, or names a view the snapshot does not have |
+| `exportSnapshot` | `BAD_ZONE` | the snapshot is disabled (no content to export), or the zone is a forward/stub one (its forwarding shape is not master-file content, the Q4 decision), or the view is not named on a multi-view snapshot, or names a view the snapshot does not have |
 | `exportSnapshot` | `APEX_SOA_REQUIRED` | the snapshot carries no SOA rdata |
 | `exportZone` | `BAD_ZONE` (wire failure as `cause`) | the zone's name does not parse as an absolute name |
 | `exportZone` | `BAD_OWNER` (wire failure as `cause`) | an rrset's owner does not parse as an absolute name (including a relative one — rrset names must be absolute) |

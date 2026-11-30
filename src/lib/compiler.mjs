@@ -22,6 +22,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { TYPE, formatName, parseName } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
@@ -69,6 +70,11 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	const viewNames = hasViews ? [...zone.views].sort() : [IMPLICIT_VIEW];
 
 	const rrsetList = Array.isArray(rrsets) ? rrsets : [];
+	// A forward or stub zone carries NO rrsets (the Q4 decision): its content is the forwarding shape, and any record
+	// in it is refused KIND_HAS_NO_DATA — a stray rrset there is shadow data the snapshot would never serve.
+	if ((zone.kind === "forward" || zone.kind === "stub") && rrsetList.length > 0) {
+		refuse(ZoneErrorCode.KIND_HAS_NO_DATA, `a ${zone.kind} zone carries no rrsets — "${rrsetList[0]?.name ?? "?"}" does not belong in one`, { zone: zone.name, field: "kind" });
+	}
 	// Every per-rrset rule runs WHATEVER `disabled` says (the r2 review's M4): a disabled zone is never served, but it
 	// is still ruled — an rrset with an owner outside the zone, a bad wildcard, an unknown view or a negative ttl is
 	// refused in a disabled zone exactly as in an enabled one. (Secondary and forward zones start disabled under the
@@ -83,6 +89,29 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		const standInSoa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
 		for (const view of viewNames) compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
 		return disabledSnapshot(zone, previous, now);
+	}
+
+	// A FORWARD or STUB zone compiles to its forwarding shape (the Q4 decision): no serial (the zone owns none), no
+	// soa, no defaultTtl — one entry per covered view, `{ forward: { to } }` / `{ stub: { primaries } }`. The M6
+	// fingerprint is taken over the canonical snapshot, so a forwarder change moves the fingerprint without a bump.
+	// `forward.views` (optional) narrows the covered views to a subset of the zone's; absent, every view is covered.
+	if (zone.kind === "forward" || zone.kind === "stub") {
+		const narrowed = zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? zone.forward.views : viewNames;
+		for (const v of narrowed) {
+			if (!viewNames.includes(v)) {
+				refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names "${v}", which the zone does not list (its views: ${viewNames.join(", ")})`, { zone: zone.name, view: v });
+			}
+		}
+		const views = {};
+		for (const v of narrowed) views[v] = zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } };
+		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(views), views });
+	}
+
+	// An ENABLED secondary that has not been transferred (no SOA yet) is not served: the compile reports
+	// NOT_TRANSFERRED and the pass leaves the zone's last good snapshot standing. Enabling it is not a write refusal
+	// (the record rules admit it); the transfer brings the SOA, and from then on the zone compiles like a primary.
+	if (zone.kind === "secondary" && !(zone.soa && typeof zone.soa === "object")) {
+		refuse(ZoneErrorCode.NOT_TRANSFERRED, `zone "${zone.name}" is a secondary whose transfer has not brought its soa yet — nothing is served until then`, { zone: zone.name });
 	}
 
 	if (!zone.soa || typeof zone.soa !== "object") {
@@ -163,6 +192,55 @@ export function validateZone(zone) {
 	if (zone.dnssec !== undefined && zone.dnssec !== null && typeof zone.dnssec !== "boolean") {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone.dnssec ${JSON.stringify(zone.dnssec)} is not a boolean`, { zone: zone.name, field: "dnssec" });
 	}
+	// THE RULES BY KIND (the Q4 decision, PLAN §6.4): the required block is checked for EVERY zone, enabled or
+	// disabled — the r2 round's "shape only when present" deviation ends here — and a forward or stub zone carries
+	// no `soa` at all (their snapshot has none to carry; the r2 review's P5a shape is the primary's).
+	if (zone.kind === "secondary" || zone.kind === "stub") {
+		if (!zone.secondary || typeof zone.secondary !== "object" || !Array.isArray(zone.secondary.primaries) || zone.secondary.primaries.length === 0) {
+			refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone needs a secondary.primaries block (a non-empty array)`, { zone: zone.name, field: "secondary" });
+		}
+	}
+	if (zone.kind === "forward") {
+		if (!zone.forward || typeof zone.forward !== "object" || !Array.isArray(zone.forward.to) || zone.forward.to.length === 0) {
+			refuse(ZoneErrorCode.BAD_ZONE, "a forward zone needs a forward.to block (a non-empty array)", { zone: zone.name, field: "forward" });
+		}
+	}
+	if ((zone.kind === "forward" || zone.kind === "stub") && zone.soa !== undefined && zone.soa !== null) {
+		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no soa — its snapshot has none`, { zone: zone.name, field: "soa" });
+	}
+}
+
+/**
+ * Is `value` an IP literal (IPv4 or IPv6), optionally with a port — `1.2.3.4:5353` or `[::1]:5353`, the port 1-65535?
+ * A hostname is refused: a forwarder address is what the wire dials, and a name here would be resolved by whoever
+ * reads the snapshot (the Q4 decision's addresses rule).
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isForwarderAddress(value) {
+	if (typeof value !== "string" || value.length === 0) return false;
+	let host = value;
+	let port = null;
+	if (value.startsWith("[")) {
+		const close = value.indexOf("]");
+		if (close === -1) return false;
+		host = value.slice(1, close);
+		const rest = value.slice(close + 1);
+		if (rest !== "" && !rest.startsWith(":")) return false;
+		port = rest === "" ? null : rest.slice(1);
+	} else {
+		const colon = value.lastIndexOf(":");
+		// One colon and it splits host:port; several and it is a bare IPv6 (a bare v6 never carries a port unbracketed).
+		if (colon !== -1 && (value.indexOf(":") === colon || isIP(value.slice(0, colon)) === 4)) {
+			host = value.slice(0, colon);
+			port = value.slice(colon + 1);
+		}
+	}
+	if (isIP(host) === 0) return false;
+	if (port === null) return true;
+	if (!/^\d+$/.test(port)) return false;
+	const n = Number(port);
+	return n >= 1 && n <= 65535;
 }
 
 /**
@@ -205,8 +283,9 @@ function checkSoaShape(soa, zoneName) {
 }
 
 /**
- * The `forward` block's shape, when one is present: an object whose `to` is a non-empty array of forwarder addresses
- * (non-empty strings — the addresses themselves are the wire's, not the zone model's, concern).
+ * The `forward` block's shape, when one is present: an object whose `to` is a non-empty array of forwarder addresses —
+ * IP literals, optionally with a port (the Q4 decision's addresses rule; a hostname is refused, `isForwarderAddress`)
+ * — and an optional `views[]` of non-empty strings.
  * @param {unknown} forward
  * @param {string} zoneName
  */
@@ -222,12 +301,21 @@ function checkForwardShape(forward, zoneName) {
 		if (typeof item !== "string" || item.length === 0) {
 			refuse(ZoneErrorCode.BAD_ZONE, `every forwarder in zone.forward.to must be a non-empty string, got ${JSON.stringify(item)}`, { zone: zoneName, field: "forward" });
 		}
+		if (!isForwarderAddress(item)) {
+			refuse(ZoneErrorCode.BAD_ZONE, `every forwarder in zone.forward.to must be an IP literal (IPv4 or IPv6, optionally with a port), got ${JSON.stringify(item)}`, { zone: zoneName, field: "forward" });
+		}
+	}
+	if (forward.views !== undefined && forward.views !== null) {
+		if (!Array.isArray(forward.views)) refuse(ZoneErrorCode.BAD_ZONE, "zone.forward.views must be an array of view names", { zone: zoneName, field: "forward" });
+		for (const v of forward.views) {
+			if (typeof v !== "string" || v.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "every name in zone.forward.views must be a non-empty string", { zone: zoneName, field: "forward" });
+		}
 	}
 }
 
 /**
  * The `secondary` block's shape, when one is present: an object whose `primaries` is a non-empty array of primary
- * addresses (non-empty strings).
+ * addresses — IP literals, optionally with a port (the Q4 decision's addresses rule).
  * @param {unknown} secondary
  * @param {string} zoneName
  */
@@ -242,6 +330,9 @@ function checkSecondaryShape(secondary, zoneName) {
 	for (const item of secondary.primaries) {
 		if (typeof item !== "string" || item.length === 0) {
 			refuse(ZoneErrorCode.BAD_ZONE, `every primary in zone.secondary.primaries must be a non-empty string, got ${JSON.stringify(item)}`, { zone: zoneName, field: "secondary" });
+		}
+		if (!isForwarderAddress(item)) {
+			refuse(ZoneErrorCode.BAD_ZONE, `every primary in zone.secondary.primaries must be an IP literal (IPv4 or IPv6, optionally with a port), got ${JSON.stringify(item)}`, { zone: zoneName, field: "secondary" });
 		}
 	}
 }

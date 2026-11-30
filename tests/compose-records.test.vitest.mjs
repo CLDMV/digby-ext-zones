@@ -330,4 +330,23 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		const rebuilt = await t.api.zones.get("doomed.");
 		expect(rebuilt.rrsets).toEqual([]);
 	});
+	it("the slice-1 forward zones compile to forwarding snapshots, served as kind forward (the Q4 decision)", async () => {
+		await t.api.zones.record.set({ name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } });
+		await t.api.zones.record.set({ name: "tail935f4f.ts.net.", kind: "forward", forward: { to: ["100.100.100.100"] } });
+		for (const name of ["localdomain.", "tail935f4f.ts.net."]) {
+			const zone = await t.api.zones.get(name);
+			expect(zone.kind).toBe("forward");
+			const snap = await t.api.zones.compile({ name, kind: "forward", forward: zone.forward }, [], null, {});
+			expect(snap.kind).toBe("forward");
+			expect(snap.serial).toBeUndefined();
+			expect(snap.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+		}
+		// An rrset into one is refused KIND_HAS_NO_DATA, the answer naming `kind`.
+		await expect(t.api.zones.record.set({ zone: "localdomain.", name: "gw.localdomain.", type: 1, records: [{ address: "10.0.0.5" }] })).rejects.toMatchObject({ code: "KIND_HAS_NO_DATA", field: "kind" });
+		// The pass persists the forwarding fingerprint and no serial: the stored record carries the digest, no serial.
+		await compileNow();
+		const stored = await t.api.zones.get("localdomain.");
+		expect(stored.serial).toBeUndefined();
+		expect(stored.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+	});
 });

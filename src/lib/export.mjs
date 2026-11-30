@@ -51,6 +51,11 @@ import { ZoneErrorCode, refuse } from "./errors.mjs";
 export function exportZone(zone, rrsets) {
 	if (!zone || typeof zone !== "object") refuse(ZoneErrorCode.BAD_ZONE, "a zone must be an object");
 	if (typeof zone.name !== "string" || zone.name.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "a zone needs a name");
+	// A forwarding or stub zone has no master-file content (the Q4 decision — its snapshot is the forwarding shape,
+	// no records): there is nothing to render.
+	if (zone.kind === "forward" || zone.kind === "stub") {
+		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no record content to export — its forwarding shape lives on the zone value`, { zone: zone.name, field: "kind" });
+	}
 	const originLabels = wireParseName(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name }, zone.name);
 	if (!zone.soa || typeof zone.soa !== "object") {
 		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
@@ -96,6 +101,11 @@ export function exportSnapshot(snapshot, { view } = {}) {
 	if (!snapshot || typeof snapshot !== "object") refuse(ZoneErrorCode.BAD_ZONE, "a snapshot must be an object");
 	if (snapshot.disabled) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone "${snapshot.zone}" is disabled and carries no content to export`, { zone: snapshot.zone });
+	}
+	// A forwarding or stub snapshot carries view entries with no nodes — the forwarding shape is the zone value's,
+	// not master-file content (the Q4 decision). Nothing to render, so the refusal says so.
+	if (snapshot.kind === "forward" || snapshot.kind === "stub") {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone "${snapshot.zone}" is a ${snapshot.kind} zone — its forwarding shape carries no record content to export`, { zone: snapshot.zone, field: "kind" });
 	}
 	if (!snapshot.soa || typeof snapshot.soa !== "object" || !Array.isArray(snapshot.soa.records) || !snapshot.soa.records[0]) {
 		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${snapshot.zone}" carries no soa rdata`, { zone: snapshot.zone });

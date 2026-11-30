@@ -165,12 +165,18 @@ describe("rule: apex SOA (the zone value owns it) and apex NS (the compile's com
 		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "primary" } }, null, by(), store([], [])), ZoneErrorCode.APEX_SOA_REQUIRED);
 	});
 
-	it("an enabled zone of ANY kind carries its soa (the compiler's contract) — a secondary too", () => {
-		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary" } }, null, by(), store([], [])), ZoneErrorCode.APEX_SOA_REQUIRED);
+	it("an ENABLED PRIMARY carries its soa; a secondary need not — its transfer brings it (the Q4 decision)", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "primary" } }, null, by(), store([], [])), ZoneErrorCode.APEX_SOA_REQUIRED);
+		// A secondary with its primaries and no soa yet is accepted at the write — the compile reports
+		// NOT_TRANSFERRED and nothing is served until the transfer lands (the preview allows the write).
+		const out = validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary", secondary: { primaries: ["10.0.0.1"] } } }, null, by(), store([], []));
+		expect(out.fields.kind).toBe("secondary");
 	});
 
-	it("a pre-transfer secondary is created disabled — half-built until its first transfer brings the soa", () => {
-		const out = validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary", disabled: true } }, null, by(), store([], []));
+	it("RED — a secondary without its required primaries block is refused, enabled or disabled (the Q4 decision)", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary" } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary", disabled: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		const out = validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary", secondary: { primaries: ["10.0.0.1"] }, disabled: true } }, null, by(), store([], []));
 		expect(out.fields.disabled).toBe(true);
 	});
 
@@ -327,14 +333,16 @@ describe("rule: the zone value's structured shapes (the r2 review's S3 — the c
 		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "x.example.", soa: {} } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
 	});
 
-	it("a well-formed soa, forward, secondary and dnssec are accepted", () => {
+	it("a well-formed forward block, secondary block and dnssec are accepted on a primary; a forward zone carries no soa (the Q4 decision)", () => {
 		const out = validateZoneWrite(
-			{ op: "create", fields: { name: "x.example.", kind: "forward", soa: SOA, forward: { to: ["10.0.0.1"] }, secondary: { primaries: ["10.0.0.2"] }, dnssec: true } },
+			{ op: "create", fields: { name: "x.example.", kind: "primary", soa: SOA, forward: { to: ["10.0.0.1"] }, secondary: { primaries: ["10.0.0.2"] }, dnssec: true } },
 			null,
 			by(),
 			store([], [])
 		);
 		expect(out.fields.forward).toEqual({ to: ["10.0.0.1"] });
+		// A forward zone's value carries no soa — the compile's kind rules refuse one (BAD_ZONE, field soa).
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, soa: SOA } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
 	});
 
 	it("a forward zone's forward block, a secondary's primaries and dnssec's shape are ruled whatever disabled says", () => {
@@ -707,3 +715,49 @@ describe("the soa's own serial (the r2 review's R6a/R6b nit)", () => {
 	});
 });
 
+describe("the kind rules at the write (the Q4 decision)", () => {
+	it("RED — an rrset into a forward or stub zone is refused KIND_HAS_NO_DATA, the answer naming `kind`", () => {
+		const fz = zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, soa: undefined });
+		const sz = zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["10.0.0.1"] }, soa: undefined });
+		const caught = (() => {
+			try {
+				validateRrsetWrite({ op: "create", fields: { zone: "f.example.", name: "gw.f.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, by(), store([fz, sz], []));
+			} catch (err) {
+				return toAnswer(err);
+			}
+		})();
+		expect(caught.code).toBe("KIND_HAS_NO_DATA");
+		expect(caught.field).toBe("kind");
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "s.example.", name: "gw.s.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, by(), store([fz, sz], [])), ZoneErrorCode.KIND_HAS_NO_DATA);
+	});
+
+	it("an rrset write into a not-yet-transferred secondary is allowed — NOT_TRANSFERRED is a write allowance, the compile's gate", () => {
+		const sz = zoneRow({ id: "zs", name: "example.", kind: "secondary", secondary: { primaries: ["10.0.0.1"] }, soa: undefined });
+		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, null, by(SOURCE_OWNERS.transfer), store([sz], []));
+		expect(out.fields.zone).toBe("example.");
+	});
+
+	it("the owner-local differential covers the kind rules: the kind refusal is the same on both sides", () => {
+		const kindDiff = (kindZone, label, mutation) => {
+			const deps = { zoneOf: () => kindZone, rrsetsOf: () => [] };
+			// The full-zone preview's side: the zone compiled WITH the write applied (the write's own row).
+			const write = { zone: mutation.fields.zone, name: mutation.fields.name, type: mutation.fields.type, view: null, ttl: null, records: mutation.fields.records, comment: null, source: "manual" };
+			let expected = null;
+			try {
+				previewZone(zoneValueOf(kindZone), [write]);
+			} catch (err) {
+				expected = err.code;
+			}
+			let actual = null;
+			try {
+				validateRrsetWrite(mutation, null, by(), deps);
+			} catch (err) {
+				actual = err.code;
+			}
+			expect(actual, label).toBe(expected);
+		};
+		kindDiff({ ...zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, soa: undefined }) }, "forward", { op: "create", fields: { zone: "f.example.", name: "gw.f.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } });
+		kindDiff({ ...zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["10.0.0.1"] }, soa: undefined }) }, "stub", { op: "create", fields: { zone: "s.example.", name: "gw.s.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } });
+		kindDiff({ ...zoneRow({ id: "zs2", name: "example.", kind: "secondary", secondary: { primaries: ["10.0.0.1"] }, soa: undefined }) }, "not-transferred secondary", { op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } });
+	});
+});

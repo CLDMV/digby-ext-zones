@@ -34,6 +34,8 @@ export const ZoneErrorCode = Object.freeze({
 	// Zone structure
 	APEX_SOA_REQUIRED: "APEX_SOA_REQUIRED", // the zone value carries no soa rdata
 	APEX_NS_REQUIRED: "APEX_NS_REQUIRED", // no NS rrset at the apex
+	NOT_TRANSFERRED: "NOT_TRANSFERRED", // an enabled secondary zone whose transfer has not brought its SOA yet (the Q4 decision — nothing is served until then)
+	KIND_HAS_NO_DATA: "KIND_HAS_NO_DATA", // an rrset in a forward or stub zone — those kinds carry no record content (the Q4 decision)
 	// Record model (CLDMV/digby#55)
 	SERIAL_SERVER_WRITTEN: "SERIAL_SERVER_WRITTEN", // a zone write naming `serial` from a module other than this package's compile pass
 	SOA_ON_RRSET: "SOA_ON_RRSET", // an rrset of type SOA — the SOA lives on the zone value, never on an rrset

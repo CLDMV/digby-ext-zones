@@ -392,7 +392,7 @@ describe("exportSnapshot → parse → compile round-trips", () => {
 	});
 
 	it("kind and serialPolicy do not round-trip through text — the reader always yields kind primary", () => {
-		const snap = compileZone(snapshotZone({ kind: "secondary" }), SNAPSHOT_RRSETS, null, { now: NOW });
+		const snap = compileZone(snapshotZone({ kind: "secondary", secondary: { primaries: ["10.0.0.1"] } }), SNAPSHOT_RRSETS, null, { now: NOW });
 		const { zone } = parseZoneFile(exportSnapshot(snap, { view: "lan" }));
 		expect(zone.kind).toBe("primary"); // the text carries records only; the caller keeps kind in the record store
 	});

@@ -109,7 +109,9 @@ Every refusal throws `ZoneError` — the package's own error type (`src/lib/erro
 
 | Code | Refuses |
 |---|---|
-| `BAD_ZONE` | a malformed zone value: missing/invalid name or kind, malformed or duplicated `views[]`, a bad `defaultTtl` |
+| `BAD_ZONE` | a malformed zone value: missing/invalid name or kind, malformed or duplicated `views[]`, a bad `defaultTtl`, a required block by kind missing (`secondary.primaries[]` for a secondary or stub zone, `forward.to[]` for a forward zone), a `soa` on a forward or stub zone, a forwarder or primary address that is not an IP literal (optionally with a port) |
+| `NOT_TRANSFERRED` | an ENABLED secondary zone whose transfer has not brought its `zone.soa` yet — the completeness gate for a secondary (nothing is served until then; a write allows it through, like the apex NS) |
+| `KIND_HAS_NO_DATA` | any rrset in a forward or stub zone — those kinds carry no record content |
 | `BAD_SERIAL_POLICY` | `serialPolicy` is neither `"date"` nor `"increment"` |
 | `APEX_SOA_REQUIRED` | an enabled zone with no `zone.soa` rdata |
 | `APEX_NS_REQUIRED` | an enabled zone with no NS rrset at its apex (in any view — each view needs it) |
@@ -161,6 +163,19 @@ Policies (`zone.serialPolicy`, default `"date"`):
 - **`increment`** — `previous + 1`, never below the previous by construction; `1` with no previous.
 
 First compile (no previous snapshot): `date` → today at `01`, `increment` → `1`. An unchanged compile with a previous snapshot returns that snapshot's serial unchanged; only a first compile computes a fresh base.
+
+## Forwarding and stub zones (the Q4 decision)
+
+A `forward` or `stub` zone compiles to its FORWARDING SHAPE, not a per-view snapshot: `{ zone, kind, disabled: false, fingerprint, views }` — no `serial` (the zone owns none; the compile pass writes no serial for these kinds and `serialPolicy` is ignored), no `soa`, no `defaultTtl`. One entry per covered view:
+
+```js
+views: {
+  "<view>": { forward: { to: ["10.0.0.1"] } }   // a forward zone
+  "<view>": { stub:   { primaries: ["10.0.0.1"] } } // a stub zone
+}
+```
+
+`forward.to[]` / `secondary.primaries[]` are required (every zone, enabled or disabled) and each entry is an IP literal, optionally with a port (`1.2.3.4:5353`, `[::1]:5353`, port 1-65535). `forward.views[]` (optional, a forward zone only) narrows the covered views to a subset of the zone's `views[]` — anything else is refused `BAD_VIEW`; absent (or empty), every view is covered. The zone carries NO rrsets: any record in a forward or stub zone is refused `KIND_HAS_NO_DATA`, and so is a `soa` on the zone value. The M6 fingerprint is taken over the canonical snapshot (the forwarding entries), so a forwarder change moves the fingerprint without a serial bump. A secondary zone compiles like a primary once its transfer has brought the SOA; until then an enabled secondary refuses `NOT_TRANSFERRED` — the one completeness gate a WRITE allows through beside the apex NS.
 
 ## Disabled zones
 

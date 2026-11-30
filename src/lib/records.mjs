@@ -72,6 +72,7 @@ const ANSWER_FIELD = Object.freeze({
 	APEX_NS_REQUIRED: "name",
 	SOA_ON_RRSET: "type",
 	ZONE_HAS_ORPHANS: "name",
+	KIND_HAS_NO_DATA: "kind",
 	BAD_OWNER: "name",
 	BAD_TTL: "ttl",
 	BAD_VIEW: "view",
@@ -100,6 +101,7 @@ export function toAnswer(err) {
 
 /**
  * The zone VALUE a record row compiles from: the compiler-known fields of the merged record, `disabled` booleaned.
+ * `forward` and `secondary` ride too — the kind-aware compile (the Q4 decision) needs the forwarding blocks.
  * @param {object|null} row - a zone record row (its fields plus `id` / `rowVersion` / `serial`)
  * @returns {object}
  */
@@ -111,6 +113,8 @@ export function zoneValueOf(row) {
 		soa: row?.soa,
 		serialPolicy: row?.serialPolicy,
 		defaultTtl: row?.defaultTtl,
+		forward: row?.forward,
+		secondary: row?.secondary,
 		disabled: row?.disabled === true
 	};
 }
@@ -124,13 +128,17 @@ export function zoneValueOf(row) {
  *
  * @param {object} zoneValue - the zone value (see {@link zoneValueOf})
  * @param {object[]} rrsets - the zone's rrsets with the write applied
- * @throws {import("./errors.mjs").ZoneError} on any refusal but the apex NS
+ * @throws {import("./errors.mjs").ZoneError} on any refusal but the COMPLETENESS ones (the apex NS, and a secondary's
+ *   NOT_TRANSFERRED — the Q4 decision's transfer gate)
  */
 export function previewZone(zoneValue, rrsets) {
 	try {
 		compileZone(zoneValue, rrsets ?? [], null);
 	} catch (err) {
-		if (err instanceof ZoneError && err.code === ZoneErrorCode.APEX_NS_REQUIRED) return;
+		// The COMPLETENESS rules a WRITE allows through (a zone is built record by record; the compile enforces them
+		// when the zone is served): the apex NS, and — the Q4 decision — a secondary whose transfer has not brought
+		// its SOA yet. Everything else refuses the write exactly as the compile would.
+		if (err instanceof ZoneError && (err.code === ZoneErrorCode.APEX_NS_REQUIRED || err.code === ZoneErrorCode.NOT_TRANSFERRED)) return;
 		throw err;
 	}
 }
@@ -199,13 +207,15 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	// are ruled here and at compile time by the same code.
 	const merged = { ...stripRow(current), ...out };
 	validateZone(merged);
-	// RULE (apex SOA): an ENABLED zone carries its SOA on the zone value — on create, and an update may not drop it.
-	// The compiler refuses to compile any enabled zone without one (compileZone's APEX_SOA_REQUIRED, whatever the
-	// kind), so the record matches: a pre-transfer secondary (or a forward/stub zone awaiting its shape) is created
-	// DISABLED, half-built, and the rule holds only enabled.
+	// RULE (apex SOA, per kind — the Q4 decision): an ENABLED PRIMARY carries its SOA on the zone value — on create,
+	// and an update may not drop it. An enabled SECONDARY need not: its SOA arrives with the transfer, and until then
+	// the compile reports NOT_TRANSFERRED (the preview allows the write; nothing is served). A forward or stub zone
+	// carries NO soa at all — the compiler's kind rules refuse it above (the zone-value shapes run on the merged
+	// value, enabled or disabled).
 	const soa = out.soa !== undefined ? out.soa : current?.soa;
 	const disabled = (out.disabled ?? current?.disabled) === true;
-	if (!disabled && !(soa && typeof soa === "object" && !Array.isArray(soa))) {
+	const kind = out.kind ?? current?.kind ?? "primary";
+	if (!disabled && kind === "primary" && !(soa && typeof soa === "object" && !Array.isArray(soa))) {
 		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${out.name ?? current?.name}" carries no soa rdata`, { zone: out.name ?? current?.name, field: "soa" });
 	}
 	// The derived unique `key`: the zone's name in the codec's canonical folded form (the r2 review's S1 — `EXAMPLE.`
