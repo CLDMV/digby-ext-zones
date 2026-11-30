@@ -38,10 +38,44 @@ Two record types, declared in the manifest and composed under the shared `record
 | `record.history(id, { type, limit })` | one record's history, newest first, through `self.host.records.history.list` |
 | `recompile()` | run the persisted compile pass now (every zone compiled from its records, the serial written back) |
 | `import.parse(text, { kind, lines })` | parse a master file (RFC 1035) into a zone value + rrsets — pure, unpersisted; `lines: true` adds the rrsets' first lines as a parallel array |
+| `import.file(text, options)` | import a master file into the store — the parsed zone and its rrsets written in ONE action (see "Import and export" below) |
+| `export.file(name, { view })` | one stored zone as a master file, rendered from its last good compiled snapshot (see "Import and export" below); null when the zone is not stored |
+| `check(name)` | check one stored zone — every compiler refusal per owner group and the four warnings (see "Import and export" below); null when the zone is not stored |
 | `compile(zone, rrsets, previous, options)` | compile into the frozen per-view snapshot — a primary or transferred secondary into the authoritative per-view snapshot, a forward/stub zone into its forwarding shape (`{ kind, views: { <view>: { forward: { to } } / { stub: { primaries } } } }`, no serial), an untransferred secondary refused `NOT_TRANSFERRED` |
 | `export.zone(zone, rrsets)` / `export.snapshot(snapshot)` | render a master file / a snapshot |
 
 The record leaves and `recompile` are the host's surface (the UI reaches them with host standing), like the settings leaves; the four published leaves are `import.parse`, `compile`, `export.zone`, `export.snapshot`.
+
+## Import and export (digby#14)
+
+The io round: a master file into the store and back out, and a check that reports a zone's problems without fixing anything. The logic lives in `src/lib/import.mjs` and `src/lib/check.mjs`; the leaves (`src/api/zones/import/file.mjs`, `src/api/zones/export/file.mjs`, `src/api/zones/check.mjs`) validate option shapes and wire `self.host.records.*`. None of the three is published — the operator's surface, reached with host standing like the record leaves; `import.parse` stays published in the old entry's place.
+
+### `import.file(text, options)` — options `{ name?, views?, mode = "create" | "replace", dryRun? }`
+
+The reader parses (`lines: true`, so a refusal names its master-file line) and the rrsets are **merged by folded (name, type)** before anything else: the reader groups consecutive records only, so non-adjacent records with the same name and type would collide on the derived key — records concatenate in file order, the first TTL and comment win, and a differing TTL inside one merged rrset warns `TTL_MERGED` with the owner, the type and the group's first line. A merged file carrying **more than 500 rrsets refuses `IMPORT_TOO_LARGE`** (field `text`) — the cap lifts with digby#58's indexed lookups, and no deadline override or chunked commit substitutes for it.
+
+`name`, when given, must fold to the file's origin (`IMPORT_NAME_MISMATCH`, field `name`). `mode: "create"` refuses `ZONE_EXISTS` on a stored zone; `mode: "replace"` refuses `ZONE_NOT_FOUND` without one. The soa is stored **exactly as parsed, serial included**; the file's serial is reported as `fileSerial` and never written to the zone record (that serial is server-written) — the compile pass seeds its first compile from the stored soa's serial, so the first compiled serial is strictly greater than the file's under either policy. A replace compares the soa **without** its serial, updates `defaultTtl` when it differs, and updates the stored `views` only when the `views` option is given and different; the zone's `kind` and `disabled` are never touched.
+
+The **replace diff** matches the file's rrsets against the stored rows by the derived unique key (never touching view-tagged or sourced rows): **removes first** (a stored manual view-null rrset absent from the file), then **updates** (an update names only `ttl`, `records` and `comment`, and carries `ifRevision`), then **creates** (`UUID.TB()` ids, as record.set does). Records compare canonically — each record formatted through the codec, the sorted strings compared. A file rrset **equal** to a stored sourced view-null rrset with the same owner and type is skipped and counted `sourced` in the plan — the file restates what the owning module wrote, and a manual override must not appear; a file rrset that only differs from the sourced one IS a manual create (the operator's data wins).
+
+**The pre-check**: the final merged state — the zone value with the diff applied, every surviving stored row, the creates — runs through the lib check BEFORE any write. Any error refuses `IMPORT_REFUSED` with the first error's owner, type, line and rule (all strings in the answer's `fields`, the count in the message) and nothing written. After every apply the result status must be `applied`/`rebased`/`tombstoned`/`noop` — anything else is `IMPORT_REFUSED` with the item's owner and type; an answer from the store is wrapped the same way. The validate leaves stay as the backstop. **All-or-none needs `actions.transactions` on (the digby app has it)**: with it on, every write joins the caller's action and commits all or none; with it off, the pre-check makes a refusal very unlikely, but a store fault partway can leave a partial zone. The rrsets write in batches of at most 200 (rummage's BATCH_MAX), removes before updates before creates.
+
+`dryRun: true` runs the parse, the diff and the pre-check and writes nothing — the result carries the plan and the check (errors and warnings) instead. The result otherwise: `{ zone, mode, dryRun, fileSerial, plan: { zone: "create"|"update"|"noop", create, update, remove, unchanged, sourced }, warnings }`.
+
+### `export.file(name, { view })`
+
+The export renders the zone's **last good compiled snapshot** — what the server serves now, which can lag a fresh write by the compile tick's debounce. A stored-records export was deliberately dropped: it would re-import sourced data as the operator's own, and the snapshot is the one state the compiler already merged. A zone that is not stored answers `null`; a forward or stub zone refuses `KIND_HAS_NO_DATA`; a disabled one `ZONE_DISABLED`; no snapshot yet `NOT_COMPILED` (run `self.zones.recompile`); with no `view` named, the zone's only view — or `"all"` for a viewless zone; several views and no `view` refuses `VIEW_REQUIRED`; an unknown one `BAD_VIEW`.
+
+### `check(name)`
+
+The check validates the zone value once up front (a failure reports that one error and stops), then compiles the **apex owner group with the completeness rules** (`preview: false`) and **every other owner group in the compiler's preview**, over `{ ...zone, disabled: false }` — a disabled zone checks as if enabled. The compiler stops at its first refusal, so the check reports **the FIRST refusal per owner group** — one honest refusal per owner is what the operator fixes by; the docs say so. When there are no errors, the warnings are computed from a successful full compile:
+
+- **W1 `DANGLING_TARGET`** — an in-zone CNAME/MX/NS/SRV target with no usable data in that view: an MX, NS or SRV target needs A/AAAA at the name, a CNAME target needs any data at all. Targets at or below a delegation cut are skipped (the child zone owns the name space), a wildcard that could match the target (RFC 4592's source of synthesis — `*` over the target's first label) absorbs the warning, and the null target `.` is ignored.
+- **W2 `TARGET_IS_ALIAS`** — an MX, NS or SRV target that is a CNAME owner in that view (RFC 2181 §10.3). The alias is the diagnosis: where W2 fires, W1 stays out of the way.
+- **W3 `MISSING_GLUE`** — an NS target inside its own delegation's bailiwick with no A/AAAA there, named at the cut. An apex NS target without an address is W1, not W3.
+- **W4 `OVERRIDE_ACTIVE`** — a manual rrset overriding a sourced one, computed from the rrset list (the compiled snapshot has already dropped the overridden entry). Informational.
+
+`forward` and `stub` zones check only that the zone value validates (they carry no record content). The result: `{ zone, ok, errors: [{ code, owner?, type?, view?, message }], warnings: [...] }`; a zone that is not stored answers `null`.
 
 ## The persisted compile
 

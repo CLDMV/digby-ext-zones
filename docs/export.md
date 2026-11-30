@@ -49,6 +49,10 @@ Rdata names (CNAME targets, MX exchanges, SOA mname/rname, NS targets) always re
 - Delegation NS and glue A/AAAA are exported like any other data — a master file legitimately contains them, and the recompiler re-derives the delegation and glue markers from them. Empty non-terminal nodes (no rrsets) emit nothing; the recompiler recreates them from the records below.
 - A node's rrset renders as one group of consecutive lines with the node rrset's TTL and its comment on the first line. Nodes' merged records keep the compiler's merged order.
 
+## Import and export
+
+The io round (digby#14) rides this exporter: `self.zones.export.file(name, { view })` renders a stored zone from its **last good compiled snapshot** — `exportSnapshot(snapshotOf(name), { view })`, so the text is what the server serves now and can lag a fresh write by the compile tick's debounce. `self.zones.import.file(text, options)` persists a master file through the record store (the parsed values, the soa with its serial as parsed); `self.zones.import.parse(text)` is the pure parse this document's round-trip contract describes, and `self.zones.check(name)` reports a zone's refusals and warnings without writing. See docs/zones.md, "Import and export".
+
 ## Refusals
 
 | Where | Code | When |
