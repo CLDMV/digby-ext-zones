@@ -28,8 +28,8 @@ import { clearSnapshots } from "../../lib/state.mjs";
  * zone keeps being written. So a sustained import compiles a zone at most once every 5 s (one serial bump, one zone
  * version, one push to the org), not once per 250 ms poll. */
 const QUIET_MS = 250;
-/** The debounce's maximum wait: how long after a zone's first UNSERVED mark its compile may still be held off, quiet
- * or not — a sustained import cannot starve a compile past this. */
+/** The debounce's maximum wait: how long after the first UNSERVED mark a compile may still be held off, quiet
+ * or not — a sustained import cannot starve a compile past this. The window is GLOBAL (one shared debounce). */
 const MAX_WAIT_MS = 5000;
 /** How long a failed pass waits before the tick retries it — at most one retry every 5 s while it keeps failing
  * (the r3 review's S-new-5; the dirty zones stay dirty, so the retry needs no new record write). */
@@ -45,11 +45,15 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
  * than `MAX_WAIT_MS` after the first UNSERVED mark — the quiet window is GLOBAL (DB4), one shared debounce over the
  * org's writes rather than one per zone, so a zone whose own writes stopped can still wait the full 5 s while another
  * zone keeps being written. A burst of writes coalesces into one compile a quiet 250 ms later, and a sustained import
- * cannot compile more often than once every 5 s. The dirty state is cleared only when a
- * pass SUCCEEDS: a pass that rejects (a store not ready, an apply that throws) stays dirty and is retried by the next
- * tick, at most one retry every `RETRY_MS` while it keeps failing, the failure logged (the r3 review's S-new-5 —
- * the old tick cleared the flag first, so a failed pass waited for the next record write). A zone the pass REPORTS
- * (an incomplete one, `ok: false`) is not a rejection: the pass ran, the zone's next record write re-marks it.
+ * cannot compile more often than once every 5 s.
+ * The dirty state is cleared only when a pass SUCCEEDS. A pass that rejects (a store not ready, an apply that throws)
+ * stays dirty and is retried by the next tick, at most one retry every `RETRY_MS` while it keeps failing, the failure
+ * logged (the r3 review's S-new-5 — the old tick cleared the flag first, so a failed pass waited for the next record
+ * write). So does a zone the pass reports as an OPERATIONAL FAULT (digby#59 part 3, the r2 review's S1): the pass
+ * resolved, but a zone it could not persist — an apply rejection, a store error, a TypeError from a broken wire leaf —
+ * stays dirty and is retried with the same backoff, never forgotten the moment the pass resolves. A zone the pass
+ * REFUSES (`ok: false` with a code — the zone's own data saying no) is not a fault: the pass ran, the zone's next
+ * record write re-marks it.
  *
  * The zone keys arrive from the data:changed listener — {@link compileTick.markDirty}, which records the changed
  * row's zone key — and a pass the announcements name nothing for (the boot tick's) compiles everything. Exported for
@@ -85,21 +89,41 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 			dirty.zones.clear();
 			// The marks this pass serves are served: a mark landing DURING the pass starts a fresh window.
 			dirty.firstMark = null;
-			return run(all ? undefined : zones).then(
-				() => {
+			// The fulfilled branch (digby#59 part 3, the r2 review's S1): the pass resolved, but the zones it reports
+			// with fault:true — an apply rejection, a store error, a TypeError from a broken wire leaf — could not be
+			// persisted, so they stay dirty and the backoff holds the retry off, exactly as for a rejected pass. A
+			// refusal is not a fault: the zone's own next record write re-marks it.
+			const keepFaultedDirty = (results) => {
+				const faulted = Array.isArray(results) ? results.filter((r) => r?.fault) : [];
+				if (faulted.length === 0) {
 					dirty.retryAfter = 0;
-				},
-				(err) => {
-					// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
-					// for one interval. The debounce window resets with it — the next tick past the backoff retries
-					// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
-					dirty.all = dirty.all || all;
-					for (const key of zones) dirty.zones.add(key);
-					dirty.retryAfter = now() + RETRY_MS;
-					dirty.firstMark = null;
-					log(`the compile pass failed; it stays dirty and the next tick retries it: ${err?.message ?? String(err)}`);
+					return;
 				}
-			);
+				// Only the FAULTED zones are re-marked (digby#59 part 3, the r2 review's D6): a full pass's retry would
+				// recompile the healthy zones too, and a healthy zone's next record write re-marks it anyway.
+				for (const f of faulted) {
+					try {
+						dirty.zones.add(foldKey(f.zone));
+						// catch-exempt: the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen
+					} catch {
+						dirty.all = true; // a zone name that cannot fold marks everything — a missed retry must not happen
+					}
+				}
+				dirty.retryAfter = now() + RETRY_MS;
+				dirty.firstMark = null;
+				log(`the compile pass reported ${faulted.length} operational fault${faulted.length === 1 ? "" : "s"} (${faulted.map((f) => f.zone).join(", ")}); the zones stay dirty and the next tick retries them`);
+			};
+			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
+			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
+				// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
+				// for one interval. The debounce window resets with it — the next tick past the backoff retries
+				// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
+				dirty.all = dirty.all || all;
+				for (const key of zones) dirty.zones.add(key);
+				dirty.retryAfter = now() + RETRY_MS;
+				dirty.firstMark = null;
+				log(`the compile pass failed; it stays dirty and the next tick retries it: ${err?.message ?? String(err)}`);
+			});
 		},
 		// The data:changed listener: the frame is content-free ({ type, scopeId, ids? }), so the changed row's zone key
 		// is read from the store — one `records.get` per id, the tombstone included (a removed zone's own frame names
@@ -133,6 +157,7 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 					// The chain's own rejection is handled HERE, terminally: a row that cannot be read, or a zone key
 					// that cannot be folded, marks everything dirty — a missed zone key must not become a missed
 					// compile, and nothing is left unhandled.
+					// catch-exempt: the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile
 					.catch(() => {
 						dirty.all = true;
 					});
@@ -211,9 +236,10 @@ export function activate(context) {
 	// caller, so both jobs are this package's own server work forever, and the listener below only marks the changed
 	// zones dirty. The changed job is an `every` tick — the fixed 250 ms poll behind the tick's real debounce (the r4
 	// review's M11: a dirty zone compiles once the writes have been quiet for `QUIET_MS`, and no later than
-	// `MAX_WAIT_MS` after its first unserved mark, so a sustained import compiles at most once every 5 s) —
-	// and the boot job is the first tick, so the snapshots a consumer reads exist without a first write. Everything
-	// the jobs and the listener touch is captured here at entry — `self` is in-call-only, a stored closure has none.
+	// `MAX_WAIT_MS` after the first unserved mark — the window is GLOBAL, one shared debounce over the org's writes,
+	// so a sustained import compiles at most once every 5 s) — and the boot job is the first tick, so the
+	// snapshots a consumer reads exist without a first write. Everything the jobs and the listener touch is
+	// captured here at entry — `self` is in-call-only, a stored closure has none.
 	clearSnapshots();
 	const recordsQuery = self.host.records.query;
 	const recordsFind = self.host.records.find;

@@ -24,7 +24,12 @@
 import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { compileAll } from "../../src/lib/compile-run.mjs";
+import { compileTick } from "../../src/api/zones/zones.mjs";
+import { answer } from "@cldmv/rummage/answer";
 import { foldKey, zoneFingerprint } from "../../src/lib/compiler.mjs";
 import { clearSnapshots, setSnapshot, snapshotNames } from "../../src/lib/state.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
@@ -148,20 +153,37 @@ describe("the persisted compile pass", () => {
 		// And the snapshot was NOT recorded ahead of the record (the r2 review's S6): nothing is in the state.
 	});
 
-	it("RED — a refused serial write (the r1 review's swallowed SERIAL_SERVER_WRITTEN) reports and logs instead of vanishing", async () => {
-		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
-		s.apply = async (mutation) => {
-			s.applied.push(mutation);
-			const err = new Error("the serial is server-written — only the compile pass writes them");
-			err.code = "SERIAL_SERVER_WRITTEN";
-			err.answer = true;
-			throw err;
+	it("RED — a refused serial write (the r1 review's swallowed SERIAL_SERVER_WRITTEN) is a REFUSAL: reported with its code, runs once, the dirty state clears (A1)", async () => {
+		let t = 1_000_000;
+		const now = () => t;
+		const zones = [zoneRow()];
+		let calls = 0;
+		// The serial write's refusal reaches the pass as rummage throws it: an ANSWER (`answer: true` — the
+		// framework's record apply converts every validate refusal to one). An answer is the write's "no" —
+		// rummage reverts it and never retries it (src/lib/records/answer.mjs:20-26) — so the pass must report it
+		// with its code and NEVER retry it: the reviewer's D2 showed a SERIAL_SERVER_WRITTEN answer on the
+		// hot-enable path looping every 5 s forever.
+		const apply = async () => {
+			calls++;
+			throw answer("SERIAL_SERVER_WRITTEN", "the serial and the content fingerprint are server-written — only the compile pass writes them", { field: "serial" });
 		};
-		const { lines, log } = collectingLog();
-		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
-		expect(out[0].ok).toBe(false);
-		expect(out[0].code).toBeNull(); // a plain answer error is not a ZoneError — the message still names it
-		expect(lines[0]).toMatch(/SERIAL_SERVER_WRITTEN|server-written/);
+		const runs = [];
+		const run = async (zs) => {
+			const out = await compileAll({ query: async (type) => (type === "zone" ? zones : [rrsetRow()]).map((r) => ({ ...r })), apply, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...(zs ? { zones: zs } : {}) });
+			runs.push(out);
+			return out;
+		};
+		const tick = compileTick({ run, readRow: async () => null, now, log: () => {} });
+		await tick.tick();
+		expect(runs[0][0]).toMatchObject({ ok: false, code: "SERIAL_SERVER_WRITTEN" });
+		expect(runs[0][0].fault).toBeUndefined();
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		expect(runs.length).toBe(1); // a refusal is never retried — the D2 loop is gone
+		expect(calls).toBe(1);
+		expect(tick.isDirty()).toBe(false); // the zone's next record write re-marks it, the tick does not
 	});
 
 	it("a disabled zone compiles to its empty snapshot; the serial stands still and the fingerprint lands (the empty content's)", async () => {
@@ -367,20 +389,60 @@ describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
 		// at unit level in tests/zones/records.test.vitest.mjs).
 	});
 
-	it("a sweep whose tombstone is refused is logged and the pass goes on", async () => {
+	it("a sweep whose tombstone is REFUSED reports a refusal and runs once — the zone is never retried (the r4 review's M2)", async () => {
 		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
 		s.zones.length = 0;
 		s.apply = async (mutation) => {
 			s.applied.push(mutation);
+			// The hot-enable shape (the reviewer's F9): the tombstone is REFUSED — an answer, the write's "no".
 			const err = new Error("the source is written by its owner");
 			err.code = "BAD_SOURCE";
 			err.answer = true;
 			throw err;
 		};
+		let t = 1_000_000;
+		const runs = [];
+		const run = async (zs) => {
+			const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...(zs ? { zones: zs } : {}) });
+			runs.push(out);
+			return out;
+		};
+		const tick = compileTick({ run, readRow: async () => null, now: () => t, log: () => {} });
+		await tick.tick();
+		// A refusal is reported with its code — NOT a fault — and the tick clears it: the sweep never retries it.
+		expect(runs[0]).toEqual([expect.objectContaining({ zone: "example.", ok: false, code: "BAD_SOURCE" })]);
+		expect(runs[0][0].fault).toBeUndefined();
+		expect(tick.isDirty()).toBe(false);
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		expect(runs.length).toBe(1); // the reviewer's F9 loop is gone
+		expect(s.applied.length).toBe(1);
+	});
+
+	it("the sweep's log counts only the tombstones that LANDED — refusals and faults are named beside them (the r5 review's N2)", async () => {
+		const s = fakeStore({
+			zones: [],
+			rrsets: [rrsetRow({ id: "r1" }), rrsetRow({ id: "r2", name: "www.example." }), rrsetRow({ id: "r3", name: "mail.example." })]
+		});
+		// Three orphans of the removed zone: the first tombstone LANDS, the second is REFUSED, the third faults.
+		let calls = 0;
+		s.apply = async (mutation) => {
+			calls++;
+			if (calls === 2) {
+				const err = new Error("the source is written by its owner");
+				err.code = "BAD_SOURCE";
+				err.answer = true;
+				throw err;
+			}
+			if (calls === 3) throw new Error("the store is unreachable");
+			return { status: "tombstoned" };
+		};
 		const { lines, log } = collectingLog();
-		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
-		expect(out).toEqual([]); // no zone records left; the sweep's failure did not fail the pass
-		expect(lines.join("\n")).toMatch(/could not tombstone/);
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
+		// The count is only what landed; the refusal and the fault are named, not folded into it.
+		expect(lines.join("\n")).toMatch(/1 orphaned rrset record tombstoned, 1 refused, 1 faulted \(their zone was removed/);
 	});
 });
 
@@ -450,5 +512,130 @@ describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 		s.rrsets.push(rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ ns: "ns1.example." }] }));
 		out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
 		expect(out[0]).toMatchObject({ zone: "example.", ok: true, serial: 2026112501, changed: true });
+	});
+});
+
+
+describe("the pass's serial write carries base — the restore loop (digby#59 part 3, the r4 review's M1)", () => {
+	// The real rummage-ext-store repository + memory driver, adapted from the reviewer's F6: a zone written twice, a
+	// backup snapshot taken, three more writes, then the documented recovery — restore. The restore marks the
+	// counters it removed SUPERSEDED, so a write that reuses one WITHOUT a matching `base` is answered with a
+	// review, which rummage's apply throws as the `conflict` answer (src/ext-host/records.mjs:658-659 → :403) —
+	// the pass looped 720 conflicts an hour on it.
+	const req = createRequire(import.meta.url);
+	const storeLib = path.join(path.dirname(req.resolve("@cldmv/rummage/package.json")), "packages", "rummage-ext-store", "src", "lib");
+
+	async function restoredStore() {
+		const [repoMod, driverMod, conflictMod, rowMod] = await Promise.all([
+			import(pathToFileURL(path.join(storeLib, "repository.mjs")).href),
+			import(pathToFileURL(path.join(storeLib, "memory-driver.mjs")).href),
+			import(pathToFileURL(path.join(storeLib, "conflict.mjs")).href),
+			import(pathToFileURL(path.join(storeLib, "row.mjs")).href)
+		]);
+		const driver = driverMod.createMemoryDriver();
+		const repo = repoMod.createRepository({ driver, registry: conflictMod.createTypeRegistry(), deviceId: "d_probe" });
+		const id = rowMod.newId();
+		const base = { name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false };
+		await repo.applyMutation({ recordType: "zone", id, op: "upsert", ifRevision: 0, fields: base, author: "p_probe" });
+		for (const s of [2026112501, 2026112502]) {
+			const cur = await repo.get("zone", id);
+			await repo.applyMutation({ recordType: "zone", id, op: "upsert", ifRevision: cur.rowVersion, fields: { serial: s }, author: null });
+		}
+		const snap = JSON.parse(JSON.stringify({ version: 2, meta: { schemaVersion: 0, flushFormatVersion: 0 }, records: driver._all(), versions: driver._versions() }));
+		for (const s of [2026112503, 2026112504, 2026112505]) {
+			const cur = await repo.get("zone", id);
+			await repo.applyMutation({ recordType: "zone", id, op: "upsert", ifRevision: cur.rowVersion, fields: { serial: s }, author: null });
+		}
+		await driver.restore(snap);
+		// The pass's reach into the store, as `self.host.records.apply` composes it: an update becomes an upsert
+		// with the pass's ifRevision, and a `review` answer is thrown as the `conflict` answer.
+		let reviews = 0;
+		const apply = async (m) => {
+			const cur = await repo.get("zone", m.id);
+			const res = await repo.applyMutation({
+				recordType: m.recordType,
+				id: m.id,
+				op: "upsert",
+				ifRevision: m.ifRevision,
+				fields: m.fields,
+				...(m.base && typeof m.base === "object" ? { base: m.base } : {}),
+				author: null
+			});
+			if (res.status === "review") {
+				reviews++;
+				throw answer("conflict", "This record changed after the change was made — review the change and apply it again");
+			}
+			return { status: res.status };
+		};
+		const query = async (type) => (type === "zone" ? [{ ...(await repo.get("zone", id)).data, id, rowVersion: (await repo.get("zone", id)).rowVersion }] : [{ ...rrsetRow(), zone: "example." }]);
+		return { repo, driver, snap, id, apply, query, reviews: () => reviews, row: async () => repo.get("zone", id) };
+	}
+
+	it("F6 after a backup restore, a content change LANDS — the pass never conflicts forever", async () => {
+		const s = await restoredStore();
+		let t = 1_000_000;
+		const runs = [];
+		const applied = [];
+		const run = async (zs) => {
+			const out = await compileAll({ query: s.query, apply: async (m) => { applied.push({ m, rowVersionBefore: (await s.row()).rowVersion }); return s.apply(m); }, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...(zs ? { zones: zs } : {}) });
+			runs.push(out);
+			return out;
+		};
+		const tick = compileTick({ run, readRow: async () => null, now: () => t, log: () => {} });
+		await tick.tick();
+		// Then a content change: a new rrset marks the zone, the fingerprint moves, the pass writes again.
+		const zoneQuery = s.query; // capture BEFORE the reassignment — the new one delegates to it
+		s.query = async (type) => (type === "zone" ? await zoneQuery(type) : [{ ...rrsetRow(), zone: "example." }, { ...rrsetRow({ id: "r2", name: "www.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] }), zone: "example." }]);
+		await tick.markDirty({ type: "rrset", ids: ["r2"] });
+		await new Promise((r) => setTimeout(r, 0)); // the frame's readRow chain lands before the tick
+		for (let i = 0; i < 6; i++) {
+			t += 6000;
+			await tick.tick();
+		}
+		// The content change LANDED: the stored fingerprint is the compiled one, the write carried the row as the
+		// pass read it (base), and the pass did not loop — a bounded handful of passes, the zone clean at the end
+		// (the reviewer's F6: 720 conflicts an hour, the serial stale forever).
+		const row = await s.row();
+		expect(runs.length).toBeLessThanOrEqual(4);
+		expect(tick.isDirty()).toBe(false);
+		expect(applied.length).toBeGreaterThanOrEqual(1);
+		expect(row.data.fingerprint).toBe(applied.at(-1).m.fields.fingerprint);
+		// The base is the row as THIS pass read it (the superseded-counter match).
+		expect(applied.at(-1).m.base.rowVersion).toBe(applied.at(-1).rowVersionBefore);
+	});
+
+	it("F6b control: on the restored store the same write without base answers a review — with base it lands", async () => {
+		const s = await restoredStore();
+		const cur = await s.row();
+		// The loop's shape (the reviewer's F6): the pass's FIRST write after the restore lands — its ifRevision is
+		// the restored counter, outside the taken range. Its SECOND write reuses the counter the first write
+		// created — superseded by the restore — and WITHOUT base the repository answers a review, thrown back as
+		// the `conflict` answer the pass retried forever. The review does not advance the row.
+		const first = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: cur.rowVersion, fields: { serial: 2026112506 }, author: null });
+		expect(first.status).toBe("applied");
+		const afterFirst = await s.row();
+		const noBase = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: afterFirst.rowVersion, fields: { serial: 2026112507 }, author: null });
+		expect(noBase.status).toBe("review");
+		// With base — the row as it stands — the same write lands.
+		const withBase = await s.repo.applyMutation({ recordType: "zone", id: s.id, op: "upsert", ifRevision: afterFirst.rowVersion, fields: { serial: 2026112507 }, base: { ...afterFirst.data, id: s.id, rowVersion: afterFirst.rowVersion }, author: null });
+		expect(withBase.status).toBe("applied");
+	});
+});
+
+describe("a `rebased` serial write is LANDED (the r5 review's N1)", () => {
+	it("an apply answering `rebased` gives a clean pass — the zone compiles, the serial stands", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		s.apply = async (mutation) => {
+			s.applied.push(mutation);
+			const row = s.zones.find((z) => z.id === mutation.id);
+			if (row && mutation.fields) Object.assign(row, mutation.fields);
+			// rummage's records.apply answers `rebased` when the write was applied and rebased onto the record as
+			// it stands (src/ext-host/records.mjs:649) — landed, never a refusal (it cannot occur today, the zone
+			// carries no mergeable fields, but the shape is accepted).
+			return { status: "rebased", record: null };
+		};
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log: () => {} });
+		expect(out[0]).toMatchObject({ ok: true });
+		expect(s.zones[0].serial).toBeTypeOf("number");
 	});
 });

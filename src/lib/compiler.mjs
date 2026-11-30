@@ -23,7 +23,7 @@
 
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import { TYPE, formatName, parseName } from "./codec.mjs";
+import { TYPE, formatName, isNameParseFailure, isWireError, parseName } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** The rrset source values (#14). `manual` outranks the others inside one view. */
@@ -178,9 +178,11 @@ export function validateZone(zone) {
 	try {
 		parseName(zone.name);
 	} catch (err) {
-		// A ZoneError escaping the seam is this package's own wiring refusal (e.g. WIRE_NOT_READY) — never a
-		// name-parse failure; only a wire failure gets mapped, with the original as cause.
-		if (err instanceof ZoneError) throw err;
+		// Only a wire error whose code is a name-parse failure (the `isNameParseFailure` allowlist) gets mapped, with
+		// the original as cause. Everything else propagates (fail closed, digby#59 part 3): a ZoneError escaping the
+		// seam is this package's own wiring refusal (e.g. WIRE_NOT_READY), a TypeError is a broken wire leaf — never
+		// a name-parse failure.
+		if (!isNameParseFailure(err)) throw err;
 		refuse(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name, field: "name", cause: err });
 	}
 	if (!ZONE_KINDS.includes(zone.kind)) refuse(ZoneErrorCode.BAD_ZONE, `zone kind ${JSON.stringify(zone.kind)} is not one of ${ZONE_KINDS.join(", ")}`, { zone: zone.name, field: "kind" });
@@ -311,7 +313,9 @@ function checkSoaShape(soa, zoneName) {
 		try {
 			parseName(value);
 		} catch (err) {
-			if (err instanceof ZoneError) throw err;
+			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped
+			// to the refusal the name error is; anything else propagates — a wire bug is never a caller's BAD_ZONE.
+			if (!isWireError(err)) throw err;
 			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} "${value}" does not parse as an absolute name`, { zone: zoneName, field: "soa", cause: err });
 		}
 	}
@@ -409,9 +413,10 @@ function validateRrset(zone, zoneLabels, zoneKey, hasViews, viewNames, rr, index
 				refuse(ZoneErrorCode.BAD_OWNER, `rrset for "${rr.name}" claims zone ${JSON.stringify(rr.zone)}, not "${zone.name}"`, ctx);
 			}
 		} catch (err) {
-			// A zone claim that does not parse is a caller shape error, mapped like every other owner-side refusal —
-			// the wire failure underneath as cause; a raw WireError never escapes the compiler (errors.mjs's contract).
-			if (err instanceof ZoneError) throw err;
+			// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to
+			// the caller-shape refusal it is; anything else propagates — a wire bug is never a caller's BAD_OWNER
+			// (errors.mjs's contract).
+			if (!isWireError(err)) throw err;
 			refuse(ZoneErrorCode.BAD_OWNER, `rrset for "${rr.name}" claims zone ${JSON.stringify(rr.zone)}, which does not parse as an absolute name`, { ...ctx, cause: err });
 		}
 	}
@@ -439,8 +444,9 @@ function parseOwner(name, ctx) {
 	try {
 		return parseName(name);
 	} catch (err) {
-		// Same rule as validateZone: a ZoneError from the seam is a wiring refusal, not a parse failure.
-		if (err instanceof ZoneError) throw err;
+		// Fail closed on the wire's own class (digby#59 part 3, the r2 review's N3): a wire failure is mapped to the
+		// refusal the name error is; anything else propagates — a wire bug is never a caller's BAD_OWNER.
+		if (!isWireError(err)) throw err;
 		return refuse(ZoneErrorCode.BAD_OWNER, `"${name}" does not parse as an absolute name`, { ...ctx, cause: err });
 	}
 }
