@@ -232,9 +232,10 @@ export const WireErrorCode = liveNamespace("errors.codes");
  * BAD_PRESENTATION, RELATIVE_NAME, LABEL_TOO_LONG, NAME_TOO_LONG; raised across names.mjs:81-139) —
  * and those four are values of the wire's code table (`src/lib/errors.mjs:19-51`). A wire error with any OTHER code
  * (BAD_RDATA, TRUNCATED, …), a ZoneError, a TypeError or anything else propagates — fail closed with an explicit
- * allowlist (digby#59 part 3), never one check per error type.
+ * allowlist (digby#59 part 3), never one check per error type. Module-private (the r2 review's N5 — a frozen Set is
+ * not immutable): the only way in is the {@link isNameParseFailure} predicate below.
  */
-export const NAME_PARSE_FAILURE_CODES = Object.freeze(new Set(["BAD_PRESENTATION", "RELATIVE_NAME", "LABEL_TOO_LONG", "NAME_TOO_LONG"]));
+const NAME_PARSE_FAILURE_CODES = new Set(["BAD_PRESENTATION", "RELATIVE_NAME", "LABEL_TOO_LONG", "NAME_TOO_LONG"]);
 
 /**
  * Is this error a wire failure that means "the name does not parse" — the one thing a name-parse catch may swallow?
