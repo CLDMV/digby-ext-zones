@@ -101,13 +101,11 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// soa, no defaultTtl — one entry per covered view, `{ forward: { to } }` / `{ stub: { primaries } }`. The M6
 	// fingerprint is taken over the canonical snapshot, so a forwarder change moves the fingerprint without a bump.
 	// `forward.views` (optional) narrows the covered views to a subset of the zone's; absent, every view is covered.
+	// The subset rule is the zone-value validator's above (a forward.views naming a view the zone does not list is
+	// refused BAD_VIEW there, whatever `disabled` says), so the narrowing here needs no check of its own — every name
+	// in it is one the zone lists.
 	if (zone.kind === "forward" || zone.kind === "stub") {
 		const narrowed = zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? zone.forward.views : viewNames;
-		for (const v of narrowed) {
-			if (!viewNames.includes(v)) {
-				refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names "${v}", which the zone does not list (its views: ${viewNames.join(", ")})`, { zone: zone.name, view: v });
-			}
-		}
 		const views = {};
 		for (const v of narrowed) views[v] = zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } };
 		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(views), views });
@@ -234,6 +232,13 @@ export function validateZone(zone) {
 	}
 	if (zone.forward !== undefined && zone.forward !== null && zone.kind !== "forward") {
 		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no forward block — drop it with the kind change`, { zone: zone.name, field: "forward" });
+	}
+	// `dnssec` (a boolean for now — the ref shape waits for digby-ext-dnssec): a forward or stub zone carries NO
+	// dnssec — its snapshot is the forwarding shape and signs nothing. A kind change to one drops it in the same
+	// write, the field set to null, the same drop the blocks' rule above wants; a primary or a secondary carries it
+	// as before.
+	if (zone.dnssec !== undefined && zone.dnssec !== null && (zone.kind === "forward" || zone.kind === "stub")) {
+		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no dnssec — its snapshot has none to sign`, { zone: zone.name, field: "dnssec" });
 	}
 	// `forward.views` narrows the covered views (the Q4 decision): it names views the zone itself lists — so a
 	// viewless zone accepts only an EMPTY one (the r4 review's nit), and the rule runs whatever `disabled` says (the

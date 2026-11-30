@@ -267,7 +267,8 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
  * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[] }} [deps] - store
  *   accessors; `zoneOf`/`rrsetsOf` turn on their checks (zone existence, the compile preview) and `priorRowsOf` — the
  *   departing owner's rows, the leaf's second keyed read — turns on the rename's departing-group preview (the r4
- *   review's M9; a delete needs no second read, the write's own owner read IS the departing group)
+ *   review's M9; a delete needs no second read, the write's own owner read IS the departing group); without it the
+ *   zone read stands in, filtered to the departing owner (the r4 review's nit 1)
  * @returns {{ fields: object }|undefined} the normalized fields, or `undefined` for a delete
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -417,12 +418,13 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// owner-local and cheap, and it runs for every row, manual or sourced. A DELETE needs no second preview here: the
 	// write's owner key IS the row's own, so the owner-group preview above already compiled the departing group with
 	// the row gone from it. The rename needs the old owner's rows, which the validate leaf fetches as a second keyed
-	// read (`deps.priorRowsOf`); without it (a unit store) the departing preview does not run.
+	// read (`deps.priorRowsOf`); without one — a unit store — the write's own zone read stands in, filtered to the
+// departing owner (the r4 review's nit 1), so the departing preview runs either way.
 	const renamed = !isDelete && current && typeof current.name === "string" && ownerKey !== null && ownerKey !== rowOwnerKey(current);
 	if (renamed && zone && current) {
 		const priorKey = rowOwnerKey(current);
-		if (priorKey !== null && typeof deps.priorRowsOf === "function") {
-			const priorRows = deps.priorRowsOf(priorKey);
+		if (priorKey !== null) {
+			const priorRows = typeof deps.priorRowsOf === "function" ? deps.priorRowsOf(priorKey) : deps.rrsetsOf(merged.zone);
 			const group = (Array.isArray(priorRows) ? priorRows : []).filter((r) => rowOwnerKey(r) === priorKey && r.id !== current.id);
 			previewZone(zoneValueOf(zone), group);
 		}

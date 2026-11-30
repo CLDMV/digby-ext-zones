@@ -336,11 +336,34 @@ describe("rule: the zone value's structured shapes (the r2 review's S3 — the c
 	it("a primary carries only its own blocks: a forward or secondary block on one is refused (the r4 review's nit)", () => {
 		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "x.example.", kind: "primary", soa: SOA, forward: { to: ["10.0.0.1"] } } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
 		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "x.example.", kind: "primary", soa: SOA, secondary: { primaries: ["10.0.0.2"] } } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
-		// dnssec rides any kind's value; a forward zone's value carries no soa — the compile's kind rules refuse one
-		// (BAD_ZONE, field soa).
+		// dnssec rides a primary's and a secondary's value (the r4 follow-up: a forward or stub zone carries NONE —
+		// the ref shape waits for digby-ext-dnssec); a forward zone's value carries no soa — the compile's kind rules
+		// refuse one (BAD_ZONE, field soa).
 		const out = validateZoneWrite({ op: "create", fields: { name: "x.example.", kind: "primary", soa: SOA, dnssec: true } }, null, by(), store([], []));
 		expect(out.fields.dnssec).toBe(true);
 		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, soa: SOA } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, dnssec: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "s.example.", kind: "stub", secondary: { primaries: ["10.0.0.1"] }, dnssec: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		// The refusal names the field the rule is about.
+		const caught = (() => {
+			try {
+				validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, dnssec: true } }, null, by(), store([], []));
+			} catch (err) {
+				return toAnswer(err);
+			}
+		})();
+		expect(caught.field).toBe("dnssec");
+	});
+
+	it("a kind change to forward drops dnssec in the same write (the r4 follow-up): the field set to null", () => {
+		const z = zoneRow({ soa: null, dnssec: true });
+		expectRefusal(
+			() => validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["10.0.0.1"] }, soa: null } }, z, by(), store([z], [])),
+			ZoneErrorCode.BAD_ZONE
+		);
+		const out = validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["10.0.0.1"] }, soa: null, dnssec: null } }, z, by(), store([z], []));
+		expect(out.fields.kind).toBe("forward");
+		expect(out.fields.dnssec).toBeNull();
 	});
 
 	it("a kind change drops the old block in the same write (the r4 review's nit): primary to forward keeps no secondary block", () => {
@@ -736,6 +759,15 @@ describe("the departing owner group is previewed too (the r4 review's M9)", () =
 		const man = rrsetRow({ id: "man", name: "gw.example.", type: TYPE.CNAME, records: [{ target: "o.example." }] });
 		const deps = { zoneOf: () => zoneRow(), rrsetsOf: () => [mach, man] };
 		expectRefusal(() => validateRrsetWrite({ op: "delete" }, man, by(), deps), ZoneErrorCode.CNAME_MULTIPLE);
+	});
+
+	it("RED — the unit store's fallback: a rename out of a manual override is refused WITHOUT priorRowsOf (the r4 follow-up)", () => {
+		// No priorRowsOf — the unit store hands the whole zone's rows over rrsetsOf; the departing preview filters them
+		// to the prior owner key, so a rename out of a manual override is refused without the leaf's second keyed read.
+		const mach = rrsetRow({ id: "mach", name: "gw.example.", type: TYPE.CNAME, records: [{ target: "a.example." }, { target: "b.example." }], source: "machines" });
+		const man = rrsetRow({ id: "man", name: "gw.example.", type: TYPE.CNAME, records: [{ target: "o.example." }] });
+		const deps = { zoneOf: () => zoneRow(), rrsetsOf: () => [mach, man] };
+		expectRefusal(() => validateRrsetWrite({ op: "update", fields: { name: "moved.example." } }, man, by(), deps), ZoneErrorCode.CNAME_MULTIPLE);
 	});
 });
 

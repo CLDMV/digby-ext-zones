@@ -381,3 +381,70 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(stored.fingerprint).toMatch(/^[0-9a-f]{64}$/);
 	});
 });
+
+describe("a read that fails fails the write (fail closed — the r4 follow-up)", () => {
+	it("RED — the rrset leaf's store read rejecting fails the rrset write with that error; it is never accepted", async () => {
+		const remove = t.fault("host.records.find", { throw: "the zone store is unavailable" });
+		try {
+			const caught = await t.run(async () => {
+				try {
+					await self.host.records.apply({
+						recordType: "rrset",
+						op: "create",
+						id: UUID.TB().toString(),
+						fields: { zone: "example.", name: "failclosed.example.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.4" }], comment: null, source: "manual" }
+					});
+					return { applied: true };
+				} catch (err) {
+					return { applied: false, message: String(err?.message ?? err) };
+				}
+			});
+			expect(caught.applied).toBe(false);
+			expect(caught.message).toMatch(/the zone store is unavailable/);
+		} finally {
+			remove();
+		}
+		// The fault is gone: the same write applies now — the suite proves the FAULT failed it, not the setup.
+		const after = await t.api.zones.record.set({ zone: "example.", name: "failclosed.example.", type: 1, records: [{ address: "10.0.0.4" }] });
+		expect(after.status).toBe("applied");
+	});
+
+	it("RED — the zone leaf's store read rejecting fails the zone write with that error; it is never accepted", async () => {
+		const remove = t.fault("host.records.find", { throw: "the zone store is unavailable" });
+		try {
+			const caught = await t.run(async () => {
+				try {
+					await self.host.records.apply({
+						recordType: "zone",
+						op: "create",
+						id: UUID.TB().toString(),
+						fields: { name: "fc-zone.example.", kind: "primary", soa: SOA, disabled: false }
+					});
+					return { applied: true };
+				} catch (err) {
+					return { applied: false, message: String(err?.message ?? err) };
+				}
+			});
+			expect(caught.applied).toBe(false);
+			expect(caught.message).toMatch(/the zone store is unavailable/);
+		} finally {
+			remove();
+		}
+		const after = await t.api.zones.record.set({ name: "fc-zone.example.", kind: "primary", soa: SOA });
+		expect(after.status).toBe("applied");
+	});
+
+	it("a name that does not parse still reads nothing — the parse catch stays a swallow, the lib rules' refusal speaks", async () => {
+		// The parse failure the outer catch was written for: the leaf reads nothing and the derived-key derivation
+		// refuses with its own answer, exactly as before the fail-closed fix.
+		const rrset = await t.api.zones.record.set({ zone: "example.", name: "gw", type: 1, records: [{ address: "10.0.0.8" }] }).catch((err) => err);
+		expect(rrset.code).toBe("BAD_OWNER");
+		const zone = await t.api.zones.record.set({ name: "example", kind: "primary", soa: SOA }).catch((err) => err);
+		expect(zone.code).toBe("BAD_ZONE");
+		// Neither record landed (the stored keys are all folded — absolute — names; a relative one is absent).
+		const got = await t.api.zones.get("example.");
+		expect(got.rrsets.find((r) => r.name === "gw")).toBeUndefined();
+		const listed = await t.api.zones.list();
+		expect(listed.some((z) => z.key === "example")).toBe(false);
+	});
+});

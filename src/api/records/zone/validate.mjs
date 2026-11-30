@@ -41,12 +41,22 @@ export async function validate(mutation, current, by) {
 	let zoneOf;
 	let rrsetsOf;
 	if (typeof name === "string" && name.length > 0) {
+		// The name parses first — the ONE failure this leaf swallows: a name that does not parse reads nothing, and
+		// the lib rules refuse the write with their own answer. Everything else FAILS THE WRITE (the r4 review's
+		// S-r4-1, the zone leaf's twin): the reads sit OUTSIDE every swallow below, so a read that fails — a rejected
+		// one, or one that throws where it is made — propagates, and the write fails with it. Running the rules with
+		// no store behind them would skip the orphan rule and the zone's preview, and a write the preview never saw
+		// must not land.
+		let key = null;
 		try {
-			const [zoneRows, rows] = await Promise.all([self.host.records.find("zone", { key: foldKey(name) }), self.host.records.find("rrset", { zone: foldKey(name) })]);
+			key = foldKey(name);
+		} catch {
+			key = null; // an unparseable name: the leaf reads nothing, the lib rules refuse the write
+		}
+		if (key !== null) {
+			const [zoneRows, rows] = await Promise.all([self.host.records.find("zone", { key }), self.host.records.find("rrset", { zone: key })]);
 			zoneOf = () => zoneRows[0] ?? null;
 			rrsetsOf = () => rows;
-		} catch {
-			zoneOf = undefined; // the read failed; the lib rules decide with what they have
 		}
 	}
 	try {
