@@ -6,7 +6,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-22T09:39:54-08:00
+ *	@Last modified time: 2026-11-29T00:00:00-08:00
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -62,19 +62,31 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	const now = options.now instanceof Date ? options.now : typeof options.now === "number" ? new Date(options.now) : new Date();
 	validateZone(zone);
 
-	if (zone.disabled) return disabledSnapshot(zone, previous, now);
-
-	if (!zone.soa || typeof zone.soa !== "object") {
-		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
-	}
-
 	const zoneLabels = parseOwner(zone.name, { zone: zone.name });
 	const zoneKey = foldKey(zone.name);
 	const hasViews = Array.isArray(zone.views) && zone.views.length > 0;
 	const viewNames = hasViews ? [...zone.views].sort() : [IMPLICIT_VIEW];
 
 	const rrsetList = Array.isArray(rrsets) ? rrsets : [];
+	// Every per-rrset rule runs WHATEVER `disabled` says (the r2 review's M4): a disabled zone is never served, but it
+	// is still ruled — an rrset with an owner outside the zone, a bad wildcard, an unknown view or a negative ttl is
+	// refused in a disabled zone exactly as in an enabled one. (Secondary and forward zones start disabled under the
+	// plan; their records were otherwise building up unchecked.)
 	for (let i = 0; i < rrsetList.length; i++) validateRrset(zone, zoneLabels, zoneKey, hasViews, viewNames, rrsetList[i], i);
+
+	if (zone.disabled) {
+		// The per-view content rules (the CNAME exclusivity per view, on the merged data) run for a disabled zone too;
+		// only the COMPLETENESS rules — the apex SOA and the apex NS — wait for the zone to be enabled, because a zone
+		// is built record by record and a disabled one may be half-built. The compiled views are thrown away: the
+		// disabled snapshot carries no content.
+		const standInSoa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
+		for (const view of viewNames) compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
+		return disabledSnapshot(zone, previous, now);
+	}
+
+	if (!zone.soa || typeof zone.soa !== "object") {
+		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
+	}
 
 	// The synthesized apex SOA, one frozen object shared by every view (the zone value owns the SOA; an rrset never carries
 	// one — SOA-typed rrsets on input are ignored).
@@ -92,7 +104,11 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		serial,
 		defaultTtl: ttlOf(zone),
 		soa,
-		views
+		views,
+		// The content fingerprint this compile computed (see zoneFingerprint): the persisted compile pass writes it
+		// beside the serial, and the next compile — a restart among them — compares against it, so an unchanged zone
+		// keeps its serial across boots (the r2 review's M5).
+		fingerprint: zoneFingerprint(views)
 	});
 }
 
@@ -106,35 +122,119 @@ function ttlOf(zone) {
 // ---------------------------------------------------------------------------
 
 /**
- * Validate the zone value itself. Runs even for a disabled zone (a malformed zone is malformed either way).
+ * Validate the zone value itself. Runs even for a disabled zone (a malformed zone is malformed either way) — and the
+ * record model's validate leaf runs it on every zone write for the same reason (the r2 review's M4: a disabled zone
+ * skips nothing but the completeness rules). Exported for that leaf; the compiler is the one source of truth.
  * @param {object} zone
  */
-function validateZone(zone) {
+export function validateZone(zone) {
 	if (!zone || typeof zone !== "object") refuse(ZoneErrorCode.BAD_ZONE, "a zone must be an object");
-	if (typeof zone.name !== "string" || zone.name.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "a zone needs a name", { zone: String(zone.name) });
+	if (typeof zone.name !== "string" || zone.name.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "a zone needs a name", { zone: String(zone.name), field: "name" });
 	try {
 		parseName(zone.name);
 	} catch (err) {
 		// A ZoneError escaping the seam is this package's own wiring refusal (e.g. WIRE_NOT_READY) — never a
 		// name-parse failure; only a wire failure gets mapped, with the original as cause.
 		if (err instanceof ZoneError) throw err;
-		refuse(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name, cause: err });
+		refuse(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name, field: "name", cause: err });
 	}
-	if (!ZONE_KINDS.includes(zone.kind)) refuse(ZoneErrorCode.BAD_ZONE, `zone kind ${JSON.stringify(zone.kind)} is not one of ${ZONE_KINDS.join(", ")}`, { zone: zone.name });
+	if (!ZONE_KINDS.includes(zone.kind)) refuse(ZoneErrorCode.BAD_ZONE, `zone kind ${JSON.stringify(zone.kind)} is not one of ${ZONE_KINDS.join(", ")}`, { zone: zone.name, field: "kind" });
 	if (zone.views !== undefined && zone.views !== null) {
-		if (!Array.isArray(zone.views)) refuse(ZoneErrorCode.BAD_ZONE, "zone.views must be an array of view names", { zone: zone.name });
+		if (!Array.isArray(zone.views)) refuse(ZoneErrorCode.BAD_ZONE, "zone.views must be an array of view names", { zone: zone.name, field: "views" });
 		const seen = new Set();
 		for (const v of zone.views) {
-			if (typeof v !== "string" || v.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "every view name must be a non-empty string", { zone: zone.name });
-			if (seen.has(v)) refuse(ZoneErrorCode.BAD_ZONE, `duplicate view "${v}"`, { zone: zone.name });
+			if (typeof v !== "string" || v.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "every view name must be a non-empty string", { zone: zone.name, field: "views" });
+			if (seen.has(v)) refuse(ZoneErrorCode.BAD_ZONE, `duplicate view "${v}"`, { zone: zone.name, field: "views" });
 			seen.add(v);
 		}
 	}
 	if (zone.defaultTtl !== undefined && zone.defaultTtl !== null && !isTtl(zone.defaultTtl)) {
-		refuse(ZoneErrorCode.BAD_ZONE, `zone.defaultTtl ${JSON.stringify(zone.defaultTtl)} is not a non-negative integer`, { zone: zone.name });
+		refuse(ZoneErrorCode.BAD_ZONE, `zone.defaultTtl ${JSON.stringify(zone.defaultTtl)} is not a non-negative integer`, { zone: zone.name, field: "defaultTtl" });
 	}
 	if (zone.serialPolicy !== undefined && zone.serialPolicy !== null && !SERIAL_POLICIES.includes(zone.serialPolicy)) {
-		refuse(ZoneErrorCode.BAD_SERIAL_POLICY, `serialPolicy ${JSON.stringify(zone.serialPolicy)} is not one of ${SERIAL_POLICIES.join(", ")}`, { zone: zone.name });
+		refuse(ZoneErrorCode.BAD_SERIAL_POLICY, `serialPolicy ${JSON.stringify(zone.serialPolicy)} is not one of ${SERIAL_POLICIES.join(", ")}`, { zone: zone.name, field: "serialPolicy" });
+	}
+	// The zone value's structured extras (the r2 review's S3 — the codec never checked them): whatever their presence
+	// (a pre-transfer secondary carries none), their SHAPE is ruled whatever `disabled` says.
+	checkSoaShape(zone.soa, zone.name);
+	checkForwardShape(zone.forward, zone.name);
+	checkSecondaryShape(zone.secondary, zone.name);
+	if (zone.dnssec !== undefined && zone.dnssec !== null && typeof zone.dnssec !== "boolean") {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone.dnssec ${JSON.stringify(zone.dnssec)} is not a boolean`, { zone: zone.name, field: "dnssec" });
+	}
+}
+
+/**
+ * The SOA's shape, when one is present: the five timers and the serial are non-negative integers, `mname`/`rname` are
+ * absolute names. A missing or null SOA is not a shape error — the completeness rule (an ENABLED zone carries one)
+ * owns that refusal.
+ * @param {unknown} soa
+ * @param {string} zoneName - for the message and the context
+ */
+function checkSoaShape(soa, zoneName) {
+	if (soa === undefined || soa === null) return;
+	if (typeof soa !== "object" || Array.isArray(soa)) {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone soa ${JSON.stringify(soa)} is not an object`, { zone: zoneName, field: "soa" });
+	}
+	for (const key of ["mname", "rname"]) {
+		const value = soa[key];
+		if (typeof value !== "string" || value.length === 0) {
+			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} must be an absolute name`, { zone: zoneName, field: "soa" });
+		}
+		try {
+			parseName(value);
+		} catch (err) {
+			if (err instanceof ZoneError) throw err;
+			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} "${value}" does not parse as an absolute name`, { zone: zoneName, field: "soa", cause: err });
+		}
+	}
+	for (const key of ["serial", "refresh", "retry", "expire", "minimum"]) {
+		const value = soa[key];
+		if (!Number.isInteger(value) || value < 0) {
+			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} ${JSON.stringify(value)} is not a non-negative integer`, { zone: zoneName, field: "soa" });
+		}
+	}
+}
+
+/**
+ * The `forward` block's shape, when one is present: an object whose `to` is a non-empty array of forwarder addresses
+ * (non-empty strings — the addresses themselves are the wire's, not the zone model's, concern).
+ * @param {unknown} forward
+ * @param {string} zoneName
+ */
+function checkForwardShape(forward, zoneName) {
+	if (forward === undefined || forward === null) return;
+	if (typeof forward !== "object" || Array.isArray(forward)) {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone forward ${JSON.stringify(forward)} is not an object`, { zone: zoneName, field: "forward" });
+	}
+	if (!Array.isArray(forward.to) || forward.to.length === 0) {
+		refuse(ZoneErrorCode.BAD_ZONE, "zone.forward.to must be a non-empty array of forwarder addresses", { zone: zoneName, field: "forward" });
+	}
+	for (const item of forward.to) {
+		if (typeof item !== "string" || item.length === 0) {
+			refuse(ZoneErrorCode.BAD_ZONE, `every forwarder in zone.forward.to must be a non-empty string, got ${JSON.stringify(item)}`, { zone: zoneName, field: "forward" });
+		}
+	}
+}
+
+/**
+ * The `secondary` block's shape, when one is present: an object whose `primaries` is a non-empty array of primary
+ * addresses (non-empty strings).
+ * @param {unknown} secondary
+ * @param {string} zoneName
+ */
+function checkSecondaryShape(secondary, zoneName) {
+	if (secondary === undefined || secondary === null) return;
+	if (typeof secondary !== "object" || Array.isArray(secondary)) {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone secondary ${JSON.stringify(secondary)} is not an object`, { zone: zoneName, field: "secondary" });
+	}
+	if (!Array.isArray(secondary.primaries) || secondary.primaries.length === 0) {
+		refuse(ZoneErrorCode.BAD_ZONE, "zone.secondary.primaries must be a non-empty array of primary addresses", { zone: zoneName, field: "secondary" });
+	}
+	for (const item of secondary.primaries) {
+		if (typeof item !== "string" || item.length === 0) {
+			refuse(ZoneErrorCode.BAD_ZONE, `every primary in zone.secondary.primaries must be a non-empty string, got ${JSON.stringify(item)}`, { zone: zoneName, field: "secondary" });
+		}
 	}
 }
 
@@ -264,9 +364,11 @@ function fold(c) {
  * @param {string} view
  * @param {object[]} rrsetList
  * @param {object} soa - the synthesized apex SOA (shared frozen object, placed on the apex node of every view)
+ * @param {{ requireApexNs?: boolean }} [opts] - `requireApexNs: false` relaxes the one COMPLETENESS rule (a disabled
+ *   zone's content check runs everything else; the r2 review's M4)
  * @returns {{ nodes: object }}
  */
-function compileView(zone, zoneKey, view, rrsetList, soa) {
+function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true } = {}) {
 	// 1. Group every rrset visible in this view (its own tag, or null = all views) by name+type.
 	const groups = new Map();
 	for (const rr of rrsetList) {
@@ -330,8 +432,9 @@ function compileView(zone, zoneKey, view, rrsetList, soa) {
 		for (const type of glueTypes()) if (node.rrsets[type]) node.rrsets[type].glue = true;
 	}
 
-	// 6. The apex needs its NS (the SOA is already in place from the zone value).
-	if (!nodes[zoneKey].rrsets[TYPE.NS]) {
+	// 6. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
+	//    DISABLED zone's content check relaxes.
+	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS]) {
 		refuse(ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS });
 	}
 
@@ -474,11 +577,18 @@ function dayAfter(now) {
 
 /**
  * Did any view's content change against the previous snapshot? A view added or removed counts as a change.
+ *
+ * When the previous state carries the zone's whole-content fingerprint (`previous.fingerprint` — a full snapshot of
+ * this compiler, or the `{ serial, fingerprint }` stub the persisted compile pass builds from the zone record), it IS
+ * the comparison: one string against the fresh compile's (the r2 review's M5 — a restart rebuilds no views, so the
+ * per-view compare would call everything changed; the persisted fingerprint is what survives the boot). Without one,
+ * the comparison is the per-view fingerprint walk over the previous snapshot's views.
  * @param {object} views
  * @param {object|null} previous
  * @returns {boolean}
  */
 function contentChanged(views, previous) {
+	if (typeof previous?.fingerprint === "string") return previous.fingerprint !== zoneFingerprint(views);
 	const prevViews = previous && typeof previous === "object" ? previous.views ?? {} : {};
 	const now = Object.keys(views);
 	const before = Object.keys(prevViews);
@@ -487,6 +597,20 @@ function contentChanged(views, previous) {
 		if (viewFingerprint(views[v].nodes) !== viewFingerprint(prevViews[v]?.nodes ?? {})) return true;
 	}
 	return false;
+}
+
+/**
+ * The whole zone's content fingerprint: every view's fingerprint, in view order. The single string the persisted
+ * compile pass stores on the zone record beside the serial, and the next compile (a restart among them) compares
+ * against — an unchanged zone keeps its serial across boots.
+ * @param {object} views - the freshly compiled views (`{ [view]: { nodes } }`)
+ * @returns {string}
+ */
+export function zoneFingerprint(views) {
+	return Object.keys(views)
+		.sort()
+		.map((v) => `${v}\u0000${viewFingerprint(views[v].nodes)}`)
+		.join("\u0001");
 }
 
 /**
@@ -535,9 +659,11 @@ function canon(v) {
 
 /**
  * A disabled zone compiles to a snapshot marked `disabled: true` with NO content (`views: {}`): the server consumes it
- * through `self.server.snapshot.set` and serves nothing from it. The zone value itself is still validated; the rrsets are
- * not inspected and the content rules (apex SOA+NS, CNAME rules) are not applied — a zone may be disabled while
- * half-built. The serial stands still at the previous one, or at the policy's base for a first compile.
+ * through `self.server.snapshot.set` and serves nothing from it. The zone value itself is still validated, the per-rrset
+ * rules and the per-view content rules (CNAME exclusivity on the merged data) still run — only the completeness rules
+ * (the apex SOA and NS) wait for the zone to be enabled (the r2 review's M4). The serial stands still at the previous
+ * one, or at the policy's base for a first compile; the content fingerprint of a disabled zone is the empty content's
+ * (an empty string), so enabling the zone with content is a change and disabling an enabled one is one too.
  * @param {object} zone
  * @param {object|null} previous
  * @param {Date} now
@@ -553,7 +679,8 @@ function disabledSnapshot(zone, previous, now) {
 		serial,
 		defaultTtl: ttlOf(zone),
 		soa: null,
-		views: {}
+		views: {},
+		fingerprint: ""
 	});
 }
 

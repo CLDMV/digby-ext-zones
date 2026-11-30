@@ -77,12 +77,12 @@ describe("the record model's normalization (not rules — the shape a stored rec
 	it("an rrset create is normalized to its full shape and derives its unique key, folded", () => {
 		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "GW.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], []));
 		expect(out.fields).toMatchObject({ zone: "example.", name: "GW.example.", type: TYPE.A, view: null, ttl: null, comment: null, source: "manual" });
-		expect(out.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null`);
+		expect(out.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|manual`);
 	});
 
 	it("a partial update writes only the fields it names (plus the derived key, recomputed from the merge)", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { records: ["192.0.2.9"] } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]));
-		expect(out.fields).toEqual({ records: ["rdata-parsed(1, 192.0.2.9)"], key: `example.|gw.example.|${TYPE.A}|null` });
+		expect(out.fields).toEqual({ records: ["rdata-parsed(1, 192.0.2.9)"], key: `example.|gw.example.|${TYPE.A}|null|manual` });
 	});
 
 	it("rdata presentation strings are parsed by the codec's presentation parser; values are checked by formatting", () => {
@@ -110,7 +110,7 @@ describe("the record model's normalization (not rules — the shape a stored rec
 
 	it("the derived key names (zone, name, type, view) so the store's unique constraint holds per view", () => {
 		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, view: "lan", records: ["192.0.2.1"] } }, null, by(), store([zoneRow({ views: ["lan", "tailnet"] })], []));
-		expect(out.fields.key).toBe(`example.|gw.example.|${TYPE.A}|lan`);
+		expect(out.fields.key).toBe(`example.|gw.example.|${TYPE.A}|"lan"|manual`);
 	});
 });
 
@@ -196,7 +196,7 @@ describe("rule: the wildcard rules (the compile preview)", () => {
 
 	it("a normal wildcard compiles — `*.lan.example.` is a wildcard one label below its owner", () => {
 		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "*.lan.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], []));
-		expect(out.fields.key).toBe(`example.|*.lan.example.|${TYPE.A}|null`);
+		expect(out.fields.key).toBe(`example.|*.lan.example.|${TYPE.A}|null|manual`);
 	});
 });
 
@@ -220,9 +220,39 @@ describe("rule: the source write rules — a non-manual source is writable only 
 		}
 	});
 
-	it("a partial update that does not touch source keeps the stored source without the rule firing", () => {
-		const out = validateRrsetWrite({ op: "update", fields: { comment: "kept" } }, rrsetRow({ source: "machines" }), by(), store([zoneRow()], [rrsetRow({ source: "machines" })]));
-		expect(out.fields).toEqual({ comment: "kept", key: `example.|gw.example.|${TYPE.A}|null` });
+	it("a partial update that does not touch source keeps the stored source — but only the owner's write lands (the r2 review's M3: the bypass by omission is closed)", () => {
+		const owner = SOURCE_OWNERS.machines;
+		const out = validateRrsetWrite({ op: "update", fields: { comment: "kept" } }, rrsetRow({ source: "machines" }), by(owner), store([zoneRow()], [rrsetRow({ source: "machines" })]));
+		expect(out.fields).toEqual({ comment: "kept", key: `example.|gw.example.|${TYPE.A}|null|machines` });
+		// A by-id update that names no source is still the owner's record: this package's own module is not it.
+		expectRefusal(
+			() => validateRrsetWrite({ op: "update", fields: { comment: "kept" } }, rrsetRow({ source: "machines" }), by(SELF_MODULE), store([zoneRow()], [rrsetRow({ source: "machines" })])),
+			ZoneErrorCode.BAD_SOURCE
+		);
+		// A client write (no module at all) is nobody's.
+		expectRefusal(
+			() => validateRrsetWrite({ op: "update", fields: { records: ["192.0.2.9"] } }, rrsetRow({ source: "machines" }), { caller: { sub: "p_admin" }, module: null }, store([zoneRow()], [rrsetRow({ source: "machines" })])),
+			ZoneErrorCode.BAD_SOURCE
+		);
+	});
+
+	it("a source flip away from an owned source is refused — manual included (the r2 review's M3: the hijack by flipping is closed)", () => {
+		for (const writer of [by(SELF_MODULE), by(SOURCE_OWNERS.machines), { caller: { sub: "p_admin" }, module: null }]) {
+			expectRefusal(
+				() => validateRrsetWrite({ op: "update", fields: { source: "manual", records: ["192.0.2.9"] } }, rrsetRow({ source: "machines" }), writer, store([zoneRow()], [rrsetRow({ source: "machines" })])),
+				ZoneErrorCode.BAD_SOURCE
+			);
+		}
+	});
+
+	it("a delete of an owned rrset carries the owner; everyone else's tombstone is refused (the r2 review's M3: delete was never checked)", () => {
+		// The owner may tombstone its own record.
+		expect(validateRrsetWrite({ op: "delete" }, rrsetRow({ source: "machines" }), by(SOURCE_OWNERS.machines), store([zoneRow()], [rrsetRow({ source: "machines" })]))).toBeUndefined();
+		// A stranger module, this package's own module and a client are all refused.
+		expectRefusal(() => validateRrsetWrite({ op: "delete" }, rrsetRow({ source: "machines" }), by(SELF_MODULE), store([zoneRow()], [rrsetRow({ source: "machines" })])), ZoneErrorCode.BAD_SOURCE);
+		expectRefusal(() => validateRrsetWrite({ op: "delete" }, rrsetRow({ source: "machines" }), { caller: { sub: "p_admin" }, module: null }, store([zoneRow()], [rrsetRow({ source: "machines" })])), ZoneErrorCode.BAD_SOURCE);
+		// A manual rrset's delete stays rule-free (the record is anyone's to remove).
+		expect(validateRrsetWrite({ op: "delete" }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]))).toBeUndefined();
 	});
 
 	it("a source the model does not know is refused BAD_SOURCE whatever the module", () => {
@@ -233,15 +263,118 @@ describe("rule: the source write rules — a non-manual source is writable only 
 	});
 });
 
-describe("rule: manual over sourced — a manual record in the same view overrides a sourced one (an allowance)", () => {
+describe("rule: manual over sourced — the override is two records (the r2 review's M2: the key carries the source)", () => {
 	it("a manual A where a sourced A stands is accepted; the compiler drops the sourced entry at compile time", () => {
 		const sourced = rrsetRow({ id: "r2", source: "machines" });
 		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: ["192.0.2.7"] } }, null, by(), store([zoneRow()], [sourced]));
 		expect(out.fields.source).toBe("manual");
 	});
+
+	it("a manual override and the sourced row it overrides derive DIFFERENT keys — the store can hold both", () => {
+		const sourced = rrsetRow({ id: "r2", source: "machines" });
+		const manual = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: ["192.0.2.9"] } }, null, by(), store([zoneRow()], [sourced]));
+		const owner = validateRrsetWrite({ op: "update", fields: { comment: "x" } }, sourced, by(SOURCE_OWNERS.machines), store([zoneRow()], [sourced]));
+		expect(manual.fields.key).not.toBe(owner.fields.key);
+		expect(manual.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|manual`);
+		expect(owner.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|machines`);
+	});
 });
 
-describe("rule: the serial is server-written, and a zone is not renamed", () => {
+describe("rule: the derived keys fold the zone (the r2 review's S1 — case is one name)", () => {
+	it("two rrsets whose zones differ only by case derive ONE key", () => {
+		const a = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], []));
+		const b = validateRrsetWrite({ op: "create", fields: { zone: "EXAMPLE.", name: "gw.example.", type: TYPE.A, records: ["192.0.2.2"] } }, null, by(), store([zoneRow()], [rrsetRow()]));
+		expect(a.fields.key).toBe(b.fields.key);
+		// The stored zone reference is the codec's folded form (the r2 review's S5 — the store reads an rrset's zone by it).
+		expect(b.fields.zone).toBe("example.");
+	});
+
+	it("a zone's derived key is its folded name, so `EXAMPLE.` and `example.` are one zone record", () => {
+		const out = validateZoneWrite({ op: "create", fields: { name: "EXAMPLE.", soa: SOA } }, null, by(), store([zoneRow()], []));
+		expect(out.fields.key).toBe("example.");
+		const twin = validateZoneWrite({ op: "create", fields: { name: "example.", soa: SOA } }, null, by(), store([zoneRow()], []));
+		expect(twin.fields.key).toBe(out.fields.key);
+	});
+});
+
+describe("rule: a type change re-checks the rdata against the NEW type (the r2 review's S2)", () => {
+	it("RED — an A rrset cannot become a CNAME carrying its A rdata: the stored records ride the write and the codec refuses them as the new type", () => {
+		// The fake wire's formatter accepts anything, so this proof swaps in one that answers as the real codec does —
+		// an A value formatted as a CNAME is a refusal (the real codec's verdict is the wire suites').
+		setWire({ ...fakeWire, rdata: { ...fakeWire.rdata, format: (type, value) => (type === TYPE.A && value?.address ? "formatted" : (() => { throw new FakeWireError("BAD_RDATA", "not an A value"); })()) } });
+		try {
+			expectRefusal(
+				() => validateRrsetWrite({ op: "update", fields: { type: TYPE.CNAME } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()])),
+				ZoneErrorCode.BAD_RECORD
+			);
+		} finally {
+			setWire(fakeWire);
+		}
+	});
+
+	it("an A rrset whose stored rdata parses as the new type carries the same records through", () => {
+		const out = validateRrsetWrite({ op: "update", fields: { type: TYPE.A } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]));
+		expect(out.fields.records).toEqual([{ address: "10.0.0.1" }]);
+	});
+});
+
+describe("rule: the zone value's structured shapes (the r2 review's S3 — the codec never checked them)", () => {
+	it("RED — any soa object is NOT accepted on the zone: soa {} is refused", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "x.example.", soa: {} } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("a well-formed soa, forward, secondary and dnssec are accepted", () => {
+		const out = validateZoneWrite(
+			{ op: "create", fields: { name: "x.example.", kind: "forward", soa: SOA, forward: { to: ["10.0.0.1"] }, secondary: { primaries: ["10.0.0.2"] }, dnssec: true } },
+			null,
+			by(),
+			store([], [])
+		);
+		expect(out.fields.forward).toEqual({ to: ["10.0.0.1"] });
+	});
+
+	it("a forward zone's forward block, a secondary's primaries and dnssec's shape are ruled whatever disabled says", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "d.example.", kind: "forward", disabled: true, forward: { to: [] } } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "d.example.", kind: "secondary", disabled: true, secondary: {} } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "d.example.", disabled: true, dnssec: "yes" } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("the answer names the field the shape rule is about", () => {
+		const caught = (() => {
+			try {
+				validateZoneWrite({ op: "create", fields: { name: "x.example.", kind: "bogus" } }, null, by(), store([], []));
+			} catch (err) {
+				return toAnswer(err);
+			}
+		})();
+		expect(caught.code).toBe("BAD_ZONE");
+		expect(caught.field).toBe("kind");
+	});
+});
+
+describe("rule: a disabled zone skips only the completeness rules (the r2 review's M4)", () => {
+	it("RED — a disabled zone with kind 'bogus' and views 'x' is refused", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "d.example.", kind: "bogus", views: "x", disabled: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("RED — rrsets in a disabled zone skip nothing: a CNAME beside an A, an owner outside the zone, a bad wildcard, an unknown view and a bad ttl are all refused", () => {
+		const z = zoneRow({ disabled: true });
+		const s = store([z], [rrsetRow()]);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, records: ["o.example."] } }, null, by(), s), ZoneErrorCode.CNAME_COEXISTENCE);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "evil.other.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_OWNER);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.*.example.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_WILDCARD);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "nope", records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, ttl: -5, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_TTL);
+	});
+
+	it("the completeness rules stay relaxed: a disabled zone builds without its soa, and an rrset write to a disabled zone without an apex NS is allowed", () => {
+		const z = zoneRow({ disabled: true, soa: undefined });
+		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), store([z], []));
+		expect(out.fields.zone).toBe("example.");
+	});
+});
+
+describe("rule: the serial and the content fingerprint are server-written, and a zone is not renamed", () => {
 	it("RED — a zone write naming serial from another module is refused SERIAL_SERVER_WRITTEN", () => {
 		expectRefusal(() => validateZoneWrite({ op: "update", fields: { serial: 42 } }, zoneRow(), by("@cldmv/digby-ext-machines"), store([zoneRow()], [])), ZoneErrorCode.SERIAL_SERVER_WRITTEN);
 	});
@@ -249,6 +382,19 @@ describe("rule: the serial is server-written, and a zone is not renamed", () => 
 	it("RED — this package's compile pass writes the serial (the rule admits its own module)", () => {
 		const out = validateZoneWrite({ op: "update", fields: { serial: 42 } }, zoneRow(), by(SELF_MODULE), store([zoneRow()], []));
 		expect(out.fields).toEqual({ serial: 42 });
+	});
+
+	it("RED — the content fingerprint is server-written the same way (the r2 review's M5: it travels with the serial)", () => {
+		expectRefusal(() => validateZoneWrite({ op: "update", fields: { fingerprint: "abc" } }, zoneRow(), by("@cldmv/digby-ext-machines"), store([zoneRow()], [])), ZoneErrorCode.SERIAL_SERVER_WRITTEN);
+		expectRefusal(() => validateZoneWrite({ op: "update", fields: { fingerprint: "abc" } }, zoneRow(), { caller: { sub: "p_admin" }, module: SELF_MODULE }, store([zoneRow()], [])), ZoneErrorCode.SERIAL_SERVER_WRITTEN);
+		const out = validateZoneWrite({ op: "update", fields: { serial: 42, fingerprint: "abc" } }, zoneRow(), by(SELF_MODULE), store([zoneRow()], []));
+		expect(out.fields).toEqual({ serial: 42, fingerprint: "abc" });
+	});
+
+	it("RED — a stored serial outside the record rules' type is refused (the r2 review's P4b: 'lol' is not a serial)", () => {
+		expectRefusal(() => validateZoneWrite({ op: "update", fields: { serial: "lol" } }, zoneRow(), by(SELF_MODULE), store([zoneRow()], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "update", fields: { serial: -1 } }, zoneRow(), by(SELF_MODULE), store([zoneRow()], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "update", fields: { serial: 0x100000000 } }, zoneRow(), by(SELF_MODULE), store([zoneRow()], [])), ZoneErrorCode.BAD_ZONE);
 	});
 
 	it("RED — a client write never names the serial, even through this package's module", () => {
@@ -315,8 +461,76 @@ describe("the answer conversion (the validate leaves' contract)", () => {
 		expect(toAnswer(err)).toBe(err);
 	});
 
+	it("a wire failure underneath a refusal stays on the ZoneError — a client answer never carries the raw cause (the r2 review's nit)", () => {
+		const err = new ZoneError(ZoneErrorCode.BAD_RECORD, "no", { zone: "example.", owner: "a.example.", cause: new FakeWireError("BAD_RDATA", "no") });
+		const out = toAnswer(err);
+		expect(out.answer).toBe(true);
+		expect(out.cause).toBeUndefined();
+	});
+
+	it("APEX_NS_REQUIRED's answer names the apex owner, not the soa (the r2 review's nit)", () => {
+		const out = toAnswer(new ZoneError(ZoneErrorCode.APEX_NS_REQUIRED, "no"));
+		expect(out.field).toBe("name");
+	});
+
+	it("a refusal that carries its own field overrides the code's default (a bad kind is not about the name)", () => {
+		const out = toAnswer(new ZoneError(ZoneErrorCode.BAD_ZONE, "no", { zone: "x.example.", field: "views" }));
+		expect(out.field).toBe("views");
+	});
+
 	it("anything else is returned unchanged", () => {
 		const err = new Error("boom");
 		expect(toAnswer(err)).toBe(err);
+	});
+});
+
+describe("the record model's guard branches (the shapes a caller error arrives in)", () => {
+	it("a zone create without a name is refused BAD_ZONE", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { kind: "primary", soa: SOA } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("a server-written fingerprint that is not a string is refused BAD_ZONE (the r2 review's M5 rule)", () => {
+		expectRefusal(() => validateZoneWrite({ op: "update", fields: { fingerprint: 5 } }, zoneRow(), by(SELF_MODULE), store([zoneRow()], [])), ZoneErrorCode.BAD_ZONE);
+	});
+
+	it("an rrset create names its zone, its owner and its records", () => {
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { name: "a.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])), ZoneErrorCode.BAD_OWNER);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])), ZoneErrorCode.BAD_OWNER);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.example.", type: TYPE.A } }, null, by(), store([zoneRow()], [])), ZoneErrorCode.BAD_RECORD);
+	});
+
+	it("a zone reference that does not parse is refused BAD_OWNER at the fold (the r2 review's S5 folded reference)", () => {
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example", name: "a.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])), ZoneErrorCode.BAD_OWNER);
+	});
+
+	it("an owner that does not parse is refused BAD_OWNER by the derived key (no preview behind it)", () => {
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), { zoneOf: () => zoneRow() }), ZoneErrorCode.BAD_OWNER);
+	});
+
+	it("a records value that is not a non-empty array is refused BAD_RECORD", () => {
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.example.", type: TYPE.A, records: "x" } }, null, by(), store([zoneRow()], [])), ZoneErrorCode.BAD_RECORD);
+	});
+
+	it("a ZoneError from the wire's parser or formatter is rethrown unchanged, not wrapped", () => {
+		const zoneErr = new ZoneError(ZoneErrorCode.WIRE_NOT_READY, "no surface");
+		setWire({ ...fakeWire, rdata: { ...fakeWire.rdata, parse: () => { throw zoneErr; }, format: () => { throw zoneErr; } } });
+		try {
+			let caught;
+			try {
+				validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], []));
+			} catch (e) {
+				caught = e;
+			}
+			expect(caught).toBe(zoneErr);
+			let caughtFormat;
+			try {
+				validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.example.", type: TYPE.A, records: [{ address: "192.0.2.1" }] } }, null, by(), store([zoneRow()], []));
+			} catch (e) {
+				caughtFormat = e;
+			}
+			expect(caughtFormat).toBe(zoneErr);
+		} finally {
+			setWire(fakeWire);
+		}
 	});
 });

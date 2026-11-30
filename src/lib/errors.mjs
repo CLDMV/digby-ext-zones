@@ -6,7 +6,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-25T00:00:00-08:00
+ *	@Last modified time: 2026-11-29T00:00:00-08:00
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -64,8 +64,10 @@ export class ZoneError extends Error {
 	/**
 	 * @param {string} code - one of {@link ZoneErrorCode}
 	 * @param {string} message - a human-readable description
-	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, cause?: unknown }} [context] - where the
-	 *   refusal came from; `cause` carries a wire failure underneath the refusal (the standard Error cause)
+	 * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, field?: string, cause?: unknown }} [context] - where the
+	 *   refusal came from; `field` names the input field the refusal is about when the code's own default answer field
+	 *   would name the wrong one (a bad `kind` is not about the zone's name); `cause` carries a wire failure underneath
+	 *   the refusal (the standard Error cause)
 	 */
 	constructor(code, message, context) {
 		super(message, context?.cause !== undefined ? { cause: context.cause } : undefined);
@@ -80,6 +82,8 @@ export class ZoneError extends Error {
 		this.view = context?.view;
 		/** @type {string|undefined} */
 		this.type = context?.type;
+		/** @type {string|undefined} the input field the refusal is about, when it overrides the code's default */
+		this.field = context?.field;
 	}
 }
 
@@ -87,7 +91,7 @@ export class ZoneError extends Error {
  * Throw a {@link ZoneError}. A small helper so the check paths stay one line.
  * @param {string} code
  * @param {string} message
- * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, cause?: unknown }} [context]
+ * @param {{ zone?: string, owner?: string, view?: string|null, type?: string, field?: string, cause?: unknown }} [context]
  * @returns {never}
  */
 export function refuse(code, message, context) {

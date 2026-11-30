@@ -39,9 +39,14 @@ export default {
 	// The validated zone/rrset store (CLDMV/digby#55, the plan's §6.4): the two record types the ext-host composes
 	// under the shared `records` namespace, their rules as leaves at src/api/records/<type>/validate.mjs. The store
 	// partition is this package's own; the framework's record apply performs every write (its CAS/merge policy, the
-	// record's history) inside the one action the write is. Server-wide configuration, one per scope: `global`.
+	// record's history) inside the action it runs in — all-or-none with the host's atomic actions on transactions.
+	// Server-wide configuration, one per scope: `global` (kept
+	// until the plan's scope question — §3 names `org` — is settled). Both types are unique on their DERIVED folded
+	// `key` (the r2 review's S1/M2): the zone's key is its name in the codec's canonical folded form, so `EXAMPLE.`
+	// and `example.` are one zone; an rrset's key is zone|owner|type|view|source, so a manual override stands BESIDE
+	// the sourced row it overrides instead of colliding with it.
 	records: {
-		zone: { scope: "global", title: "{name}", unique: ["name"] },
+		zone: { scope: "global", title: "{name}", unique: ["key"] },
 		rrset: { scope: "global", title: "{name}", unique: ["key"] }
 	},
 	// The debounced compile (the root leaf's activate) hears the records' content-free change announcements on the

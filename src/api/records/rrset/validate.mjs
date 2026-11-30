@@ -33,10 +33,23 @@ import { toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
  * @returns {Promise<{ fields: object }|undefined>} the normalized fields to write, `undefined` for a delete
  */
 export async function validate(mutation, current, by) {
-	const zoneRows = await self.host.records.query("zone");
-	const rrsetRows = await self.host.records.query("rrset");
-	const zoneOf = (zoneName) => zoneRows.find((z) => foldKey(z.name) === foldKey(zoneName)) ?? null;
-	const rrsetsOf = (zoneName) => rrsetRows.filter((r) => foldKey(r.zone) === foldKey(zoneName));
+	// The rrset's zone: the fields' (a create, or a zone a rename attempt names) or the record's. Both reads are BY
+	// THE ZONE (the r2 review's S5 — the zone row by its folded unique key, the zone's own rrsets by the folded zone
+	// reference the writes store), not two whole-table queries per write. A zone name that does not parse reads
+	// nothing: the lib rules refuse it with their own answer (the derived key's parse refusal).
+	const zoneName = mutation?.fields?.zone ?? current?.zone;
+	let zoneOf;
+	let rrsetsOf;
+	if (typeof zoneName === "string" && zoneName.length > 0) {
+		try {
+			const zoneKey = foldKey(zoneName);
+			const [zoneRows, rrsetRows] = await Promise.all([self.host.records.find("zone", { key: zoneKey }), self.host.records.find("rrset", { zone: zoneKey })]);
+			zoneOf = () => zoneRows[0] ?? null;
+			rrsetsOf = () => rrsetRows;
+		} catch {
+			zoneOf = undefined; // the read failed; the lib rules decide with what they have
+		}
+	}
 	try {
 		return validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf });
 	} catch (err) {

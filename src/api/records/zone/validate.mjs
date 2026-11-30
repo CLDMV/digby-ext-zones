@@ -33,9 +33,20 @@ import { toAnswer, validateZoneWrite } from "../../../lib/records.mjs";
  * @returns {Promise<{ fields: object }|undefined>} the normalized fields to write, `undefined` for a delete
  */
 export async function validate(mutation, current, by) {
-	const zoneRows = await self.host.records.query("zone");
-	const rrsetRows = await self.host.records.query("rrset");
-	const rrsetsOf = (zoneName) => rrsetRows.filter((r) => foldKey(r.zone) === foldKey(zoneName));
+	// The write's zone: the fields' name (a create, or the name a rename attempt names — the no-rename rule refuses
+	// it) or the record's. The zone's OWN rrsets are read by the zone's folded name (the r2 review's S5 — the read is
+	// the zone's, not the table's); a name that does not parse reads nothing, and the lib rules refuse it with their
+	// own answer.
+	const name = mutation?.fields?.name ?? current?.name;
+	let rrsetsOf;
+	if (typeof name === "string" && name.length > 0) {
+		try {
+			const rows = await self.host.records.find("rrset", { zone: foldKey(name) });
+			rrsetsOf = () => rows;
+		} catch {
+			rrsetsOf = undefined; // the read failed; the lib rules decide with what they have
+		}
+	}
 	try {
 		return validateZoneWrite(mutation, current, by, { rrsetsOf });
 	} catch (err) {
