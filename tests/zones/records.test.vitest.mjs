@@ -33,8 +33,8 @@
 import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
-import { validateRrsetWrite, validateZoneWrite, zoneValueOf, SOURCE_OWNERS, SELF_MODULE, toAnswer, previewZone } from "../../src/lib/records.mjs";
-import { foldKey } from "../../src/lib/compiler.mjs";
+import { validateRrsetWrite, validateZoneWrite, zoneValueOf, SOURCE_OWNERS, SELF_MODULE, toAnswer, previewZone, rrsetOwnerOf, rrsetKeyOf } from "../../src/lib/records.mjs";
+import { compileZone, foldKey } from "../../src/lib/compiler.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { TYPE, setWire } from "../../src/lib/codec.mjs";
 import { fakeWire, FakeWireError } from "../helpers/fake-wire.mjs";
@@ -74,15 +74,17 @@ describe("the record model's normalization (not rules — the shape a stored rec
 		expect(out.fields).toMatchObject({ name: "example.", kind: "primary", disabled: false });
 	});
 
-	it("an rrset create is normalized to its full shape and derives its unique key, folded", () => {
+	it("an rrset create is normalized to its full shape and derives its unique key and owner, folded", () => {
 		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "GW.example.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], []));
 		expect(out.fields).toMatchObject({ zone: "example.", name: "GW.example.", type: TYPE.A, view: null, ttl: null, comment: null, source: "manual" });
 		expect(out.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|manual`);
+		// The derived `owner` beside the key (the r3 review's M7.1): the folded (zone, owner) the owner-group reads go by.
+		expect(out.fields.owner).toBe("example.|gw.example.");
 	});
 
-	it("a partial update writes only the fields it names (plus the derived key, recomputed from the merge)", () => {
+	it("a partial update writes only the fields it names (plus the derived key and owner, recomputed from the merge)", () => {
 		const out = validateRrsetWrite({ op: "update", fields: { records: ["192.0.2.9"] } }, rrsetRow(), by(), store([zoneRow()], [rrsetRow()]));
-		expect(out.fields).toEqual({ records: ["rdata-parsed(1, 192.0.2.9)"], key: `example.|gw.example.|${TYPE.A}|null|manual` });
+		expect(out.fields).toEqual({ records: ["rdata-parsed(1, 192.0.2.9)"], key: `example.|gw.example.|${TYPE.A}|null|manual`, owner: "example.|gw.example." });
 	});
 
 	it("rdata presentation strings are parsed by the codec's presentation parser; values are checked by formatting", () => {
@@ -223,7 +225,7 @@ describe("rule: the source write rules — a non-manual source is writable only 
 	it("a partial update that does not touch source keeps the stored source — but only the owner's write lands (the r2 review's M3: the bypass by omission is closed)", () => {
 		const owner = SOURCE_OWNERS.machines;
 		const out = validateRrsetWrite({ op: "update", fields: { comment: "kept" } }, rrsetRow({ source: "machines" }), by(owner), store([zoneRow()], [rrsetRow({ source: "machines" })]));
-		expect(out.fields).toEqual({ comment: "kept", key: `example.|gw.example.|${TYPE.A}|null|machines` });
+		expect(out.fields).toEqual({ comment: "kept", key: `example.|gw.example.|${TYPE.A}|null|machines`, owner: "example.|gw.example." });
 		// A by-id update that names no source is still the owner's record: this package's own module is not it.
 		expectRefusal(
 			() => validateRrsetWrite({ op: "update", fields: { comment: "kept" } }, rrsetRow({ source: "machines" }), by(SELF_MODULE), store([zoneRow()], [rrsetRow({ source: "machines" })])),
@@ -277,6 +279,8 @@ describe("rule: manual over sourced — the override is two records (the r2 revi
 		expect(manual.fields.key).not.toBe(owner.fields.key);
 		expect(manual.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|manual`);
 		expect(owner.fields.key).toBe(`example.|gw.example.|${TYPE.A}|null|machines`);
+		// The `owner` key is the same for both — it names (zone, owner) alone; the SOURCE is what the key adds (the r3 review's M7.1).
+		expect(manual.fields.owner).toBe(owner.fields.owner);
 	});
 });
 
@@ -534,3 +538,172 @@ describe("the record model's guard branches (the shapes a caller error arrives i
 		}
 	});
 });
+
+describe("the derived `owner` field (the r3 review's M7.1)", () => {
+	it("folds both names: a case-twin write derives the same owner (and key) as its folded spelling", () => {
+		const a = validateRrsetWrite({ op: "create", fields: { zone: "EXAMPLE.", name: "GW.EXAMPLE.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], []));
+		expect(a.fields.owner).toBe("example.|gw.example.");
+		expect(a.fields.zone).toBe("example.");
+		expect(rrsetOwnerOf({ zone: "Example.", name: "Gw.Example." })).toBe("example.|gw.example.");
+	});
+
+	it("the validate leaf's owner read matches the write's derived owner — the keys the reads and writes agree on", () => {
+		const write = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, view: "lan", records: ["192.0.2.1"] } }, null, by(), store([zoneRow({ views: ["lan"] })], []));
+		const found = rrsetKeyOf({ zone: "EXAMPLE.", name: "gw.example.", type: TYPE.A, view: "lan" });
+		expect(found).toBe(write.fields.key);
+	});
+
+	it("an owner name that does not parse is refused BAD_OWNER by the derivation (the leaf reads nothing)", () => {
+		expect(() => rrsetOwnerOf({ zone: "example.", name: "gw" })).toThrow();
+		expectRefusal(() => rrsetKeyOf({ zone: "example", name: "gw.example.", type: TYPE.A }), ZoneErrorCode.BAD_OWNER);
+	});
+});
+
+describe("the owner-local preview (the r3 review's M7.2 — the differential)", () => {
+	const views = ["lan", "tail"];
+	const zone = zoneRow({ views });
+	/** The corpus rows: the apex NS, an A in each form, a machines-sourced A, a CNAME, a wildcard, a sub-delegation. */
+	const rows = () => [
+		{ ...rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] }), owner: "example.|example." },
+		{ ...rrsetRow({ id: "a1", name: "gw.example.", type: TYPE.A, view: "lan", records: [{ address: "10.0.0.1" }] }), owner: "example.|gw.example." },
+		{ ...rrsetRow({ id: "a2", name: "gw.example.", type: TYPE.A, view: null, records: [{ address: "10.0.0.2" }], source: "machines" }), owner: "example.|gw.example." },
+		{ ...rrsetRow({ id: "c1", name: "alias.example.", type: TYPE.CNAME, records: ["other.example."] }), owner: "example.|alias.example." },
+		{ ...rrsetRow({ id: "w1", name: "*.lan.example.", type: TYPE.A, records: [{ address: "10.0.0.3" }] }), owner: "example.|*.lan.example." },
+		{ ...rrsetRow({ id: "d1", name: "sub.example.", type: TYPE.NS, records: [{ address: "10.0.0.4" }] }), owner: "example.|sub.example." }
+	];
+	/** The write merged into the full-zone row list — what the FULL-ZONE preview compiles. */
+	const fullZoneWith = (fields, currentId, op) => {
+		const list = rows().filter((r) => !(currentId && r.id === currentId));
+		if (op !== "delete" && fields) {
+			const current = currentId ? rows().find((r) => r.id === currentId) : null;
+			const merged = { ...(current ?? { zone: "example.", view: null, ttl: null, comment: null, source: "manual" }), ...fields };
+			list.push({ ...merged, view: merged.view ?? null, source: merged.source ?? "manual", records: merged.records ?? [{ address: "10.0.0.8" }] });
+		}
+		return list;
+	};
+	/** Owner-local refuse/accept vs full-zone refuse/accept, per corpus write. */
+	const differential = (label, mutation, currentId = null, writer) => {
+		const deps = { zoneOf: () => zone, rrsetsOf: () => rows() };
+		// The FULL-zone preview's verdict: compile the whole zone with the write applied.
+		let expected = null;
+		try {
+			previewZone(zoneValueOf(zone), fullZoneWith(mutation?.fields, currentId, mutation?.op));
+		} catch (err) {
+			expected = err.code;
+		}
+		// The lib's verdict: validateRrsetWrite, whose preview is owner-local.
+		let actual = null;
+		try {
+			validateRrsetWrite(mutation, currentId ? rows().find((r) => r.id === currentId) : null, writer ?? by(), deps);
+		} catch (err) {
+			actual = err.code;
+		}
+		expect(actual, label).toBe(expected);
+	};
+
+	it("every corpus write's owner-local refuse/accept equals the full-zone preview's", () => {
+		const corpus = [
+			["create an A at a fresh owner", { op: "create", fields: { zone: "example.", name: "new.example.", type: TYPE.A, records: [{ address: "192.0.2.1" }] } }],
+			["create a CNAME beside the A at gw (refused, per view on the merged data)", { op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, records: ["o.example."] } }],
+			["create a CNAME at gw tagged the other view (accepted — the lan A is not its group)", { op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, view: "tail", records: ["o.example."] } }],
+			["create a CNAME at the apex (refused CNAME_AT_APEX — the apex SOA stand-in's node)", { op: "create", fields: { zone: "example.", name: "example.", type: TYPE.CNAME, records: ["o.example."] } }],
+			["create an owner outside the zone (refused BAD_OWNER)", { op: "create", fields: { zone: "example.", name: "gw.other.", type: TYPE.A, records: [{ address: "10.0.0.5" }] } }],
+			["create a bad wildcard (refused BAD_WILDCARD)", { op: "create", fields: { zone: "example.", name: "a.*.example.", type: TYPE.A, records: [{ address: "10.0.0.6" }] } }],
+			["create tagged an unknown view (refused BAD_VIEW)", { op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "nope", records: [{ address: "10.0.0.7" }] } }],
+			["create with a negative ttl (refused BAD_TTL)", { op: "create", fields: { zone: "example.", name: "t.example.", type: TYPE.A, ttl: -3, records: [{ address: "10.0.0.8" }] } }],
+			["create a normal wildcard one label below its owner (accepted)", { op: "create", fields: { zone: "example.", name: "*.deep.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }],
+			["update the machines row by id onto a name that carries a CNAME (refused CNAME_COEXISTENCE)", { op: "update", fields: { name: "alias.example." } }, "a2", by(SOURCE_OWNERS.machines)],
+			["update the CNAME by id to carry two records (refused CNAME_MULTIPLE)", { op: "update", fields: { records: ["x.example.", "y.example."] } }, "c1"],
+			["update the apex NS by id (accepted — the group still compiles)", { op: "update", fields: { records: [{ address: "10.9.9.9" }] } }, "ns"],
+			["delete the wildcard row (accepted)", { op: "delete" }, "w1"],
+			["delete the delegation NS (accepted — completeness is the pass's, not a write's)", { op: "delete" }, "d1"],
+			["delete the apex NS (accepted at the write — the pass refuses the zone until an NS lands again)", { op: "delete" }, "ns"]
+		];
+		for (const [label, mutation, currentId, writer] of corpus) differential(label, mutation, currentId, writer);
+	});
+});
+
+describe("the pass's serial/fingerprint write skips the preview (the r3 review's M7.4)", () => {
+	it("a serial/fingerprint-only write runs no preview — the pass's write is O(1), not an O(zone) compile", () => {
+		const out = validateZoneWrite({ op: "update", fields: { serial: 2026112502, fingerprint: "x" } }, zoneRow(), by(), {
+			rrsetsOf: () => {
+				throw new Error("the preview must not run for the pass's own write");
+			}
+		});
+		expect(out.fields).toEqual({ serial: 2026112502, fingerprint: "x" });
+	});
+});
+
+describe("a zone write is previewed whatever `disabled` says (the r3 review's S-new-2)", () => {
+	it("RED — dropping a view stored rrsets are tagged with is refused on a DISABLED zone too (R1a)", () => {
+		const z = zoneRow({ views: ["lan", "tail"], disabled: true });
+		expectRefusal(
+			() => validateZoneWrite({ op: "update", fields: { views: ["lan"] } }, z, by(), store([z], [rrsetRow({ view: "tail" }), rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])),
+			ZoneErrorCode.BAD_VIEW
+		);
+	});
+
+	it("the same drop on the ENABLED zone is refused (R1b — the states differ in nothing)", () => {
+		const z = zoneRow({ views: ["lan", "tail"] });
+		expectRefusal(
+			() => validateZoneWrite({ op: "update", fields: { views: ["lan"] } }, z, by(), store([z], [rrsetRow({ view: "tail" }), rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])),
+			ZoneErrorCode.BAD_VIEW
+		);
+	});
+});
+
+describe("a removed zone's orphans: the sweep and the re-create (the r3 review's S-new-3)", () => {
+	it("RED — a create of a zone whose folded key still carries live rrsets is refused ZONE_HAS_ORPHANS", () => {
+		const orphan = rrsetRow({ name: "stale.example.", records: [{ address: "10.9.9.9" }] });
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", soa: SOA } }, null, by(), store([], [orphan, rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])), ZoneErrorCode.ZONE_HAS_ORPHANS);
+	});
+
+	it("the answer names the `name` field", () => {
+		const caught = (() => {
+			try {
+				validateZoneWrite({ op: "create", fields: { name: "example.", soa: SOA } }, null, by(), store([], [rrsetRow()]));
+			} catch (err) {
+				return toAnswer(err);
+			}
+		})();
+		expect(caught.code).toBe("ZONE_HAS_ORPHANS");
+		expect(caught.field).toBe("name");
+	});
+
+	it("once the sweep has tombstoned them, the re-create is accepted", () => {
+		const out = validateZoneWrite({ op: "create", fields: { name: "example.", soa: SOA } }, null, by(), store([], []));
+		expect(out.fields.key).toBe("example.");
+	});
+
+	it("RED — the pass's orphan tombstone is admitted for an owned rrset whose zone is gone; every other writer of the same shape is refused", () => {
+		const owned = rrsetRow({ source: "machines" });
+		// The zone is gone (deps.zoneOf answers null): this package's own uncalled server work may tombstone it.
+		expect(validateRrsetWrite({ op: "delete" }, owned, by(), { zoneOf: () => null })).toBeUndefined();
+		// This module WITH a caller, a stranger module, and a client are all refused — the zone's absence lifts nothing.
+		expectRefusal(() => validateRrsetWrite({ op: "delete" }, owned, { caller: { sub: "u" }, module: SELF_MODULE }, { zoneOf: () => null }), ZoneErrorCode.BAD_SOURCE);
+		expectRefusal(() => validateRrsetWrite({ op: "delete" }, owned, by("@cldmv/digby-ext-transfer"), { zoneOf: () => null }), ZoneErrorCode.BAD_SOURCE);
+		expectRefusal(() => validateRrsetWrite({ op: "delete" }, owned, { caller: { sub: "p_admin" }, module: null }, { zoneOf: () => null }), ZoneErrorCode.BAD_SOURCE);
+		// And the same uncalled server write against an rrset whose zone still stands is refused as before (the r2 review's M3).
+		expectRefusal(() => validateRrsetWrite({ op: "delete" }, owned, by(), store([zoneRow()], [owned])), ZoneErrorCode.BAD_SOURCE);
+	});
+});
+
+describe("the soa's own serial (the r2 review's R6a/R6b nit)", () => {
+	it("a create whose soa omits the serial is accepted — the server fills it in", () => {
+		const { serial, ...noSerial } = SOA;
+		const out = validateZoneWrite({ op: "create", fields: { name: "x.example.", soa: noSerial } }, null, by(), store([], []));
+		expect(out.fields.soa).toEqual(noSerial);
+	});
+
+	it("RED — editing only soa.serial does not move the fingerprint (the served serial is the server's, not the rdata's)", () => {
+		const a = compileZone(zoneValueOf(zoneRow()), [rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })], null).fingerprint;
+		const b = compileZone(zoneValueOf(zoneRow({ soa: { ...SOA, serial: 6 } })), [rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })], null).fingerprint;
+		expect(b).toBe(a);
+	});
+
+	it("the soa's timers are 32-bit unsigned (the r2 review's nit)", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "x.example.", soa: { ...SOA, refresh: 0x100000000 } } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "x.example.", soa: { ...SOA, minimum: -1 } } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+	});
+});
+

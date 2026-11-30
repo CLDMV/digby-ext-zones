@@ -1,0 +1,8 @@
+# Every k3s-test run of this package installs through the umbrella pnpm workspace
+# (/srv/repos/tools/electron): `pnpm install --filter @cldmv/digby-ext-zones...`
+# (with --frozen-lockfile once the umbrella lockfile carries the package.json's
+# devDependencies; --no-frozen-lockfile until the parent's lockfile regen lands —
+# the parent regenerates it under the cross-repo lock, never this package's agent).
+# The declared devDependency @cldmv/rummage-ext-store-driver-sqlite rides that one
+# filter (the r3 review's S-new-6): no extra --filter on the command line, so the
+# coverage gate passes with the package's own install.

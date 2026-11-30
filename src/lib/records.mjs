@@ -22,7 +22,7 @@
  * allows through (a zone is built record by record; the completeness rule stays the compile's). What this file adds on
  * top of the compiler are the record-model rules the compiler cannot see: the source write rules (`by.module`), the
  * server-written serial, the SOA that lives on the zone value, the no-rename rule, and the normalization (rdata parsed
- * by the codec's presentation parser, the derived unique `key`).
+ * by the codec's presentation parser, the derived unique `key` and `owner`).
  *
  * The functions are PURE over injected store accessors (`zoneOf`, `rrsetsOf`) so the unit suite runs them with no host;
  * the validate leaves wire the accessors to `self.host.records.query`. Every refusal is a `ZoneError` — the validate
@@ -53,7 +53,7 @@ export const SOURCE_OWNERS = Object.freeze({
 /** The zone record's field shape — a write is normalized to exactly these (the `serial` rule aside). */
 const ZONE_SHAPE = Object.freeze(["name", "kind", "views", "soa", "serialPolicy", "defaultTtl", "dnssec", "forward", "secondary", "disabled"]);
 
-/** The rrset record's field shape — a write is normalized to exactly these (plus the derived `key`). */
+/** The rrset record's field shape — a write is normalized to exactly these (plus the derived `key` and `owner`). */
 const RRSET_SHAPE = Object.freeze(["zone", "name", "type", "view", "ttl", "records", "comment", "source", "key"]);
 
 /**
@@ -71,6 +71,7 @@ const ANSWER_FIELD = Object.freeze({
 	APEX_SOA_REQUIRED: "soa",
 	APEX_NS_REQUIRED: "name",
 	SOA_ON_RRSET: "type",
+	ZONE_HAS_ORPHANS: "name",
 	BAD_OWNER: "name",
 	BAD_TTL: "ttl",
 	BAD_VIEW: "view",
@@ -212,12 +213,34 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	// throw here, the name parse is the validator's above. A partial update that names no name leaves the stored key
 	// alone — the write carries only what it names.
 	if (!current || out.name !== undefined) out.key = foldKey(merged.name);
+	// RULE (no silent re-adoption of a removed zone's orphans, the r3 review's S-new-3): creating a zone whose folded
+	// key still carries LIVE rrsets from its previous life is refused ZONE_HAS_ORPHANS. The pass's removed-zone sweep
+	// tombstones those rrsets as its own server write; until it has run, a re-create would silently re-adopt them and
+	// serve stale records under a fresh zone. A delete is exempt (an orphan's own tombstone is how they go), and so is
+	// an update — the rule is about the create that would adopt them.
+	// A zone whose folded key is STILL STORED (a case-twin create, the r2 review's S1) skips the orphan rule: the
+	// store's unique constraint refuses that create on `key`, the honest answer — the orphan rule is for the name
+	// whose zone is really gone.
+	if (!current && typeof deps.rrsetsOf === "function" && !(typeof deps.zoneOf === "function" && deps.zoneOf(merged.name))) {
+		const orphans = deps.rrsetsOf(merged.name);
+		if (Array.isArray(orphans) && orphans.length > 0) {
+			refuse(
+				ZoneErrorCode.ZONE_HAS_ORPHANS,
+				`zone "${merged.name}" still carries ${orphans.length} rrset record${orphans.length === 1 ? "" : "s"} from its previous life — the compile pass sweeps them; create the zone again once it has run`,
+				{ zone: merged.name, field: "name" }
+			);
+		}
+	}
 	// RULE (the zone still compiles with its rrsets): the compiler is the one source of truth for the DNS rules, so a
-	// zone write is validated by compiling the MERGED zone over its stored rrsets. The apex NS is the completeness
-	// rule a WRITE allows through (a zone is built record by record); the compile enforces it when the zone is served.
-	// The preview rides only an ENABLED zone — a disabled zone's rrsets are ruled by the rrset writes themselves
-	// (validateRrsetWrite previews through the compiler, whose disabled path runs every non-completeness rule).
-	if (typeof deps.rrsetsOf === "function" && !disabled) {
+	// zone write is validated by compiling the MERGED zone over its stored rrsets — ALWAYS, a disabled zone included
+	// (the r3 review's S-new-2: dropping a view stored rrsets are tagged with is refused in both states; the compiler
+	// relaxes only the completeness rules for a disabled zone). The apex NS is the completeness rule a WRITE allows
+	// through (a zone is built record by record); the compile enforces it when the zone is served.
+	// EXCEPTION (the r3 review's M7.4): the compile pass's own serial/fingerprint write names no zone-value field — it
+	// is server-written against content the pass itself just compiled, so it skips the preview (an O(zone) compile per
+	// serial write, every pass, for nothing).
+	const shapeFields = Object.keys(out).filter((k) => k !== "serial" && k !== "fingerprint" && k !== "key");
+	if (typeof deps.rrsetsOf === "function" && shapeFields.length > 0) {
 		previewZone(zoneValueOf(merged), deps.rrsetsOf(merged.name));
 	}
 	return { fields: out };
@@ -264,13 +287,25 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// flipping it to manual is the same theft as a rewrite). A write that NAMES a non-manual source on a fresh or
 	// manual rrset is the owner's alone, as before. A client write reaches the rules with NO module at all (the
 	// framework's records.client path) — nobody's, so never an owner's.
+	// EXCEPTION (the r3 review's S-new-3): the compile pass's removed-zone sweep tombstones an orphaned rrset as its
+	// own server write — this package's own uncalled server work (the same shape the serial rule admits) may delete an
+	// OWNED rrset whose zone is no longer stored. Every other writer is refused as before, and so is this package's
+	// server work against an rrset whose zone still stands.
 	const ownedSource = typeof current?.source === "string" && current.source !== "manual" ? current.source : null;
 	if (ownedSource && by?.module !== SOURCE_OWNERS[ownedSource]) {
-		refuse(
-			ZoneErrorCode.BAD_SOURCE,
-			`"${current.name ?? merged.name}" carries the "${ownedSource}" source, written by ${SOURCE_OWNERS[ownedSource] ?? "no extension"} — not by ${String(by?.module ?? "a caller with no module")}`,
-			{ zone: merged.zone, owner: merged.name }
-		);
+		const sweep =
+			isDelete &&
+			by?.module === SELF_MODULE &&
+			!by?.caller &&
+			typeof deps.zoneOf === "function" &&
+			!deps.zoneOf(merged.zone);
+		if (!sweep) {
+			refuse(
+				ZoneErrorCode.BAD_SOURCE,
+				`"${current.name ?? merged.name}" carries the "${ownedSource}" source, written by ${SOURCE_OWNERS[ownedSource] ?? "no extension"} — not by ${String(by?.module ?? "a caller with no module")}`,
+				{ zone: merged.zone, owner: merged.name }
+			);
+		}
 	}
 	if (!isDelete && out.source !== undefined && ownedSource && out.source !== ownedSource) {
 		refuse(
@@ -317,46 +352,122 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	}
 	// RULE (the zone still compiles with this rrset applied): the compiler is the one source of truth for the DNS
 	// rules — CNAME exclusivity per view, the wildcard rules, the owner inside the zone, the view tag, the ttl. The
-	// preview compiles the zone over its stored rrsets with THIS write applied (replacing the record it updates). The
-	// apex NS is the completeness rule a WRITE allows through (a zone is built record by record); the compile enforces
-	// it when the zone is served.
+	// preview compiles the zone over its stored rrsets with THIS write applied (replacing the record it updates).
+	// OWNER-LOCAL (the r3 review's M7): every compiler refusal is per rrset or per owner name, so the preview compiles
+	// ONLY this write's owner group — the stored rrsets whose folded (zone, owner) matches, the row it replaces among
+	// them — instead of the whole zone. The apex SOA stand-in is the compiler's own (the zone value's, synthesized onto
+	// the apex node either way), so CNAME_AT_APEX still fires for a write at the apex, and APEX_NS_REQUIRED is the
+	// completeness rule a WRITE allows through (a zone is built record by record; the compile enforces it when the
+	// zone is served). A differential test proves owner-local refuse/accept equals the full-zone preview's
+	// (tests/zones/records.test.vitest.mjs, "owner-local differential").
 	if (zone && typeof deps.rrsetsOf === "function") {
 		const previewRow = { ...merged, view: merged.view ?? null, source: merged.source ?? "manual", ...(out.records !== undefined ? { records: out.records } : {}) };
-		const list = deps.rrsetsOf(merged.zone).map((r) => (current && r.id === current.id ? previewRow : r));
-		if (!list.some((r) => r === previewRow)) list.push(previewRow);
-		previewZone(zoneValueOf(zone), list);
+		// The write's owner key. A name the codec refuses arrives at the derived-key derivation below as the BAD_OWNER
+		// it is — the preview runs only when the key derives.
+		let ownerKey = null;
+		let zoneKey = null;
+		try {
+			zoneKey = foldKey(previewRow.zone);
+			ownerKey = rrsetOwnerOf(previewRow);
+		} catch (err) {
+			if (err instanceof ZoneError) throw err;
+		}
+		if (ownerKey !== null) {
+			const rows = deps.rrsetsOf(merged.zone);
+			const group = rows
+				.filter((r) => rowOwnerKey(r) === ownerKey)
+				.map((r) => (current && r.id === current.id ? previewRow : r));
+			if (!group.some((r) => r === previewRow)) group.push(previewRow);
+			// The zone's apex NS row rides the preview too (the design's apex stand-ins keep the apex rules honest):
+			// without it the owner-local compile would throw APEX_NS_REQUIRED — the completeness rule a WRITE allows
+			// through — from the FIRST view, and the later views' content rules (a CNAME coexistence in view tail,
+			// say) would never run, so the write would be accepted where the full-zone preview refuses it. The apex
+			// SOA stand-in is the compiler's own; the differential test pins the equivalence.
+			if (ownerKey !== `${zoneKey}|${zoneKey}`) {
+				const apexNs = rows.find((r) => rowOwnerKey(r) === `${zoneKey}|${zoneKey}` && Number(r.type) === TYPE.NS);
+				if (apexNs && !group.some((r) => r === apexNs)) group.push(apexNs);
+			}
+			previewZone(zoneValueOf(zone), group);
+		}
 	}
 
 	// Normalization (not rules): the rdata is parsed by the codec's presentation parser, and the derived unique `key`
 	// names the rrset's (zone, name, type, view, source) in the codec's canonical folded form — the store's unique
 	// constraint reads it, so `example.` and `EXAMPLE.` are one name, and a manual override stands BESIDE the sourced
-	// row it overrides instead of colliding with it (the r2 review's M2).
+	// row it overrides instead of colliding with it (the r2 review's M2). The derived `owner` beside it names the
+	// rrset's (zone, owner) alone (the r3 review's M7.1) — the folded key the owner-group reads and the owner-local
+	// preview go by.
 	if (!isDelete) {
 		// A type change re-checks the rdata against the NEW type (the r2 review's S2): an A rrset cannot become a
 		// CNAME carrying its A rdata — the stored records ride the write and are normalized as the new type's.
 		if (out.type !== undefined && out.records === undefined && Array.isArray(current?.records)) out.records = current.records;
 		if (out.records !== undefined) out.records = normalizeRdata(out.type ?? merged.type, out.records, { zone: out.zone ?? merged.zone, owner: out.name });
-		out.key = rrsetKey(merged);
+		const derived = deriveRrsetKeys(merged);
+		out.key = derived.key;
+		out.owner = derived.owner;
 	}
 	return isDelete ? undefined : { fields: out };
 }
 
 /**
- * The derived unique key of an rrset: `<zone>|<owner>|<type>|<view>|<source>` — the names in the codec's canonical
- * folded form, the view JSON-quoted so a view literally named `"null"` never collides with the null-view key (the r2
- * review's nit), the source last (the r2 review's M2: a manual override and the sourced row it overrides are two
- * records, one key each). Both names must parse — a caller error is refused as the owner it is.
+ * The derived unique fields of an rrset: `key` = `<zone>|<owner>|<type>|<view>|<source>` and `owner` =
+ * `<zone>|<owner>` — the names in the codec's canonical folded form, the view JSON-quoted so a view literally named
+ * `"null"` never collides with the null-view key (the r2 review's nit), the source last (the r2 review's M2: a manual
+ * override and the sourced row it overrides are two records, one key each). Both names must parse — a caller error is
+ * refused as the owner it is.
  * @param {object} merged - the merged record fields
- * @returns {string}
+ * @returns {{ key: string, owner: string }}
  */
-function rrsetKey(merged) {
+function deriveRrsetKeys(merged) {
 	try {
-		return `${foldKey(merged.zone)}|${foldKey(merged.name)}|${merged.type}|${JSON.stringify(merged.view ?? null)}|${merged.source ?? "manual"}`;
+		const owner = `${foldKey(merged.zone)}|${foldKey(merged.name)}`;
+		return { key: `${owner}|${merged.type}|${JSON.stringify(merged.view ?? null)}|${merged.source ?? "manual"}`, owner };
 	} catch (err) {
 		// A ZoneError escaping the seam is this package's own wiring refusal (WIRE_NOT_READY) — never a parse failure;
 		// anything else is a name the codec refuses, the owner error it is.
 		if (err instanceof ZoneError) throw err;
 		refuse(ZoneErrorCode.BAD_OWNER, `"${merged.name}" does not parse as an absolute name`, { zone: merged.zone, owner: merged.name, cause: err });
+	}
+}
+
+/**
+ * The derived `owner` key of an rrset value — `<folded zone>|<folded owner name>` (the r3 review's M7.1): the
+ * folded key the validate leaf's owner-group read (`self.host.records.find("rrset", { owner })`) goes by, and the
+ * write stores beside `key`. Both names must parse; a caller error arrives as the ZoneError the caller maps.
+ * @param {{ zone: string, name: string }} rrset - the rrset value (or record row) naming its zone and owner
+ * @returns {string}
+ */
+export function rrsetOwnerOf(rrset) {
+	return `${foldKey(rrset.zone)}|${foldKey(rrset.name)}`;
+}
+
+/**
+ * The derived unique `key` of an rrset VALUE, for resolving which stored record a write names (the record.set leaf's
+ * natural-key read, the r3 review's M7.5): the same string the write path derives. Absent `view` reads as the null
+ * view and absent `source` as `manual`, exactly as the write normalizes them.
+ * @param {{ zone: string, name: string, type: number, view?: string|null, source?: string }} rrset
+ * @returns {string}
+ * @throws {import("./errors.mjs").ZoneError} when either name does not parse (the caller maps it — the write's own
+ *   validate refuses the same input with the same code)
+ */
+export function rrsetKeyOf(rrset) {
+	return deriveRrsetKeys({ ...rrset, view: rrset.view ?? null, source: rrset.source ?? "manual" }).key;
+}
+
+/**
+ * The owner key a stored rrset row reads by: its derived `owner` field, or — a row stored before the field existed
+ * (nothing is deployed; the rows the unit stores build by hand) — derived from its zone and name. A row whose names
+ * do not parse reads as no owner (it can never match a write's owner group).
+ * @param {object} row
+ * @returns {string|null}
+ */
+function rowOwnerKey(row) {
+	if (typeof row?.owner === "string" && row.owner) return row.owner;
+	if (typeof row?.zone !== "string" || typeof row?.name !== "string") return null;
+	try {
+		return rrsetOwnerOf(row);
+	} catch {
+		return null;
 	}
 }
 

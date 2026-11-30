@@ -25,6 +25,7 @@ import "../setup-wire.mjs";
 
 import { describe, expect, it } from "vitest";
 import { compileAll } from "../../src/lib/compile-run.mjs";
+import { zoneFingerprint } from "../../src/lib/compiler.mjs";
 import { clearSnapshots, setSnapshot, snapshotNames } from "../../src/lib/state.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { TYPE } from "../../src/lib/codec.mjs";
@@ -72,8 +73,8 @@ describe("the persisted compile pass", () => {
 		expect(out).toEqual([{ zone: "example.", ok: true, serial: 2026112501, changed: true }]);
 		expect(s.applied).toHaveLength(1);
 		expect(s.applied[0].fields.serial).toBe(2026112501);
-		expect(typeof s.applied[0].fields.fingerprint).toBe("string");
-		expect(s.applied[0].fields.fingerprint.length).toBeGreaterThan(0);
+		// The fingerprint is the sha-256 DIGEST (the r3 review's M6): 64 hex characters whatever the zone holds.
+		expect(s.applied[0].fields.fingerprint).toMatch(/^[0-9a-f]{64}$/);
 		expect(snapshots.get("example.").views.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([{ ns: "ns1.example." }]);
 	});
 
@@ -92,7 +93,7 @@ describe("the persisted compile pass", () => {
 		expect(first[0].changed).toBe(true);
 		// "After a restart": no snapshot held, the record carries what the last pass wrote — serial AND fingerprint.
 		expect(s.zones[0].serial).toBe(first[0].serial);
-		expect(typeof s.zones[0].fingerprint).toBe("string");
+		expect(s.zones[0].fingerprint).toMatch(/^[0-9a-f]{64}$/);
 		const again = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
 		expect(again[0].changed).toBe(false);
 		expect(again[0].serial).toBe(first[0].serial);
@@ -168,7 +169,9 @@ describe("the persisted compile pass", () => {
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
 		expect(out[0].serial).toBe(55);
 		expect(out[0].changed).toBe(true); // the fingerprint's first write
-		expect(s.applied[0].fields).toEqual({ serial: 55, fingerprint: "" });
+		// The disabled zone's fingerprint is the empty content's — the digest of the empty canonical string (the r3
+		// review's M6: a digest, so the stored field is 64 hex characters here too).
+		expect(s.applied[0].fields).toEqual({ serial: 55, fingerprint: zoneFingerprint({}) });
 		// A second pass — a restart among them — writes nothing: the stored fingerprint matches.
 		const again = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
 		expect(again[0].changed).toBe(false);
@@ -225,7 +228,7 @@ describe("a removed zone's snapshot and orphans (the r2 review's S7)", () => {
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) }, log });
 		expect(out).toEqual([]); // no zone records left
 		expect(snapshots.has("example.")).toBe(false); // the snapshot was dropped
-		expect(lines.join("\n")).toMatch(/no stored zone/);
+		expect(lines.join("\n")).toMatch(/orphaned rrset/);
 	});
 
 	it("a snapshot store without the sweep surface is simply not swept", async () => {
@@ -266,3 +269,74 @@ describe("a removed zone's snapshot and orphans (the r2 review's S7)", () => {
 function wrapMap(map) {
 	return { get: (name) => map.get(name) ?? null, set: (name, snapshot) => map.set(name, snapshot) };
 }
+
+describe("the tick compiles only the dirty zones (the r3 review's M7.6)", () => {
+	it("a pass with a `zones` filter compiles only those zones and reports only them", async () => {
+		const s = fakeStore({
+			zones: [zoneRow(), zoneRow({ id: "z2", name: "other.", soa: { ...SOA, mname: "ns1.other." }, serial: 7 })],
+			rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "other.", name: "other.", type: TYPE.NS, records: [{ ns: "ns1.other." }] })]
+		});
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), zones: ["other."] });
+		expect(out.map((r) => r.zone)).toEqual(["other."]);
+		expect(out[0].ok).toBe(true);
+		expect(s.applied).toHaveLength(1); // only `other.`'s first serial write; `example.` untouched
+	});
+
+	it("the removed-zone sweep under the filter covers only the asked-for keys: a removed zone's snapshot and orphans go when the tick names it", async () => {
+		const s = fakeStore({ zones: [zoneRow(), zoneRow({ id: "z2", name: "gone.", disabled: true, serial: 7 })], rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "gone.", name: "gw.gone.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })] });
+		const snapshots = new Map();
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) } });
+		snapshots.set("gone.", { serial: 1, views: {} }); // a snapshot a previous boot held for the removed zone
+		s.zones.splice(1); // the gone. zone record was tombstoned; its rrset stayed
+		const { lines, log } = collectingLog();
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) }, log, zones: ["gone."] });
+		expect(out).toEqual([]); // nothing stored to compile
+		expect(snapshots.has("gone.")).toBe(false); // the asked-for removed zone's snapshot was dropped
+		expect(snapshots.has("example.")).toBe(true); // ...and only that one: the filter holds
+		// The orphans were tombstoned as server writes (the r3 review's S-new-3), not left to their own removes.
+		const deletes = s.applied.filter((m) => m.recordType === "rrset" && m.op === "delete");
+		expect(deletes.map((m) => m.id)).toEqual(["r2"]);
+		expect(lines.join("\n")).toMatch(/orphaned rrset/);
+	});
+});
+
+describe("the removed-zone sweep (the r3 review's S-new-3)", () => {
+	it("a full pass tombstones a removed zone's orphaned rrsets as server writes; the re-create is then accepted", async () => {
+		const s = fakeStore({ zones: [zoneRow(), zoneRow({ id: "z2", name: "gone.", disabled: true, serial: 7 })], rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "gone.", name: "gw.gone.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })] });
+		const snapshots = new Map();
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) } });
+		s.zones.splice(1); // the gone. zone record was tombstoned; its rrset stayed
+		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) } });
+		const deletes = s.applied.filter((m) => m.recordType === "rrset" && m.op === "delete");
+		expect(deletes.map((m) => m.id)).toEqual(["r2"]);
+		// The real tombstone lands through the composed suite's store (the validate leaf's sweep carve-out is proven
+		// at unit level in tests/zones/records.test.vitest.mjs).
+	});
+
+	it("a sweep whose tombstone is refused is logged and the pass goes on", async () => {
+		const s = fakeStore({ zones: [zoneRow()], rrsets: [rrsetRow()] });
+		s.zones.length = 0;
+		s.apply = async (mutation) => {
+			s.applied.push(mutation);
+			const err = new Error("the source is written by its owner");
+			err.code = "BAD_SOURCE";
+			err.answer = true;
+			throw err;
+		};
+		const { lines, log } = collectingLog();
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
+		expect(out).toEqual([]); // no zone records left; the sweep's failure did not fail the pass
+		expect(lines.join("\n")).toMatch(/could not tombstone/);
+	});
+});
+
+describe("the fingerprint is a digest at scale (the r3 review's M6)", () => {
+	it("the stored field is 64 hex characters at a 1,000-rrset zone — not the zone's whole text", async () => {
+		const rrsets = [rrsetRow()];
+		for (let i = 0; i < 1000; i++) rrsets.push(rrsetRow({ id: `h${i}`, name: `h${i}.example.`, type: TYPE.A, records: [{ address: `10.${(i >> 8) & 255}.${i & 255}.1` }] }));
+		const s = fakeStore({ zones: [zoneRow()], rrsets });
+		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
+		expect(out[0].ok).toBe(true);
+		expect(s.applied[0].fields.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+	});
+});

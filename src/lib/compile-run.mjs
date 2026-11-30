@@ -16,14 +16,16 @@
  * AND the content fingerprint beside it (the r2 review's M5) written back onto the zone record. The plan's §6.4: the
  * zone's `serial` is server-written, and a compile that changes a view's content bumps it; the fingerprint is what the
  * NEXT compile — a restart among them — compares against, so an unchanged zone keeps its serial across boots. The pass
- * runs from the root leaf's pinned scheduler jobs (the debounce tick, the boot compile) and from
+ * runs from the root leaf's pinned scheduler jobs (the 250 ms tick, the boot compile) and from
  * `self.zones.recompile`; it is pure over injected `query` / `apply` so the unit suite runs it with no host.
  *
  * A zone that refuses to compile (an incomplete one — no apex NS yet, or a half-built import) does not fail the pass:
  * it is reported `{ ok: false, code }` and its last good snapshot (if any) stands — and the failure is LOGGED (the r2
  * review's M1: a serial write that does not land used to be swallowed silently, the stored serial left behind). Passes
  * run one after another (the r2 review's S6): a second pass — a recompile, a scheduler tick — queues behind the one in
- * flight, and a zone's snapshot is recorded only after its serial write succeeded.
+ * flight, and a zone's snapshot is recorded only after its serial write succeeded. A zone whose record was removed
+ * loses its snapshot, and its orphaned rrsets are tombstoned as this package's own server write (the r3 review's
+ * S-new-3) — the record rules refuse a re-create of the zone's name until the sweep has run.
  */
 
 import { compileZone, foldKey } from "./compiler.mjs";
@@ -65,11 +67,14 @@ let _queue = Promise.resolve();
  *   forget?: (name: string) => void }} [opts.snapshots] - the snapshot store (default: the lib state); `names` and
  *   `forget` turn on the deleted-zone snapshot sweep (the r2 review's S7)
  * @param {(message: string) => void} [opts.log] - the operational-line sink (default: console.warn)
+ * @param {string[]} [opts.zones] - the zones to compile, by name or folded key (the tick's dirty-zones pass, the r3
+ *   review's M7.6): only these zone records are compiled, and the removed-zone sweep covers only these keys. Default
+ *   (and the boot compile and `recompile`): every stored zone — the full pass stays the authority.
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
  *   one entry per zone record, in store order
  */
-export async function compileAll({ query, apply, options = {}, snapshots = libSnapshots, log = defaultLog } = {}) {
-	const run = () => compileAllOnce({ query, apply, options, snapshots, log });
+export async function compileAll({ query, apply, options = {}, snapshots = libSnapshots, log = defaultLog, zones } = {}) {
+	const run = () => compileAllOnce({ query, apply, options, snapshots, log, zones });
 	// The previous pass's failure must not poison the queue: the next pass runs whatever happened to the last one.
 	const gated = _queue.then(run, run);
 	_queue = gated.then(
@@ -84,20 +89,24 @@ export async function compileAll({ query, apply, options = {}, snapshots = libSn
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, options, snapshots, log }) {
-	const zones = await query("zone");
-	const rrsets = await query("rrset");
+async function compileAllOnce({ query, apply, options, snapshots, log, zones }) {
+	const zoneRows = await query("zone");
+	const rrsetRows = await query("rrset");
 	// The rrsets are grouped by zone ONCE (the r2 review's S5): a zone's records come out of the map, not out of a
 	// filter over the whole table per zone.
 	const byZone = new Map();
-	for (const rr of rrsets) {
+	for (const rr of rrsetRows) {
 		const key = foldKey(rr.zone);
 		let list = byZone.get(key);
 		if (!list) byZone.set(key, (list = []));
 		list.push(rr);
 	}
 	const results = [];
-	for (const zone of zones) {
+	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
+	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
+	const only = Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
+	for (const zone of zoneRows) {
+		if (only && !only.has(foldKey(zone.name))) continue;
 		const mine = byZone.get(foldKey(zone.name)) ?? [];
 		// The serial's base: the last compiled snapshot when there is one, else the record's stored serial AND its
 		// stored content fingerprint (the r2 review's M5) — so a restart compares against what was persisted, and an
@@ -108,14 +117,16 @@ async function compileAllOnce({ query, apply, options, snapshots, log }) {
 		try {
 			const snap = compileZone(zoneValueOf(zone), mine, previous, options);
 			// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled
-			// zone's content is the empty one, fingerprint "").
-			const changed = snap.serial !== zone.serial || snap.fingerprint !== zone.fingerprint;
+			// zone's content is the empty one). A snapshot that carries no serial changes only by its fingerprint,
+			// and its write carries none either — the pass never writes a serial for one.
+			const serialOf = snap.serial !== undefined && snap.serial !== null;
+			const changed = (serialOf ? snap.serial !== zone.serial : false) || snap.fingerprint !== zone.fingerprint;
 			if (changed) {
 				const res = await apply({
 					recordType: "zone",
 					op: "update",
 					id: zone.id,
-					fields: { serial: snap.serial, fingerprint: snap.fingerprint },
+					fields: { ...(serialOf ? { serial: snap.serial } : {}), fingerprint: snap.fingerprint },
 					ifRevision: zone.rowVersion
 				});
 				// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
@@ -140,18 +151,31 @@ async function compileAllOnce({ query, apply, options, snapshots, log }) {
 			results.push({ zone: zone.name, ok: false, code: err instanceof ZoneError ? err.code : null, message: err?.message ?? String(err) });
 		}
 	}
-	// A zone that is no longer stored (its record was tombstoned) loses its snapshot (the r2 review's S7). Its
-	// orphaned rrsets stay — a zone remove does not cascade (the plan puts a zone delete behind a request) — and are
-	// named here: an orphan can be deleted, never updated (the zone-existence rule).
-	const stored = new Set(zones.map((z) => foldKey(z.name)));
-	const orphans = rrsets.filter((rr) => !stored.has(foldKey(rr.zone)));
-	if (orphans.length > 0) {
-		log(`${orphans.length} rrset record${orphans.length === 1 ? " names" : "s name"} no stored zone (orphaned by a zone remove — they stay until their own removes)`);
-	}
-	if (typeof snapshots.names === "function" && typeof snapshots.forget === "function") {
-		for (const key of snapshots.names()) {
-			if (!stored.has(key)) snapshots.forget(key);
+	// A zone that is no longer stored (its record was tombstoned) loses its snapshot, and its orphaned rrsets are
+	// TOMBSTONED as this package's own server write (the r3 review's S-new-3): a zone remove does not cascade at the
+	// remove, so the pass finishes it — a re-create of the zone's name would otherwise silently re-adopt the stale
+	// records and serve them (the record rules refuse the re-create until this sweep has run, ZONE_HAS_ORPHANS). The
+	// rrsets are named in the log as they go. Under the dirty-zones filter the sweep covers only the zones this pass
+	// was asked for; the full pass (boot, `recompile`) sweeps everything.
+	const stored = new Set(zoneRows.map((z) => foldKey(z.name)));
+	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
+	const swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
+	const orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	for (const rr of orphans) {
+		try {
+			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id });
+			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
+				log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}) — status ${JSON.stringify(res?.status ?? null)}`);
+			}
+		} catch (err) {
+			log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`);
 		}
+	}
+	if (orphans.length > 0) {
+		log(`${orphans.length} orphaned rrset record${orphans.length === 1 ? "" : "s"} tombstoned (their zone was removed — the r3 review's S-new-3)`);
+	}
+	for (const key of swept) {
+		if (typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
 	}
 	return results;
 }

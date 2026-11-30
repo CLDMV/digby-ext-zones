@@ -49,9 +49,10 @@ export default {
 		zone: { scope: "global", title: "{name}", unique: ["key"] },
 		rrset: { scope: "global", title: "{name}", unique: ["key"] }
 	},
-	// The debounced compile (the root leaf's activate) hears the records' content-free change announcements on the
+	// The 250 ms compile tick (the root leaf's activate) hears the records' content-free change announcements on the
 	// ext-host bus (`context.events.on("data:changed")` — the bus the record apply emits on). Declared here so the
-	// package's bus posture is stated with its framework-bus listeners; the listener itself filters by record type.
+	// package's bus posture is stated with its framework-bus listeners; the listener itself marks the changed rows'
+	// zone keys dirty (the r3 review's M7.6).
 	subscribes: ["data:changed"],
 	// The peer-callable surface (rummage composes default-deny — without an entry a peer's
 	// self.<mount>.<leaf> call is refused with PERMISSION_DENIED): the four leaves another

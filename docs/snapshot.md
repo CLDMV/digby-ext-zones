@@ -12,8 +12,9 @@ Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compile
   kind: "primary",              // primary | secondary | forward | stub
   disabled: false,              // true => views is {} and soa is null (below)
   serial: 2026112201,           // this compile's serial (the SOA serial to serve)
-  fingerprint: "…",             // this compile's whole-content fingerprint (below; the persisted compile pass
-                                //   writes it beside the serial so a restart compares against it)
+  fingerprint: "…",             // this compile's whole-content fingerprint — a sha-256 DIGEST, 64 hex characters
+                                //   (below; the persisted compile pass writes it beside the serial so a restart
+                                //   compares against it)
   defaultTtl: 3600,             // zone.defaultTtl, or 3600 when the zone has none
   soa: {                        // the apex SOA, synthesized from zone.soa (see "The SOA")
     ttl: 3600, records: [ /* the zone.soa rdata value */ ], source: "manual", comment: null
@@ -152,7 +153,7 @@ Consequence: on a viewless zone every tag is null, so a manual record fully over
 
 The zone has ONE serial — its SOA's — bumped only when some view's content changed. Content means the set of `(name, type, ttl, records)` tuples in the view; comments do NOT count, and neither do the derived markers (delegation/glue/ENT), which are functions of the records. Comparison is over a canonical fingerprint (object keys sorted, bytes as byte sequences), so equal content is equal regardless of property order. A view added or removed counts as a change. Unchanged content keeps the previous serial exactly — a recompile that changes nothing ships no bump.
 
-The comparison's anchor is the zone's whole-content fingerprint (`snapshot.fingerprint`, every view's fingerprint in view order). The persisted compile pass writes it onto the zone record beside the serial, and the NEXT compile — a restart among them, where no snapshot is held in memory — compares the fresh compile against what was persisted: an unchanged zone keeps its serial across boots, not only within one host's lifetime. (Without a persisted fingerprint — a first compile — the previous snapshot's per-view fingerprints are the anchor; with neither, the compile counts as changed.)
+The comparison's anchor is the zone's whole-content fingerprint (`snapshot.fingerprint`): a sha-256 hex digest of the canonical content string — every view's fingerprint, in view order (the r3 review's M6: a fixed 64 characters whatever the zone holds, so the persisted field no longer carries the zone's whole text and history does not grow by the zone's size per change). The persisted compile pass writes it onto the zone record beside the serial, and the NEXT compile — a restart among them, where no snapshot is held in memory — compares the fresh digest against what was persisted: an unchanged zone keeps its serial across boots, not only within one host's lifetime. (Without a persisted fingerprint — a first compile — the previous snapshot's per-view fingerprints are the anchor; with neither, the compile counts as changed.) The SOA's own `serial` field is excluded from the fingerprint: the server fills it in when the SOA is served or exported, so a value the compile never serves must not bump the zone's serial.
 
 Policies (`zone.serialPolicy`, default `"date"`):
 
@@ -163,7 +164,7 @@ First compile (no previous snapshot): `date` → today at `01`, `increment` → 
 
 ## Disabled zones
 
-`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, views: {} }` (the fingerprint the empty content's, an empty string) — marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-view content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
+`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, views: {} }` (the fingerprint the empty content's — the digest of the empty canonical string) — marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-view content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
 
 ## Freezing
 

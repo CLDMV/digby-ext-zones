@@ -21,6 +21,7 @@
  * `docs/snapshot.md`; that document and this file are meant to be read together.
  */
 
+import { createHash } from "node:crypto";
 import { TYPE, formatName, parseName } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
@@ -190,8 +191,15 @@ function checkSoaShape(soa, zoneName) {
 	}
 	for (const key of ["serial", "refresh", "retry", "expire", "minimum"]) {
 		const value = soa[key];
-		if (!Number.isInteger(value) || value < 0) {
+		// `serial` is optional (the server fills it in — it is overwritten when the SOA is served or exported, so a
+		// create carries none); every one of the five, when present, is a 32-bit unsigned integer — the space the
+		// DNS protocol carries, the r2 review's nit for the timers and the serial alike.
+		if (value === undefined || value === null) {
+			if (key === "serial") continue;
 			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} ${JSON.stringify(value)} is not a non-negative integer`, { zone: zoneName, field: "soa" });
+		}
+		if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+			refuse(ZoneErrorCode.BAD_ZONE, `the soa's ${key} ${JSON.stringify(value)} is not a 32-bit unsigned integer`, { zone: zoneName, field: "soa" });
 		}
 	}
 }
@@ -600,22 +608,28 @@ function contentChanged(views, previous) {
 }
 
 /**
- * The whole zone's content fingerprint: every view's fingerprint, in view order. The single string the persisted
- * compile pass stores on the zone record beside the serial, and the next compile (a restart among them) compares
- * against — an unchanged zone keeps its serial across boots.
- * @param {object} views - the freshly compiled views (`{ [view]: { nodes } }`)
- * @returns {string}
+ * The whole zone's content fingerprint: the sha-256 DIGEST (64 hex characters) of the canonical content string — every
+ * view's fingerprint, in view order. The digest is what the persisted compile pass stores on the zone record beside the
+ * serial, and the next compile (a restart among them) compares against — an unchanged zone keeps its serial across
+ * boots (the r3 review's M6: the whole text used to ride the zone record, history growing by the zone's size per
+ * change; the digest is a fixed 64 characters whatever the zone holds).
+ * @param {object} views - the freshly compiled views (`{ [view]: { nodes } }`, or a kind-aware view entry — a
+ *   forwarding/stub snapshot's `{ forward: { to } }` / `{ stub: { primaries } }`)
+ * @returns {string} 64 lowercase hex characters
  */
 export function zoneFingerprint(views) {
-	return Object.keys(views)
+	const canonical = Object.keys(views)
 		.sort()
-		.map((v) => `${v}\u0000${viewFingerprint(views[v].nodes)}`)
+		.map((v) => `${v}\u0000${views[v].nodes ? viewFingerprint(views[v].nodes) : canon(views[v])}`)
 		.join("\u0001");
+	return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
 /**
  * The content fingerprint of one compiled view: every non-ENT node, every type, as `name|type|ttl|records`, names and
- * types sorted. Comments and the derived markers (delegation/glue/ENT) are excluded — the markers derive from the records.
+ * types sorted. Comments and the derived markers (delegation/glue/ENT) are excluded — the markers derive from the
+ * records. The SOA's own `serial` field is excluded too: the server fills it in when the SOA is served or exported
+ * (docs/snapshot.md), so a value the compile never serves must not bump the zone's serial (the r2 review's R6a/R6b nit).
  * @param {object} nodes
  * @returns {string}
  */
@@ -626,10 +640,23 @@ function viewFingerprint(nodes) {
 		if (node.ent && Object.keys(node.rrsets).length === 0) continue;
 		for (const type of Object.keys(node.rrsets).sort()) {
 			const rrset = node.rrsets[type];
-			lines.push(`${key}|${type}|${rrset.ttl}|${canon(rrset.records)}`);
+			const records = Number(type) === TYPE.SOA ? rrset.records.map(soaWithoutSerial) : rrset.records;
+			lines.push(`${key}|${type}|${rrset.ttl}|${canon(records)}`);
 		}
 	}
 	return lines.join("\n");
+}
+
+/**
+ * An SOA rdata value without its `serial` field — the fingerprint's view of the apex SOA (the serial the server fills
+ * in must not move the fingerprint, the r2 review's R6a/R6b nit). A non-object rides through unchanged.
+ * @param {unknown} data
+ * @returns {unknown}
+ */
+function soaWithoutSerial(data) {
+	if (data === null || typeof data !== "object" || Array.isArray(data)) return data;
+	const { serial, ...rest } = data;
+	return rest;
 }
 
 /**
@@ -663,7 +690,8 @@ function canon(v) {
  * rules and the per-view content rules (CNAME exclusivity on the merged data) still run — only the completeness rules
  * (the apex SOA and NS) wait for the zone to be enabled (the r2 review's M4). The serial stands still at the previous
  * one, or at the policy's base for a first compile; the content fingerprint of a disabled zone is the empty content's
- * (an empty string), so enabling the zone with content is a change and disabling an enabled one is one too.
+ * (the digest of the empty canonical string), so enabling the zone with content is a change and disabling an enabled
+ * one is one too.
  * @param {object} zone
  * @param {object|null} previous
  * @param {Date} now
@@ -680,7 +708,7 @@ function disabledSnapshot(zone, previous, now) {
 		defaultTtl: ttlOf(zone),
 		soa: null,
 		views: {},
-		fingerprint: ""
+		fingerprint: zoneFingerprint({})
 	});
 }
 

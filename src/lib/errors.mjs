@@ -37,6 +37,7 @@ export const ZoneErrorCode = Object.freeze({
 	// Record model (CLDMV/digby#55)
 	SERIAL_SERVER_WRITTEN: "SERIAL_SERVER_WRITTEN", // a zone write naming `serial` from a module other than this package's compile pass
 	SOA_ON_RRSET: "SOA_ON_RRSET", // an rrset of type SOA — the SOA lives on the zone value, never on an rrset
+	ZONE_HAS_ORPHANS: "ZONE_HAS_ORPHANS", // a create of a zone whose folded key still carries live rrsets from its previous life (the r3 review's S-new-3 — refused until the pass's removed-zone sweep has tombstoned them)
 	// RRset values
 	BAD_OWNER: "BAD_OWNER", // an rrset whose name is outside the zone, relative, or claimed by another zone
 	BAD_TTL: "BAD_TTL", // a ttl that is neither null nor a non-negative number

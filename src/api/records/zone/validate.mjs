@@ -15,7 +15,7 @@
 /**
  * The `zone` record type's validate leaf — the framework's record apply calls it with the mutation, the record as it
  * stands and who writes (`by = { caller, module }`), inside the write's action. It composes to `self.records.zone.validate`
- * and delegates to the lib rules (`src/lib/records.mjs`), reading the store through `self.host.records.query` (this
+ * and delegates to the lib rules (`src/lib/records.mjs`), reading the store through `self.host.records.find` (this
  * package's own partition — the identity-scoped read the tree grants its declaring extension).
  *
  * A refusal is an ANSWER (lib/records.mjs's {@link toAnswer}): a plain Error inside a record write is a code fault the
@@ -38,17 +38,19 @@ export async function validate(mutation, current, by) {
 	// the zone's, not the table's); a name that does not parse reads nothing, and the lib rules refuse it with their
 	// own answer.
 	const name = mutation?.fields?.name ?? current?.name;
+	let zoneOf;
 	let rrsetsOf;
 	if (typeof name === "string" && name.length > 0) {
 		try {
-			const rows = await self.host.records.find("rrset", { zone: foldKey(name) });
+			const [zoneRows, rows] = await Promise.all([self.host.records.find("zone", { key: foldKey(name) }), self.host.records.find("rrset", { zone: foldKey(name) })]);
+			zoneOf = () => zoneRows[0] ?? null;
 			rrsetsOf = () => rows;
 		} catch {
-			rrsetsOf = undefined; // the read failed; the lib rules decide with what they have
+			zoneOf = undefined; // the read failed; the lib rules decide with what they have
 		}
 	}
 	try {
-		return validateZoneWrite(mutation, current, by, { rrsetsOf });
+		return validateZoneWrite(mutation, current, by, { zoneOf, rrsetsOf });
 	} catch (err) {
 		throw toAnswer(err);
 	}

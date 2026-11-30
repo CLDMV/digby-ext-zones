@@ -61,7 +61,7 @@ afterAll(() => {
 const SOA = { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 const APEX_NS = { zone: "example.", name: "example.", type: 2, records: [{ target: "ns1.example." }] };
 
-/** Fire the compile pass by name and wait for it — the deterministic trigger the debounce's tick serves. */
+/** Fire the compile pass by name and wait for it — the deterministic trigger the 250 ms tick serves. */
 const compileNow = () => t.scheduler.run(CHANGED_JOB);
 
 describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
@@ -139,6 +139,9 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		const rows = got.rrsets.filter((r) => r.name === "override.example.");
 		expect(rows).toHaveLength(2);
 		expect(rows.map((r) => r.source).sort()).toEqual(["machines", "manual"]);
+		// Every stored rrset carries the derived folded `owner` beside its key (the r3 review's M7.1) — the field the
+		// owner-group reads go by.
+		expect(rows.every((r) => r.owner === "example.|override.example.")).toBe(true);
 		// And the compiled view serves the override: the compiler drops the sourced entry the manual one shadows.
 		const snap = await t.api.zones.compile({ name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600 }, got.rrsets, null, {});
 		const served = snap.views.all.nodes["override.example."].rrsets[1];
@@ -207,7 +210,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	});
 
 	it("the pinned compile persists the serial: a write marks the state dirty, the fired tick runs the pass, and the serial lands on the zone record", async () => {
-		// The writes above announced data:changed and marked the state dirty; the tick (the debounce and its maximum
+		// The writes above announced data:changed and marked the state dirty; the tick (the fixed 250 ms poll and its maximum
 		// wait) is fired BY NAME — the harness owns the clock, so this is deterministic.
 		await compileNow();
 		const serialOf = async () => (await t.api.zones.get("example.")).serial;
@@ -243,23 +246,24 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(w.err).toBeUndefined();
 		await compileNow();
 		expect(await serialOf()).toBe(before + 1);
-		// A client can still not write the serial itself — the record apply refuses the write at its gate before the
-		// rules ever see it (PERMISSION_DENIED; the r1 review's K1 probe logged the same); the server-written rule's
-		// client clause guards the relaying paths, proven at unit level (tests/zones/records.test.vitest.mjs).
+		// A client can still not write the serial itself: the write reaches the rules (the zone id read OUTSIDE the
+		// caller flow — reading it inside made the refusal the GET's PERMISSION_DENIED, not the write's, the r2
+		// review's S-new-1) and the server-written rule refuses it SERIAL_SERVER_WRITTEN.
+		const zoneId = (await t.api.zones.get("example.")).id;
 		const job = await t.as(ADA).run(async () => {
 			try {
-				return await self.host.records.client.apply({ recordType: "zone", op: "update", id: (await t.api.zones.get("example.")).id, fields: { serial: 1 } });
+				return await self.host.records.client.apply({ recordType: "zone", op: "update", id: zoneId, fields: { serial: 1 } });
 			} catch (e) {
 				return { err: String(e?.code ?? e) };
 			}
 		});
-		expect(job.err).toBe("PERMISSION_DENIED");
+		expect(job.err).toBe("SERIAL_SERVER_WRITTEN");
 	});
 
 	it("recompile runs the same pass on demand and persists a pending change through its own write path", async () => {
 		const serialOf = async () => (await t.api.zones.get("example.")).serial;
 		const before = await serialOf();
-		// A content change the debounce has not necessarily run yet: the pass on demand persists the serial itself.
+		// A content change the 250 ms tick has not necessarily run yet: the pass on demand persists the serial itself.
 		await t.api.zones.record.set({ zone: "example.", name: "gw.example.", type: 1, records: [{ address: "10.0.0.5" }] });
 		const out = await t.api.zones.recompile();
 		expect(out.find((r) => r.zone === "example.").ok).toBe(true);
@@ -307,5 +311,23 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		const past = await t.api.zones.record.history(gw.id);
 		expect(past[0].op).toBe("delete");
 		expect(past[0].deletedAt).toBeTruthy(); // the tombstone entry carries it (history's entry shape)
+	});
+
+	it("a removed zone's orphans: the re-create is refused until the pass sweeps them, and served records do not come back (the r3 review's S-new-3)", async () => {
+		await t.api.zones.record.set({ name: "doomed.", kind: "primary", soa: SOA });
+		await t.api.zones.record.set({ zone: "doomed.", name: "www.doomed.", type: 1, records: [{ address: "10.0.0.77" }] });
+		const doomed = await t.api.zones.get("doomed.");
+		await t.api.zones.record.remove({ id: doomed.id, type: "zone" });
+		// The record rules refuse the re-create while the orphans live: the pass's removed-zone sweep has not run yet.
+		await expect(t.api.zones.record.set({ name: "doomed.", kind: "primary", soa: SOA })).rejects.toMatchObject({ code: "ZONE_HAS_ORPHANS", field: "name" });
+		// The fired tick sweeps: the orphans are tombstoned as this package's own server writes, and the zone's
+		// snapshot is dropped.
+		await compileNow();
+		expect(await t.api.zones.get("doomed.")).toBeNull();
+		// The re-create is accepted now, and the swept records are not served under the fresh zone.
+		const again = await t.api.zones.record.set({ name: "doomed.", kind: "primary", soa: SOA });
+		expect(again.status).toBe("applied");
+		const rebuilt = await t.api.zones.get("doomed.");
+		expect(rebuilt.rrsets).toEqual([]);
 	});
 });

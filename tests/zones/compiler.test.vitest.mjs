@@ -798,13 +798,13 @@ describe("zone value validation — the structured shapes (the r2 review's S3/M4
 });
 
 describe("the content fingerprint (the r2 review's M5)", () => {
-	it("every view's fingerprint in view order — one string, stable for equal content", () => {
+	it("a sha-256 digest over every view's fingerprint in view order — stable for equal content (the r3 review's M6)", () => {
 		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])];
 		const a = compileZone(homelabZone(), rs, null, { now: NOW });
 		const b = compileZone(homelabZone(), rs, null, { now: NOW });
+		// The digest is 64 lowercase hex characters whatever the zone holds — the whole text no longer rides the record.
+		expect(a.fingerprint).toMatch(/^[0-9a-f]{64}$/);
 		expect(a.fingerprint).toBe(b.fingerprint);
-		expect(a.fingerprint).toContain("lan\u0000");
-		expect(a.fingerprint).toContain("\u0001tailnet\u0000");
 		// A content change moves it; a comment-only change does not.
 		const commented = compileZone(homelabZone(), [...rs.slice(0, 1), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { comment: "the gateway" })], null, { now: NOW });
 		expect(commented.fingerprint).toBe(a.fingerprint);
@@ -812,12 +812,13 @@ describe("the content fingerprint (the r2 review's M5)", () => {
 		expect(changed.fingerprint).not.toBe(a.fingerprint);
 	});
 
-	it("the canonical form covers null, boolean and unknown rdata values", () => {
-		const views = { all: { nodes: { "a.example.": { ent: false, delegation: false, glue: false, rrsets: { 1: { ttl: 300, records: [{ a: null, b: true, c: undefined }] } } } } } };
-		const fp = zoneFingerprint(views);
-		expect(fp).toContain("n");
-		expect(fp).toContain("b1");
-		expect(fp).toContain("?undefined");
+	it("the canonical form's distinctions survive the digest: null, boolean and unknown rdata values stay distinct", () => {
+		const fpOf = (records) => zoneFingerprint({ all: { nodes: { "a.example.": { ent: false, delegation: false, glue: false, rrsets: { 1: { ttl: 300, records } } } } } });
+		// Equal canonical forms, one digest; distinct forms, distinct digests.
+		expect(fpOf([{ a: null, b: true, c: undefined }])).toBe(fpOf([{ a: null, b: true, c: undefined }]));
+		expect(fpOf([{ a: null }])).not.toBe(fpOf([{ a: "n" }])); // canon(null) is "n", a string is quoted
+		expect(fpOf([{ b: true }])).not.toBe(fpOf([{ b: 1 }])); // canon(true) is "b1", a number is "i1"
+		expect(fpOf([{ c: undefined }])).not.toBe(fpOf([{ c: null }])); // canon(undefined) is "?undefined"
 	});
 });
 
