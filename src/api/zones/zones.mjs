@@ -28,8 +28,8 @@ import { clearSnapshots } from "../../lib/state.mjs";
  * zone keeps being written. So a sustained import compiles a zone at most once every 5 s (one serial bump, one zone
  * version, one push to the org), not once per 250 ms poll. */
 const QUIET_MS = 250;
-/** The debounce's maximum wait: how long after a zone's first UNSERVED mark its compile may still be held off, quiet
- * or not — a sustained import cannot starve a compile past this. */
+/** The debounce's maximum wait: how long after the first UNSERVED mark a compile may still be held off, quiet
+ * or not — a sustained import cannot starve a compile past this. The window is GLOBAL (one shared debounce). */
 const MAX_WAIT_MS = 5000;
 /** How long a failed pass waits before the tick retries it — at most one retry every 5 s while it keeps failing
  * (the r3 review's S-new-5; the dirty zones stay dirty, so the retry needs no new record write). */
@@ -45,9 +45,10 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
  * than `MAX_WAIT_MS` after the first UNSERVED mark — the quiet window is GLOBAL (DB4), one shared debounce over the
  * org's writes rather than one per zone, so a zone whose own writes stopped can still wait the full 5 s while another
  * zone keeps being written. A burst of writes coalesces into one compile a quiet 250 ms later, and a sustained import
- * cannot compile more often than once every 5 s. The dirty state is cleared only when a
- * pass SUCCEEDS: a pass that rejects (a store not ready, an apply that throws) stays dirty and is retried by the next
- * tick, at most one retry every `RETRY_MS` while it keeps failing, the failure logged (the r3 review's S-new-5 —
+ * cannot compile more often than once every 5 s.
+ * The dirty state is cleared only when a pass SUCCEEDS: a pass that rejects (a store not ready, an apply that throws)
+ * stays dirty and is retried by the next tick, at most one retry every `RETRY_MS` while it keeps failing, the failure
+ * logged (the r3 review's S-new-5 —
  * the old tick cleared the flag first, so a failed pass waited for the next record write). A zone the pass REPORTS
  * (an incomplete one, `ok: false`) is not a rejection: the pass ran, the zone's next record write re-marks it.
  *
@@ -211,7 +212,8 @@ export function activate(context) {
 	// caller, so both jobs are this package's own server work forever, and the listener below only marks the changed
 	// zones dirty. The changed job is an `every` tick — the fixed 250 ms poll behind the tick's real debounce (the r4
 	// review's M11: a dirty zone compiles once the writes have been quiet for `QUIET_MS`, and no later than
-	// `MAX_WAIT_MS` after its first unserved mark, so a sustained import compiles at most once every 5 s) —
+	// `MAX_WAIT_MS` after the first unserved mark — the window is GLOBAL, one shared debounce over the org's writes,
+	// so a sustained import compiles at most once every 5 s) —
 	// and the boot job is the first tick, so the snapshots a consumer reads exist without a first write. Everything
 	// the jobs and the listener touch is captured here at entry — `self` is in-call-only, a stored closure has none.
 	clearSnapshots();
