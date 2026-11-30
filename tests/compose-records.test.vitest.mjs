@@ -165,7 +165,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(after.rrsets.find((r) => r.name === "gw.example.")).toBeUndefined();
 		const past = await t.api.zones.record.history(gw.id);
 		expect(past[0].op).toBe("delete");
-		expect(past[0].record.deletedAt).toBeTruthy();
+		expect(past[0].deletedAt).toBeTruthy(); // the tombstone entry carries it (history's entry shape)
 	});
 
 	it("a zone that is not stored answers null", async () => {

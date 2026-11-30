@@ -107,16 +107,13 @@ export function activate(context) {
 			return run();
 		}, { name });
 	};
-	const changed = self.slothlet.event.on("data:changed", (frame) => {
+	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
+	// `data:changed` goes out on (emitHost: the ext-host's own listeners hear every emit whatever its addressee).
+	// slothlet's own event bus (`self.slothlet.event.on`) carries the host's framework-bus emits
+	// (`settings:changed:<owner>`, `action:settled`), not the record changes.
+	_offs.push(context.events.on("data:changed", (frame) => {
 		if (frame?.type === "zone" || frame?.type === "rrset") schedule(DEBOUNCE_MS, CHANGED_JOB);
-	});
-	_offs.push(changed.off);
-	/* v8 ignore next 3 -- defensive mount-time guard: the manifest pins `subscribes: ["data:changed"]`
-	   (tests/manifest.test.vitest.mjs), so the "allow" level is what a booted host answers; the branch exists only
-	   for the host that boots with the declaration dropped, where hearing nothing is the failure to name. */
-	if (changed.level !== "allow") {
-		throw new Error(`digby-ext-zones: the 'data:changed' payload is not delivered to this package (level '${changed.level}') — the manifest must declare it in 'subscribes'`);
-	}
+	}));
 	// The first compile from the store at boot: the snapshots a consumer reads exist without waiting for a first write.
 	schedule(0, BOOT_JOB);
 

@@ -163,9 +163,13 @@ describe("rule: apex SOA (the zone value owns it) and apex NS (the compile's com
 		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "primary" } }, null, by(), store([], [])), ZoneErrorCode.APEX_SOA_REQUIRED);
 	});
 
-	it("a secondary zone may be created before its first transfer brings the soa", () => {
-		const out = validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary" } }, null, by(), store([], []));
-		expect(out.fields.kind).toBe("secondary");
+	it("an enabled zone of ANY kind carries its soa (the compiler's contract) — a secondary too", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary" } }, null, by(), store([], [])), ZoneErrorCode.APEX_SOA_REQUIRED);
+	});
+
+	it("a pre-transfer secondary is created disabled — half-built until its first transfer brings the soa", () => {
+		const out = validateZoneWrite({ op: "create", fields: { name: "example.", kind: "secondary", disabled: true } }, null, by(), store([], []));
+		expect(out.fields.disabled).toBe(true);
 	});
 
 	it("RED — an rrset of type SOA is refused SOA_ON_RRSET: the zone value owns the SOA", () => {

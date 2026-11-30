@@ -175,13 +175,14 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	if (current && out.name !== undefined && foldKey(out.name) !== foldKey(current.name)) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone "${current.name}" is not renamed — remove it and create the new one`, { zone: current.name });
 	}
-	// RULE (apex SOA): a primary zone carries its SOA on the zone value — on create, and an update may not drop it.
-	// A disabled zone may be half-built (the compiler skips its content rules too), so the rule holds only enabled.
-	const kind = out.kind ?? current?.kind;
+	// RULE (apex SOA): an ENABLED zone carries its SOA on the zone value — on create, and an update may not drop it.
+	// The compiler refuses to compile any enabled zone without one (compileZone's APEX_SOA_REQUIRED, whatever the
+	// kind), so the record matches: a pre-transfer secondary (or a forward/stub zone awaiting its shape) is created
+	// DISABLED, half-built, and the rule holds only enabled.
 	const soa = out.soa !== undefined ? out.soa : current?.soa;
 	const disabled = (out.disabled ?? current?.disabled) === true;
-	if (!disabled && kind === "primary" && !(soa && typeof soa === "object" && !Array.isArray(soa))) {
-		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${out.name ?? current?.name}" (primary) carries no soa rdata`, { zone: out.name ?? current?.name });
+	if (!disabled && !(soa && typeof soa === "object" && !Array.isArray(soa))) {
+		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${out.name ?? current?.name}" carries no soa rdata`, { zone: out.name ?? current?.name });
 	}
 	// RULE (the zone still compiles with its rrsets): the compiler is the one source of truth for the DNS rules, so a
 	// zone write is validated by compiling the MERGED zone over its stored rrsets. The apex NS is the completeness

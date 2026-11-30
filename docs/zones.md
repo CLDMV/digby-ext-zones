@@ -45,7 +45,7 @@ The record leaves and `recompile` are the host's surface (the UI reaches them wi
 
 ## The persisted compile
 
-The root leaf's `activate()` subscribes to `data:changed` (manifest `subscribes`) and debounces — through `self.host.scheduler.once`, never an ad-hoc timer — a compile pass (`src/lib/compile-run.mjs`): every stored zone compiled from its rrset records, the snapshot recorded in `src/lib/state.mjs`, and the serial the compiler computed (`nextSerial`) written back onto each zone record whose content changed. A zone that refuses to compile (incomplete — no apex NS yet) is reported `{ ok: false, code }` and skipped, its last good snapshot standing. The pass converges: an unchanged content keeps the stored serial, writes nothing, announces nothing.
+The root leaf's `activate()` subscribes to `data:changed` on the ext-host bus (`context.events.on` — the bus the record apply emits on; the manifest declares it under `subscribes`) and debounces — through `self.host.scheduler.once`, never an ad-hoc timer — a compile pass (`src/lib/compile-run.mjs`): every stored zone compiled from its rrset records, the snapshot recorded in `src/lib/state.mjs`, and the serial the compiler computed (`nextSerial`) written back onto each zone record whose content changed. A zone that refuses to compile (incomplete — no apex NS yet) is reported `{ ok: false, code }` and skipped, its last good snapshot standing. The pass converges: an unchanged content keeps the stored serial, writes nothing, announces nothing.
 
 ## The sectional layout
 
