@@ -97,7 +97,7 @@ export function checkZone(zone, rrsets) {
 			result.ok = false;
 			return result;
 		}
-		targetWarnings(result, zoneKey, full.value.views);
+		targetWarnings(result, zoneKey, full.value.variants);
 		overrideWarnings(result, checked, rrsets);
 	}
 	return result;
@@ -160,11 +160,11 @@ function targetOf(type, data) {
  * is checked against that view's own node map.
  * @param {{ errors: unknown[], warnings: unknown[] }} result
  * @param {string} zoneKey - the zone's folded key
- * @param {object} views - the compiled views (`{ [view]: { nodes } }`)
+ * @param {object} variants - the compiled variants (`{ [variant]: { nodes } }`)
  * @returns {void}
  */
-function targetWarnings(result, zoneKey, views) {
-	for (const [view, compiled] of Object.entries(views ?? {})) {
+function targetWarnings(result, zoneKey, variants) {
+	for (const [view, compiled] of Object.entries(variants ?? {})) {
 		const nodes = compiled?.nodes ?? {};
 		const cuts = Object.keys(nodes).filter((key) => nodes[key]?.delegation === true);
 		for (const [key, node] of Object.entries(nodes)) {
@@ -226,9 +226,11 @@ function targetWarnings(result, zoneKey, views) {
  * @returns {void}
  */
 function overrideWarnings(result, zone, rrsets) {
-	const hasViews = Array.isArray(zone.views) && zone.views.length > 0;
-	const viewNames = hasViews ? [...zone.views].sort() : [IMPLICIT_VIEW];
-	for (const view of viewNames) {
+	// The variants are the all one plus one per distinct tag the rrsets carry (CLDMV/digby#64) — no zone lists any
+	// view any more, so the list comes from the rrsets, never from the zone value.
+	const tags = [...new Set((Array.isArray(rrsets) ? rrsets : []).map((rrset) => rrset?.view).filter((v) => typeof v === "string"))].sort();
+	const variantNames = [IMPLICIT_VIEW, ...tags];
+	for (const view of variantNames) {
 		const groups = new Map();
 		for (const rrset of Array.isArray(rrsets) ? rrsets : []) {
 			const tag = rrset?.view ?? null;

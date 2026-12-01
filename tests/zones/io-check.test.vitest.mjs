@@ -29,7 +29,7 @@ import { checkZone } from "../../src/lib/check.mjs";
 import { TYPE } from "../../src/lib/codec.mjs";
 
 const SOA = { mname: "ns1.example.com.", rname: "hostmaster.example.com.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
-const ZONE = { name: "example.com.", kind: "primary", views: [], soa: SOA, defaultTtl: 3600 };
+const ZONE = { name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 3600 };
 
 /** One rrset value in the zone. */
 const rr = (name, type, records, over = {}) => ({ zone: "example.com.", name, type, view: null, ttl: 300, records, comment: null, source: "manual", ...over });
@@ -230,7 +230,7 @@ describe("W4 — OVERRIDE_ACTIVE, computed from the rrset list (R9)", () => {
 	});
 
 	it("an override scoped to one view names that view — the manual entry carries the tag it overrides with", () => {
-		const zone = { ...ZONE, views: ["office"] };
+		const zone = { ...ZONE };
 		const out = checkZone(zone, [
 			rr("example.com.", TYPE.NS, [{ target: "ns1.example.com." }]),
 			rr("ns1.example.com.", TYPE.A, [{ address: "192.0.2.1" }]),
@@ -257,9 +257,10 @@ describe("the warnings wait for the errors (R9)", () => {
 
 describe("the entries name where the refusal came from", () => {
 	it("an entry carries the code, the owner, the type, the view and the message", () => {
-		const out = checkZone({ ...ZONE, views: ["office"] }, [
+		const out = checkZone({ ...ZONE }, [
 			rr("example.com.", TYPE.NS, [{ target: "ns1.example.com." }]),
-			rr("www.example.com.", TYPE.A, [{ address: "192.0.2.10" }]),
+			// Both records in the office variant: the override only separates tags, and a CNAME beside an A in ONE variant is still the refusal.
+			rr("www.example.com.", TYPE.A, [{ address: "192.0.2.10" }], { view: "office" }),
 			rr("www.example.com.", TYPE.CNAME, [{ target: "api.example.com." }], { view: "office" })
 		]);
 		expect(out.ok).toBe(false);

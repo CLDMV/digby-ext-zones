@@ -56,8 +56,8 @@ export const SOURCE_OWNERS = Object.freeze({
 	acme: "@cldmv/digby-ext-public"
 });
 
-/** The zone record's field shape — a write is normalized to exactly these (the `serial` rule aside). */
-const ZONE_SHAPE = Object.freeze(["name", "kind", "views", "soa", "serialPolicy", "defaultTtl", "dnssec", "forward", "secondary", "disabled"]);
+/** The zone record's field shape — a write is normalized to exactly these (the `serial` rule aside). `views` is gone (CLDMV/digby#64): a stored row that still carries it is dropped here, and loses the field on its next write. */
+const ZONE_SHAPE = Object.freeze(["name", "kind", "soa", "serialPolicy", "defaultTtl", "dnssec", "forward", "secondary", "disabled"]);
 
 /** The rrset record's field shape — a write is normalized to exactly these (plus the derived `key` and `owner`). */
 const RRSET_SHAPE = Object.freeze(["zone", "name", "type", "view", "ttl", "records", "comment", "source", "key"]);
@@ -96,7 +96,6 @@ const ANSWER_FIELD = Object.freeze({
 	ZONE_NOT_FOUND: "name",
 	IMPORT_TOO_LARGE: "text",
 	IMPORT_REFUSED: "text",
-	VIEW_REQUIRED: "view",
 	NOT_COMPILED: "name",
 	ZONE_DISABLED: "disabled"
 });
@@ -145,7 +144,6 @@ export function zoneValueOf(row) {
 	return {
 		name: row?.name,
 		kind: row?.kind,
-		views: row?.views,
 		soa: row?.soa,
 		serialPolicy: row?.serialPolicy,
 		defaultTtl: row?.defaultTtl,

@@ -100,7 +100,7 @@ describe("apex requirements", () => {
 		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")])], null, { now: NOW });
 		expect(snap.soa.records).toEqual([SOA]);
 		expect(snap.soa.ttl).toBe(3600);
-		expect(snap.views.lan.nodes["homelab.cldmv.net."].rrsets[TYPE.SOA].records).toEqual([SOA]);
+		expect(snap.variants.all.nodes["homelab.cldmv.net."].rrsets[TYPE.SOA].records).toEqual([SOA]);
 	});
 
 	it("ignores SOA-typed rrsets on input (the SOA lives on the zone value)", () => {
@@ -130,19 +130,19 @@ describe("zone value validation", () => {
 		expectRefusal(() => compileZone(homelabZone({ serialPolicy: "moon" }), [], null, { now: NOW }), ZoneErrorCode.BAD_SERIAL_POLICY);
 	});
 
-	it("refuses duplicate view names", () => {
-		expectRefusal(() => compileZone(homelabZone({ views: ["lan", "lan"] }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	it("ignores a stored `views` field whatever its shape — the record model drops it, the compiler never reads it (CLDMV/digby#64)", () => {
+		const snap = compileZone(homelabZone({ views: ["lan", "lan"] }), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")])], null, { now: NOW });
+		expect(Object.keys(snap.variants)).toEqual([IMPLICIT_VIEW]);
 	});
 
-	it("refuses an rrset tagged a view the zone does not list", () => {
-		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { view: "guest" })];
-		expectRefusal(() => compileZone(homelabZone(), rs, null, { now: NOW }), ZoneErrorCode.BAD_VIEW, { view: "guest" });
+	it("refuses an rrset tagged a name that is not a view name (ZR-1)", () => {
+		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { view: "Lan" })];
+		expectRefusal(() => compileZone(homelabZone(), rs, null, { now: NOW }), ZoneErrorCode.BAD_VIEW, { view: "Lan" });
 	});
 
-	it("refuses a view tag on a viewless zone", () => {
-		const zone = homelabZone({ views: undefined });
-		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")], { view: "lan" })];
-		expectRefusal(() => compileZone(zone, rs, null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
+	it("accepts a grammar-valid tag on a zone that lists no views — the tag-must-be-listed rule is gone (CLDMV/digby#64)", () => {
+		const snap = compileZone(homelabZone({ views: undefined }), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("www.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { view: "lan" })], null, { now: NOW });
+		expect(Object.keys(snap.variants).sort()).toEqual(["all", "lan"]);
 	});
 
 	it("refuses an rrset outside the zone", () => {
@@ -201,7 +201,7 @@ describe("wildcards", () => {
 	it("accepts a leftmost wildcard and stores it under its literal name", () => {
 		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("*.labs.homelab.cldmv.net.", TYPE.A, [A("10.0.0.100")])];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		expect(snap.views.lan.nodes["*.labs.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.100")]);
+		expect(snap.variants.all.nodes["*.labs.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.100")]);
 	});
 
 	it("refuses a `*` in a non-first label", () => {
@@ -235,24 +235,35 @@ describe("CNAME rules", () => {
 		expectRefusal(() => compileZone(homelabZone(), rs, null, { now: NOW }), ZoneErrorCode.CNAME_COEXISTENCE, { view: "lan" });
 	});
 
-	it("accepts a CNAME in one view and other data in another", () => {
+	it("accepts a CNAME in one variant and other data in another", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
 			rr("app.homelab.cldmv.net.", TYPE.CNAME, [CNAME("gw.homelab.cldmv.net.")], { view: "lan" }),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "tailnet" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		expect(snap.views.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.CNAME].records).toEqual([CNAME("gw.homelab.cldmv.net.")]);
-		expect(snap.views.tailnet.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.CNAME].records).toEqual([CNAME("gw.homelab.cldmv.net.")]);
+		expect(snap.variants.tailnet.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
 	});
 
-	it("refuses two CNAME records for one name in one view (merged from two rrsets)", () => {
+	it("refuses two CNAME records for one name in one variant (two rrsets with the same tag)", () => {
+		const rs = [
+			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
+			rr("app.homelab.cldmv.net.", TYPE.CNAME, [CNAME("gw.homelab.cldmv.net.")], { view: "lan" }),
+			rr("app.homelab.cldmv.net.", TYPE.CNAME, [CNAME("app2.homelab.cldmv.net.")], { view: "lan" })
+		];
+		expectRefusal(() => compileZone(homelabZone(), rs, null, { now: NOW }), ZoneErrorCode.CNAME_MULTIPLE);
+	});
+
+	it("a tagged CNAME and an untagged CNAME at one name compile — the tagged one is the more specific match (CLDMV/digby#64)", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
 			rr("app.homelab.cldmv.net.", TYPE.CNAME, [CNAME("gw.homelab.cldmv.net.")], { view: null }),
 			rr("app.homelab.cldmv.net.", TYPE.CNAME, [CNAME("app2.homelab.cldmv.net.")], { view: "lan" })
 		];
-		expectRefusal(() => compileZone(homelabZone(), rs, null, { now: NOW }), ZoneErrorCode.CNAME_MULTIPLE);
+		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.CNAME].records).toEqual([CNAME("app2.homelab.cldmv.net.")]);
+		expect(snap.variants.all.nodes["app.homelab.cldmv.net."].rrsets[TYPE.CNAME].records).toEqual([CNAME("gw.homelab.cldmv.net.")]);
 	});
 
 	it("refuses one CNAME rrset carrying two records", () => {
@@ -278,7 +289,7 @@ describe("CNAME rules", () => {
 			rr("app.homelab.cldmv.net.", TYPE.CNAME, [CNAME("gw.homelab.cldmv.net.")], { view: "lan" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const node = snap.views.lan.nodes["app.homelab.cldmv.net."];
+		const node = snap.variants.lan.nodes["app.homelab.cldmv.net."];
 		expect(Object.keys(node.rrsets)).toEqual([String(TYPE.CNAME)]);
 		expect(node.rrsets[TYPE.CNAME].records).toEqual([CNAME("gw.homelab.cldmv.net.")]);
 		expect(node.rrsets[TYPE.CNAME].source).toBe("manual");
@@ -289,7 +300,7 @@ describe("empty non-terminals", () => {
 	it("marks a name with no records of its own but with descendants as an ENT", () => {
 		const rs = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("deep.labs.homelab.cldmv.net.", TYPE.A, [A("10.0.0.101")])];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const labs = snap.views.lan.nodes["labs.homelab.cldmv.net."];
+		const labs = snap.variants.all.nodes["labs.homelab.cldmv.net."];
 		expect(labs.ent).toBe(true);
 		expect(labs.rrsets).toEqual({});
 		expect(labs.delegation).toBe(false);
@@ -297,7 +308,7 @@ describe("empty non-terminals", () => {
 
 	it("does not mark the apex as an ENT", () => {
 		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")])], null, { now: NOW });
-		expect(snap.views.lan.nodes["homelab.cldmv.net."].ent).toBe(false);
+		expect(snap.variants.all.nodes["homelab.cldmv.net."].ent).toBe(false);
 	});
 
 	it("does not add ENTs at or below a zone cut", () => {
@@ -307,7 +318,7 @@ describe("empty non-terminals", () => {
 			rr("x.sub.homelab.cldmv.net.", TYPE.A, [A("10.0.0.54")])
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const x = snap.views.lan.nodes["x.sub.homelab.cldmv.net."];
+		const x = snap.variants.all.nodes["x.sub.homelab.cldmv.net."];
 		expect(x.ent).toBe(false);
 		expect(x.glue).toBe(true); // below the cut: glue-only territory, not an ENT
 	});
@@ -322,14 +333,14 @@ describe("delegation and glue", () => {
 
 	it("marks a non-apex name with NS as a zone cut and keeps its NS served", () => {
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const sub = snap.views.lan.nodes["sub.homelab.cldmv.net."];
+		const sub = snap.variants.all.nodes["sub.homelab.cldmv.net."];
 		expect(sub.delegation).toBe(true);
 		expect(sub.rrsets[TYPE.NS].records).toEqual([NS("ns1.sub.homelab.cldmv.net.")]);
 	});
 
 	it("includes the delegation's address records marked as glue", () => {
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const ns1 = snap.views.lan.nodes["ns1.sub.homelab.cldmv.net."];
+		const ns1 = snap.variants.all.nodes["ns1.sub.homelab.cldmv.net."];
 		expect(ns1.glue).toBe(true); // below the cut: node-level glue
 		expect(ns1.rrsets[TYPE.A].records).toEqual([A("10.0.0.53")]);
 		expect(ns1.rrsets[TYPE.A].glue).toBeUndefined(); // rrset-level glue is only on A/AAAA AT the cut name
@@ -342,96 +353,97 @@ describe("delegation and glue", () => {
 			rr("sub.homelab.cldmv.net.", TYPE.AAAA, [{ address: "fd7a::250" }])
 		];
 		const snap = compileZone(homelabZone(), withAddresses, null, { now: NOW });
-		const sub = snap.views.lan.nodes["sub.homelab.cldmv.net."];
+		const sub = snap.variants.all.nodes["sub.homelab.cldmv.net."];
 		expect(sub.rrsets[TYPE.A].glue).toBe(true);
 		expect(sub.rrsets[TYPE.AAAA].glue).toBe(true);
 		expect(sub.rrsets[TYPE.NS].glue).toBeUndefined(); // only addresses are glue
 	});
 
-	it("compiles glue per view like any other data", () => {
+	it("compiles glue per variant like any other data", () => {
 		const lanOnly = [...rs.slice(0, 2), rr("ns1.sub.homelab.cldmv.net.", TYPE.A, [A("10.0.0.53")], { view: "lan" })];
 		const snap = compileZone(homelabZone(), lanOnly, null, { now: NOW });
-		expect(snap.views.lan.nodes["ns1.sub.homelab.cldmv.net."].glue).toBe(true); // node-level glue below the cut
-		expect(snap.views.tailnet.nodes["ns1.sub.homelab.cldmv.net."]).toBeUndefined();
+		expect(snap.variants.lan.nodes["ns1.sub.homelab.cldmv.net."].glue).toBe(true); // node-level glue below the cut
+		expect(snap.variants.all.nodes["ns1.sub.homelab.cldmv.net."]).toBeUndefined();
 	});
 });
 
 describe("per-view compilation and overrides", () => {
-	it("propagates view-null rrsets into every view", () => {
-		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], null, { now: NOW });
-		for (const view of ["lan", "tailnet"]) {
-			expect(snap.views[view].nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.1")]);
+	it("propagates view-null rrsets into every variant", () => {
+		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "lan" }), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], null, { now: NOW });
+		for (const view of Object.keys(snap.variants)) {
+			expect(snap.variants[view].nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.1")]);
 		}
 	});
 
-	it("keeps a view-scoped rrset out of the other views", () => {
+	it("keeps a view-scoped rrset out of the all variant — the server serves `variants[V] ?? variants.all`", () => {
 		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "lan" })], null, { now: NOW });
-		expect(snap.views.lan.nodes["app.homelab.cldmv.net."]).toBeDefined();
-		expect(snap.views.tailnet.nodes["app.homelab.cldmv.net."]).toBeUndefined();
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."]).toBeDefined();
+		expect(snap.variants.all.nodes["app.homelab.cldmv.net."]).toBeUndefined();
 	});
 
-	it("manual drops the sourced rrset in the same view, and nothing leaks into the other views", () => {
+	it("manual drops the sourced rrset with the same tag, and nothing leaks into the all variant", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")], { view: "lan", source: "machines" }),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "lan", source: "manual" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		expect(snap.views.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
-		expect(snap.views.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("manual");
-		expect(snap.views.tailnet.nodes["app.homelab.cldmv.net."]).toBeUndefined();
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("manual");
+		expect(snap.variants.all.nodes["app.homelab.cldmv.net."]).toBeUndefined();
 	});
 
-	it("a manual record tagged view A does NOT override a sourced record tagged null", () => {
+	it("a manual record tagged view A DOES override the sourced record tagged null in that view — the override (CLDMV/digby#64)", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")], { view: null, source: "machines" }),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "lan", source: "manual" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		expect(snap.views.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9"), A("10.0.0.2")]);
-		expect(snap.views.tailnet.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
+		expect(snap.variants.all.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
 	});
 
-	it("a manual record tagged null overrides the sourced record tagged null in every view", () => {
+	it("a manual record tagged null overrides the sourced record tagged null in every variant", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")], { view: null, source: "machines" }),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: null, source: "manual" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		for (const view of ["lan", "tailnet"]) {
-			expect(snap.views[view].nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
+		for (const view of Object.keys(snap.variants)) {
+			expect(snap.variants[view].nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
 		}
 	});
 
-	it("a manual record tagged view A does NOT override a sourced record tagged view B", () => {
+	it("a manual record tagged view A does NOT override a sourced record tagged view B — different variants", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")], { view: "tailnet", source: "machines" }),
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "lan", source: "manual" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		expect(snap.views.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
-		expect(snap.views.tailnet.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
+		expect(snap.variants.lan.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
+		expect(snap.variants.tailnet.nodes["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
 	});
 
-	it("merges surviving same-name+type rrsets: records concatenate, first explicit ttl wins, first comment wins", () => {
+	it("merges surviving same-name+type rrsets within one tag: records concatenate, first explicit ttl wins, first comment wins", () => {
 		const rs = [
 			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
-			rr("pool.homelab.cldmv.net.", TYPE.A, [A("10.0.0.10")], { view: null, ttl: 120, comment: "from machines" }),
-			rr("pool.homelab.cldmv.net.", TYPE.A, [A("10.0.0.11")], { view: "lan", comment: "lan box" })
+			rr("pool.homelab.cldmv.net.", TYPE.A, [A("10.0.0.10")], { view: "lan", ttl: 120, comment: "from machines", source: "machines" }),
+			rr("pool.homelab.cldmv.net.", TYPE.A, [A("10.0.0.11")], { view: "lan", comment: "lan box", source: "acme" })
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const pool = snap.views.lan.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A];
+		const pool = snap.variants.lan.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A];
 		expect(pool.records).toEqual([A("10.0.0.10"), A("10.0.0.11")]);
 		expect(pool.ttl).toBe(120);
 		expect(pool.comment).toBe("from machines");
+		expect(pool.source).toBe("machines"); // no manual entry survived — the first entry's source
 	});
 
 	it("uses the zone defaultTtl for rrsets with a null ttl", () => {
 		const snap = compileZone(homelabZone({ defaultTtl: 900 }), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { ttl: null })], null, { now: NOW });
-		expect(snap.views.lan.nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].ttl).toBe(900);
+		expect(snap.variants.all.nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].ttl).toBe(900);
 		expect(DEFAULT_TTL).toBe(3600); // the fallback when the zone has no defaultTtl either
 	});
 
@@ -442,16 +454,15 @@ describe("per-view compilation and overrides", () => {
 			rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")])
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		const node = snap.views.lan.nodes["app.homelab.cldmv.net."];
+		const node = snap.variants.all.nodes["app.homelab.cldmv.net."];
 		expect(node.rrsets[TYPE.A].records).toEqual([A("10.0.0.2"), A("10.0.0.9")]);
-		expect(Object.keys(snap.views.lan.nodes).filter((k) => k.startsWith("app."))).toEqual(["app.homelab.cldmv.net."]);
+		expect(Object.keys(snap.variants.all.nodes).filter((k) => k.startsWith("app."))).toEqual(["app.homelab.cldmv.net."]);
 	});
 
-	it("compiles a viewless zone into the single implicit view", () => {
-		const zone = homelabZone({ views: undefined });
-		const snap = compileZone(zone, [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], null, { now: NOW });
-		expect(Object.keys(snap.views)).toEqual([IMPLICIT_VIEW]);
-		expect(snap.views[IMPLICIT_VIEW].nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.1")]);
+	it("compiles a zone with no tagged rrsets into the single all variant", () => {
+		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]), rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], null, { now: NOW });
+		expect(Object.keys(snap.variants)).toEqual([IMPLICIT_VIEW]);
+		expect(snap.variants[IMPLICIT_VIEW].nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.1")]);
 	});
 });
 
@@ -470,19 +481,19 @@ describe("serial", () => {
 	});
 
 	it("date policy: a previous serial from another day starts today at 01", () => {
-		const previous = { serial: 2026112107, views: {} };
+		const previous = { serial: 2026112107, variants: {} };
 		const snap = compileZone(homelabZone(), base, previous, { now: NOW });
 		expect(snap.serial).toBe(2026112201);
 	});
 
 	it("date policy: NN saturating at 99 rolls to tomorrow at 01", () => {
-		const previous = { serial: 2026112299, views: {} };
+		const previous = { serial: 2026112299, variants: {} };
 		const snap = compileZone(homelabZone(), [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], previous, { now: NOW });
 		expect(snap.serial).toBe(2026112301);
 	});
 
 	it("date policy: monotonic guard — a candidate at or below the previous serial becomes previous + 1", () => {
-		const previous = { serial: 2027010101, views: {} }; // a serial from the future relative to the pinned clock
+		const previous = { serial: 2027010101, variants: {} }; // a serial from the future relative to the pinned clock
 		const snap = compileZone(homelabZone(), [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], previous, { now: NOW });
 		expect(snap.serial).toBe(2027010102);
 	});
@@ -496,14 +507,14 @@ describe("serial", () => {
 
 	it("the serial is a 32-bit space (RFC 1982): increment at 2^32-1 wraps to 0, not 2^32", () => {
 		const zone = homelabZone({ serialPolicy: "increment" });
-		const atTop = { serial: 4294967295, views: {} };
+		const atTop = { serial: 4294967295, variants: {} };
 		const snap = compileZone(zone, [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], atTop, { now: NOW });
 		expect(snap.serial).toBe(0);
 	});
 
 	it("increment one below the top does not wrap yet", () => {
 		const zone = homelabZone({ serialPolicy: "increment" });
-		const snap = compileZone(zone, [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], { serial: 4294967294, views: {} }, { now: NOW });
+		const snap = compileZone(zone, [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], { serial: 4294967294, variants: {} }, { now: NOW });
 		expect(snap.serial).toBe(4294967295);
 	});
 
@@ -518,14 +529,14 @@ describe("serial", () => {
 
 	it("date policy: the monotonic guard's bump past 2^32-1 wraps to 0 too", () => {
 		// An increment-era serial larger than today's date form: the guard bumps prev + 1, which wraps.
-		const snap = compileZone(homelabZone(), [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], { serial: 4294967295, views: {} }, { now: NOW });
+		const snap = compileZone(homelabZone(), [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], { serial: 4294967295, variants: {} }, { now: NOW });
 		expect(snap.serial).toBe(0);
 	});
 
 	it("a serial is never emitted past 2^32-1", () => {
 		const zone = homelabZone({ serialPolicy: "increment" });
 		for (const previous of [0, 1, 4294967294, 4294967295]) {
-			const snap = compileZone(zone, [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], { serial: previous, views: {} }, { now: NOW });
+			const snap = compileZone(zone, [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")])], { serial: previous, variants: {} }, { now: NOW });
 			expect(snap.serial).toBeGreaterThanOrEqual(0);
 			expect(snap.serial).toBeLessThanOrEqual(4294967295);
 		}
@@ -549,7 +560,7 @@ describe("serial", () => {
 		expect(compileZone(homelabZone(), changed, first, { now: NOW }).serial).toBe(first.serial + 1);
 	});
 
-	it("bumps when a record is added or removed, or a view's membership changes", () => {
+	it("bumps when a record is added or removed, or a variant's membership changes", () => {
 		const first = compileZone(homelabZone(), base, null, { now: NOW });
 		const removed = [base[0]];
 		expect(compileZone(homelabZone(), removed, first, { now: NOW }).serial).toBe(first.serial + 1);
@@ -560,10 +571,10 @@ describe("serial", () => {
 		const commented = [base[0], rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { comment: "the gateway" })];
 		const again = compileZone(homelabZone(), commented, first, { now: NOW });
 		expect(again.serial).toBe(first.serial);
-		expect(again.views.lan.nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].comment).toBe("the gateway");
+		expect(again.variants.all.nodes["gw.homelab.cldmv.net."].rrsets[TYPE.A].comment).toBe("the gateway");
 	});
 
-	it("serial is per zone, so a change in ANY view bumps it once", () => {
+	it("serial is per zone, so a change in ANY variant bumps it once", () => {
 		const first = compileZone(homelabZone(), base, null, { now: NOW });
 		const tailnetChange = [...base, rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { view: "tailnet" })];
 		expect(compileZone(homelabZone(), tailnetChange, first, { now: NOW }).serial).toBe(first.serial + 1);
@@ -572,10 +583,10 @@ describe("serial", () => {
 
 describe("disabled zones", () => {
 	it("compile to a snapshot marked disabled with no content, serial standing still", () => {
-		const previous = { serial: 2026112207, views: {} };
+		const previous = { serial: 2026112207, variants: {} };
 		const snap = compileZone(homelabZone({ disabled: true }), [rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")])], previous, { now: NOW });
 		expect(snap.disabled).toBe(true);
-		expect(snap.views).toEqual({});
+		expect(snap.variants).toEqual({});
 		expect(snap.soa).toBeNull();
 		expect(snap.serial).toBe(2026112207);
 	});
@@ -595,7 +606,7 @@ describe("freezing", () => {
 	it("mutating the snapshot throws (the suite runs strict)", () => {
 		const snap = compileZone(homelabZone(), [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")])], null, { now: NOW });
 		expect(() => { snap.serial = 1; }).toThrow(TypeError);
-		expect(() => { snap.views.lan.nodes["homelab.cldmv.net."].rrsets[TYPE.NS].records.push(NS("evil.")); }).toThrow(TypeError);
+		expect(() => { snap.variants.all.nodes["homelab.cldmv.net."].rrsets[TYPE.NS].records.push(NS("evil.")); }).toThrow(TypeError);
 	});
 });
 
@@ -620,20 +631,20 @@ describe("fixture: homelab.cldmv.net", () => {
 		expect(snap.disabled).toBe(false);
 		expect(snap.serial).toBe(2026112201);
 		expect(snap.defaultTtl).toBe(3600);
-		expect(Object.keys(snap.views)).toEqual(["lan", "tailnet"]); // sorted
+		expect(Object.keys(snap.variants)).toEqual(["all", "lan"]); // the all variant first, then the tags sorted
 	});
 
-	it("serves the apex SOA and NS in every view", () => {
-		for (const view of ["lan", "tailnet"]) {
-			const apex = snap.views[view].nodes["homelab.cldmv.net."];
+	it("serves the apex SOA and NS in every variant", () => {
+		for (const view of Object.keys(snap.variants)) {
+			const apex = snap.variants[view].nodes["homelab.cldmv.net."];
 			expect(apex.rrsets[TYPE.SOA].records).toEqual([SOA]);
 			expect(apex.rrsets[TYPE.NS].records).toEqual([NS("ns1.homelab.cldmv.net."), NS("ns2.homelab.cldmv.net.")]);
 		}
 	});
 
-	it("compiles the lan view with the manual+machines coexistence, the delegation, glue, wildcard and ENT", () => {
-		const lan = snap.views.lan.nodes;
-		expect(lan["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2"), A("10.0.0.9")]);
+	it("compiles the lan variant with the override (the lan-tagged manual A replaces the untagged machines A), the delegation, glue, wildcard and ENT", () => {
+		const lan = snap.variants.lan.nodes;
+		expect(lan["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.2")]);
 		expect(lan["app.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("manual");
 		expect(lan["sub.homelab.cldmv.net."].delegation).toBe(true);
 		expect(lan["ns1.sub.homelab.cldmv.net."].glue).toBe(true); // node-level glue below the cut
@@ -642,12 +653,12 @@ describe("fixture: homelab.cldmv.net", () => {
 		expect(lan["gw.homelab.cldmv.net."].rrsets[TYPE.A].ttl).toBe(3600);
 	});
 
-	it("compiles the tailnet view without the lan-scoped manual record", () => {
-		const tailnet = snap.views.tailnet.nodes;
-		expect(tailnet["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
-		expect(tailnet["app.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("machines");
-		expect(tailnet["sub.homelab.cldmv.net."].delegation).toBe(true);
-		expect(tailnet["labs.homelab.cldmv.net."].ent).toBe(true);
+	it("compiles the all variant with the untagged data — what a view with no tags here (tailnet) serves", () => {
+		const all = snap.variants.all.nodes;
+		expect(all["app.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
+		expect(all["app.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("machines");
+		expect(all["sub.homelab.cldmv.net."].delegation).toBe(true);
+		expect(all["labs.homelab.cldmv.net."].ent).toBe(true);
 	});
 });
 
@@ -682,7 +693,7 @@ describe("fixture: reverse zones", () => {
 		const snap = compileZone(zone, rrsets, null, { now: NOW });
 		expect(snap.zone).toBe("0.0.10.in-addr.arpa.");
 		expect(snap.serial).toBe(2026112201);
-		const nodes = snap.views[IMPLICIT_VIEW].nodes;
+		const nodes = snap.variants[IMPLICIT_VIEW].nodes;
 		expect(nodes["1.0.0.10.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("gw.homelab.cldmv.net.")]);
 		expect(nodes["2.0.0.10.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("app.homelab.cldmv.net.")]);
 		expect(nodes["0.0.10.in-addr.arpa."].rrsets[TYPE.SOA].records).toEqual([soa0]);
@@ -695,7 +706,7 @@ describe("fixture: reverse zones", () => {
 			rr("2.1.0.10.in-addr.arpa.", TYPE.PTR, [PTR("upstairs.homelab.cldmv.net.")], { zone: "1.0.10.in-addr.arpa." })
 		];
 		const snap = compileZone(zone, rrsets, null, { now: NOW });
-		const nodes = snap.views[IMPLICIT_VIEW].nodes;
+		const nodes = snap.variants[IMPLICIT_VIEW].nodes;
 		expect(nodes["2.1.0.10.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("upstairs.homelab.cldmv.net.")]);
 		expect(nodes["1.0.10.in-addr.arpa."].rrsets[TYPE.SOA].records).toEqual([soa0]);
 		expect(nodes["1.0.0.10.in-addr.arpa."]).toBeUndefined(); // belongs to the other reverse zone
@@ -714,9 +725,10 @@ describe("zone value validation — the structured shapes (the r2 review's S3/M4
 		expectRefusal(() => compileZone({ kind: "primary", soa: SOA }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
 	});
 
-	it("refuses views that are not an array, and a view name that is not a non-empty string", () => {
-		expectRefusal(() => compileZone(homelabZone({ views: "x" }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
-		expectRefusal(() => compileZone(homelabZone({ views: [5] }), [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+	it("ignores a stored `views` field of any shape (CLDMV/digby#64)", () => {
+		const ns = [rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")])];
+		expect(compileZone(homelabZone({ views: "x" }), ns, null, { now: NOW }).variants[IMPLICIT_VIEW]).toBeDefined();
+		expect(compileZone(homelabZone({ views: [5] }), ns, null, { now: NOW }).variants[IMPLICIT_VIEW]).toBeDefined();
 	});
 
 	it("refuses a defaultTtl that is not a non-negative integer", () => {
@@ -855,8 +867,8 @@ describe("the root zone and the cut walk", () => {
 		];
 		const snap = compileZone(zone, rs, null, { now: NOW });
 		// a.b.'s parent is b. (the leftmost label drops); the walk stops before the root apex.
-		expect(snap.views[IMPLICIT_VIEW].nodes["b."].ent).toBe(true);
-		expect(snap.views[IMPLICIT_VIEW].nodes["a.b."].ent).toBe(false);
+		expect(snap.variants[IMPLICIT_VIEW].nodes["b."].ent).toBe(true);
+		expect(snap.variants[IMPLICIT_VIEW].nodes["a.b."].ent).toBe(false);
 	});
 
 	it("does not add ENTs for parents that are missing but below a cut", () => {
@@ -866,8 +878,8 @@ describe("the root zone and the cut walk", () => {
 			rr("y.x.sub.homelab.cldmv.net.", TYPE.A, [A("10.0.0.55")])
 		];
 		const snap = compileZone(homelabZone(), rs, null, { now: NOW });
-		expect(snap.views.lan.nodes["x.sub.homelab.cldmv.net."]).toBeUndefined(); // below the cut: never an ENT
-		expect(snap.views.lan.nodes["y.x.sub.homelab.cldmv.net."].glue).toBe(true);
+		expect(snap.variants.all.nodes["x.sub.homelab.cldmv.net."]).toBeUndefined(); // below the cut: never an ENT
+		expect(snap.variants.all.nodes["y.x.sub.homelab.cldmv.net."].glue).toBe(true);
 	});
 });
 
@@ -884,7 +896,8 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 		for (const [name, to] of [["localdomain.", FORWARD_TO], ["tail935f4f.ts.net.", TS_TO]]) {
 			const snap = compileZone({ name, kind: "forward", forward: { to } }, [], null, { now: NOW });
 			expect(snap.kind).toBe("forward");
-			expect(snap.views.all).toEqual({ forward: { to } });
+			expect(snap.forward).toEqual({ to });
+			expect(snap.views).toBeNull();
 			expect(snap.serial).toBeUndefined();
 			expect(snap.soa).toBeUndefined();
 			expect(snap.fingerprint).toMatch(/^[0-9a-f]{64}$/);
@@ -893,7 +906,7 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 
 	it("an enabled forward zone with no SOA compiles (the r1 review's P5a shape is the primary's)", () => {
 		const snap = compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO } }, [], null, { now: NOW });
-		expect(snap.views.all.forward.to).toEqual(FORWARD_TO);
+		expect(snap.forward.to).toEqual(FORWARD_TO);
 	});
 
 	it("a soa on a forward zone's value is refused, and any rrset in it is refused KIND_HAS_NO_DATA", () => {
@@ -904,7 +917,7 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 	it("a hostname forwarder is refused; a port-bearing IPv6 forwarder is accepted", () => {
 		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["dns.home.arpa."] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
 		const snap = compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["[::1]:5353"] } }, [], null, { now: NOW });
-		expect(snap.views.all.forward.to).toEqual(["[::1]:5353"]);
+		expect(snap.forward.to).toEqual(["[::1]:5353"]);
 		expect(isForwarderAddress("1.2.3.4:5353")).toBe(true);
 		expect(isForwarderAddress("[::1]:5353")).toBe(true);
 		expect(isForwarderAddress("100.100.100.100")).toBe(true);
@@ -937,24 +950,24 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 		expect(caught.field).toBe("secondary");
 	});
 
-	it("RED — forward.views on a viewless zone is refused unless empty, and the check runs disabled too (the r4 review's nit)", () => {
+	it("RED — ZR-2: a filter entry that is not a view name is refused, the empty filter means every view, and the check runs disabled too", () => {
 		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["all"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
 		const ok = compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO, views: [] } }, [], null, { now: NOW });
-		expect(Object.keys(ok.views)).toEqual(["all"]);
-		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", views: ["lan"], forward: { to: FORWARD_TO, views: ["wan"] }, disabled: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
+		expect(ok.views).toBeNull();
+		expectRefusal(() => compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["Wan"] }, disabled: true }, [], null, { now: NOW }), ZoneErrorCode.BAD_VIEW);
 	});
 
-	it("forward.views narrows the covered views: a multi-view forward zone's snapshot carries only the named view (the r4 follow-up's positive pin)", () => {
+	it("the snapshot carries the `forward.views` filter as given — no subset rule, no zone.views (CLDMV/digby#64)", () => {
 		const snap = compileZone({ name: "f.example.", kind: "forward", views: ["lan", "wan"], forward: { to: FORWARD_TO, views: ["wan"] } }, [], null, { now: NOW });
-		expect(Object.keys(snap.views)).toEqual(["wan"]);
-		expect(snap.views.wan).toEqual({ forward: { to: FORWARD_TO } });
+		expect(snap.views).toEqual(["wan"]);
+		expect(snap.forward).toEqual({ to: FORWARD_TO });
 	});
 
 	it("a forwarder change moves the snapshot and the fingerprint; the serial stays absent", () => {
 		const before = compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO } }, [], null, { now: NOW });
 		const after = compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.2"] } }, [], null, { now: NOW });
 		expect(after.fingerprint).not.toBe(before.fingerprint);
-		expect(after.views.all.forward.to).toEqual(["10.0.0.2"]);
+		expect(after.forward.to).toEqual(["10.0.0.2"]);
 		expect(after.serial).toBeUndefined();
 	});
 });
@@ -965,7 +978,8 @@ describe("rules by kind: stub and secondary (the Q4 decision)", () => {
 		expectRefusal(() => compileZone({ name: "stub.example.", kind: "stub", secondary: { primaries: FORWARD_TO } }, [rr("gw.example.", TYPE.A, [A("10.0.0.2")])], null, { now: NOW }), ZoneErrorCode.KIND_HAS_NO_DATA);
 		expectRefusal(() => compileZone({ name: "stub.example.", kind: "stub" }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
 		const snap = compileZone({ name: "stub.example.", kind: "stub", secondary: { primaries: FORWARD_TO } }, [], null, { now: NOW });
-		expect(snap.views.all).toEqual({ stub: { primaries: FORWARD_TO } });
+		expect(snap.stub).toEqual({ primaries: FORWARD_TO });
+		expect(snap.views).toBeNull();
 		expect(snap.serial).toBeUndefined();
 	});
 
@@ -974,23 +988,23 @@ describe("rules by kind: stub and secondary (the Q4 decision)", () => {
 		const snap = compileZone({ name: "example.", kind: "secondary", secondary: { primaries: FORWARD_TO }, soa: SOA, defaultTtl: 3600 }, [NS_RR()], null, { now: NOW });
 		expect(snap.kind).toBe("secondary");
 		expect(snap.serial).toBe(2026112201);
-		expect(snap.views.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([NS("ns1.example.")]);
+		expect(snap.variants.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([NS("ns1.example.")]);
 	});
 
 	it("a disabled secondary compiles to its empty snapshot — the transfer gate is an enabled rule", () => {
 		const snap = compileZone({ name: "example.", kind: "secondary", secondary: { primaries: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
 		expect(snap.disabled).toBe(true);
-		expect(snap.views).toEqual({});
+		expect(snap.variants).toEqual({});
 	});
 
 	it("RED — a DISABLED forward or stub zone's snapshot carries NO serial (the r4 review's should-fix 1 — K3)", () => {
 		const f = compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
 		expect(f.disabled).toBe(true);
 		expect(f.serial).toBeUndefined();
-		expect(Object.keys(f).sort()).toEqual(["disabled", "fingerprint", "kind", "views", "zone"]);
+		expect(Object.keys(f).sort()).toEqual(["disabled", "fingerprint", "forward", "kind", "views", "zone"]);
 		const s = compileZone({ name: "s.example.", kind: "stub", secondary: { primaries: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
 		expect(s.serial).toBeUndefined();
-		expect(Object.keys(s).sort()).toEqual(["disabled", "fingerprint", "kind", "views", "zone"]);
+		expect(Object.keys(s).sort()).toEqual(["disabled", "fingerprint", "kind", "stub", "views", "zone"]);
 	});
 
 	it("a primary is unchanged: it still needs its soa and its apex NS", () => {

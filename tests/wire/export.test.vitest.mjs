@@ -15,8 +15,8 @@
 /**
  * @fileoverview Tests for the master-file exporter (`src/lib/export.mjs`): zone + rrset values and compiled snapshots back
  * to RFC 1035 master-file text that the reader parses back. The round-trip is the oracle — `parseZoneFile(exportZone(...))`
- * deep-equals the input values, and `compileZone` over the re-parsed snapshot text reproduces the original snapshot's views
- * with the serial standing still. The minimal-faithful forms ($TTL, TTL omission, relative owners) are asserted on the text.
+ * deep-equals the input values, and `compileZone` over the re-parsed snapshot text reproduces the original snapshot's
+ * variants with the serial standing still. The minimal-faithful forms ($TTL, TTL omission, relative owners) are asserted on the text.
  */
 
 // The REAL wire, captured into the seam before anything else evaluates (see tests/helpers/real-wire.mjs).
@@ -69,7 +69,6 @@ function rr(name, type, records, over = {}) {
 const HOMELAB_ZONE = {
 	name: "homelab.cldmv.net.",
 	kind: "primary",
-	views: [],
 	soa: { mname: "ns1.homelab.cldmv.net.", rname: "admin.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
 	defaultTtl: 3600
 };
@@ -102,7 +101,6 @@ const HOMELAB_RRSETS = [
 const QUACK_ZONE = {
 	name: "quack.shellback.net.",
 	kind: "primary",
-	views: [],
 	soa: { mname: "ns.quack.shellback.net.", rname: "hostmaster.quack.shellback.net.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 300 },
 	defaultTtl: 300
 };
@@ -120,7 +118,7 @@ const QUACK_RRSETS = [
 function reverseZone(name, entries) {
 	const soa = { mname: "ns1.homelab.cldmv.net.", rname: "host.homelab.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 };
 	return {
-		zone: { name, kind: "primary", views: [], soa, defaultTtl: 3600 },
+		zone: { name, kind: "primary", soa, defaultTtl: 3600 },
 		rrsets: entries.map(([owner, type, records]) => rr(owner, type, records, { zone: name }))
 	};
 }
@@ -151,7 +149,6 @@ function snapshotZone(over = {}) {
 	return {
 		name: "homelab.cldmv.net.",
 		kind: "primary",
-		views: ["lan", "tailnet"],
 		soa: { mname: "ns1.homelab.cldmv.net.", rname: "host.homelab.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
 		serialPolicy: "date",
 		defaultTtl: 3600,
@@ -174,10 +171,10 @@ const SNAPSHOT_RRSETS = [
 	rr("deep.labs.homelab.cldmv.net.", TYPE.A, [A("10.0.0.101")])
 ];
 
-/** The compiled two-view snapshot, serial and SOA rdata aligned on 2026112201. */
+/** The compiled snapshot — the all variant plus the lan one (the tagged rrset), serial and SOA rdata aligned on 2026112201. */
 const SNAPSHOT = compileZone(snapshotZone(), SNAPSHOT_RRSETS, null, { now: NOW });
 
-/** The snapshot rrsets with the lan-tagged record dropped — the input for the viewless fixtures (a viewless zone refuses view tags). */
+/** The snapshot rrsets with the lan-tagged record dropped — the input for the single-variant fixtures. */
 const VIEWLESS_RRSETS = SNAPSHOT_RRSETS.filter((r) => r.view === null);
 
 // ---------------------------------------------------------------------------
@@ -318,50 +315,49 @@ describe("exportSnapshot: per-view text", () => {
 		expect(rrsets.some((r) => r.name === "labs.homelab.cldmv.net.")).toBe(false);
 	});
 
-	it("exports each view separately, and the views' texts differ where their data differs", () => {
+	it("exports each variant separately, and the variants' texts differ where their data differs", () => {
 		const lan = exportSnapshot(SNAPSHOT, { view: "lan" });
-		const tailnet = exportSnapshot(SNAPSHOT, { view: "tailnet" });
-		expect(lan === tailnet).toBe(false);
+		const all = exportSnapshot(SNAPSHOT, { view: "all" });
+		expect(lan === all).toBe(false);
 		expect(lan.includes("app 300 A 10.0.0.2")).toBe(true);
-		expect(tailnet.includes("app ")).toBe(false);
+		expect(all.includes("app ")).toBe(false);
 	});
 
-	it("defaults to the single implicit view of a viewless zone", () => {
-		const snap = compileZone(snapshotZone({ views: undefined }), VIEWLESS_RRSETS, null, { now: NOW });
+	it("no view gives the all variant (CLDMV/digby#64 — every zone compiles one)", () => {
+		const snap = compileZone(snapshotZone(), VIEWLESS_RRSETS, null, { now: NOW });
 		const text = exportSnapshot(snap); // no view given
 		const lines = new Set(text.split("\n"));
 		expect(lines.has("gw A 10.0.0.1")).toBe(true);
 	});
 
-	it("refuses a multi-view snapshot with no explicit view, an unknown view, and a disabled snapshot", () => {
-		zoneError(() => exportSnapshot(SNAPSHOT), ZoneErrorCode.BAD_ZONE, { zone: "homelab.cldmv.net." });
-		zoneError(() => exportSnapshot(SNAPSHOT, { view: "guest" }), ZoneErrorCode.BAD_ZONE);
+	it("a view whose tag no rrset carries falls back to the all variant — never a refusal (CLDMV/digby#64); a disabled snapshot is still refused", () => {
+		expect(exportSnapshot(SNAPSHOT, { view: "guest" })).toBe(exportSnapshot(SNAPSHOT));
 		const disabled = compileZone(snapshotZone({ disabled: true }), SNAPSHOT_RRSETS, null, { now: NOW });
 		zoneError(() => exportSnapshot(disabled, { view: "lan" }), ZoneErrorCode.BAD_ZONE, { zone: "homelab.cldmv.net." });
 	});
 });
 
 describe("exportSnapshot → parse → compile round-trips", () => {
-	// A per-view export recompiles into a single-view snapshot (the reader yields view-null rrsets; the caller re-tags the
-	// parsed zone with the exported view's name). The compiler counts a view-set change as a content change, so the right
-	// `previous` for a single-view recompile is the original snapshot scoped to that view — same serial, same view's nodes.
-	for (const view of ["lan", "tailnet"]) {
-		it(`recompiles the ${view} view to the same view content with the serial standing still`, () => {
+	// A per-variant export recompiles into the all variant (the reader yields view-null rrsets — the re-parsed zone
+	// carries no tags). The right `previous` for that recompile is the exported variant re-keyed as the all variant —
+	// same serial, same nodes, the content fingerprint's own comparison.
+	for (const view of ["lan", "all"]) {
+		it(`recompiles the ${view} variant's text to the same content with the serial standing still`, () => {
 			const text = exportSnapshot(SNAPSHOT, { view });
 			const { zone, rrsets } = parseZoneFile(text);
-			const previous = { serial: SNAPSHOT.serial, views: { [view]: SNAPSHOT.views[view] } };
-			const back = compileZone({ ...zone, views: [view] }, rrsets, previous, { now: NOW });
+			const previous = { serial: SNAPSHOT.serial, variants: { all: SNAPSHOT.variants[view] } };
+			const back = compileZone(zone, rrsets, previous, { now: NOW });
 			expect(back.serial).toBe(SNAPSHOT.serial);
-			expect(back.views[view]).toEqual(SNAPSHOT.views[view]);
+			expect(back.variants.all).toEqual(SNAPSHOT.variants[view]);
 		});
 	}
 
-	it("keeps the serial still on a viewless zone too", () => {
-		const snap = compileZone(snapshotZone({ views: undefined }), VIEWLESS_RRSETS, null, { now: NOW });
+	it("keeps the serial still on the all variant too", () => {
+		const snap = compileZone(snapshotZone(), VIEWLESS_RRSETS, null, { now: NOW });
 		const { zone, rrsets } = parseZoneFile(exportSnapshot(snap));
 		const back = compileZone(zone, rrsets, snap, { now: NOW });
 		expect(back.serial).toBe(snap.serial);
-		expect(back.views.all).toEqual(snap.views.all);
+		expect(back.variants.all).toEqual(snap.variants.all);
 	});
 
 	it("carries the snapshot's serial in the SOA text even when the zone value's SOA serial is stale — and the recompile no longer bumps for it", () => {
@@ -374,21 +370,21 @@ describe("exportSnapshot → parse → compile round-trips", () => {
 		const text = exportSnapshot(stale, { view: "lan" });
 		expect(text.includes(" 2026112201 7200 900 1209600 86400")).toBe(true);
 		const { zone, rrsets } = parseZoneFile(text);
-		const previous = { serial: stale.serial, views: { lan: stale.views.lan } };
-		const back = compileZone({ ...zone, views: ["lan"] }, rrsets, previous, { now: NOW });
+		const previous = { serial: stale.serial, variants: { all: stale.variants.lan } };
+		const back = compileZone(zone, rrsets, previous, { now: NOW });
 		expect(back.serial).toBe(stale.serial); // the only change is the SOA rdata's serial — out of the fingerprint
-		expect(back.views.lan.nodes["homelab.cldmv.net."].rrsets[TYPE.SOA].records[0].serial).toBe(stale.serial);
+		expect(back.variants.all.nodes["homelab.cldmv.net."].rrsets[TYPE.SOA].records[0].serial).toBe(stale.serial);
 	});
 
 	it("exports a sourced rrset's records — source does not round-trip, but the content fingerprint does", () => {
 		const snap = compileZone(snapshotZone(), [...SNAPSHOT_RRSETS, rr("pool.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")], { source: "machines" })], null, { now: NOW });
 		const text = exportSnapshot(snap, { view: "lan" });
 		const { zone, rrsets } = parseZoneFile(text);
-		const previous = { serial: snap.serial, views: { lan: snap.views.lan } };
-		const back = compileZone({ ...zone, views: ["lan"] }, rrsets, previous, { now: NOW });
+		const previous = { serial: snap.serial, variants: { all: snap.variants.lan } };
+		const back = compileZone(zone, rrsets, previous, { now: NOW });
 		expect(back.serial).toBe(snap.serial); // the fingerprint (name|type|ttl|records) is unchanged
-		expect(back.views.lan.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
-		expect(back.views.lan.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("manual"); // not "machines"
+		expect(back.variants.all.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
+		expect(back.variants.all.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("manual"); // not "machines"
 	});
 
 	it("kind and serialPolicy do not round-trip through text — the reader always yields kind primary", () => {

@@ -29,7 +29,6 @@ import { splitRecords } from "./reader-lines.mjs";
  * @typedef {object} ZoneValue
  * @property {string} name - the zone's absolute canonical name: the owner of the SOA record
  * @property {"primary"} kind - the reader does not infer kind; the default, overridable by the caller
- * @property {[]} views - left empty; views are another extension's concern
  * @property {object} soa - the apex SOA's parsed rdata value ({ mname, rname, serial, refresh, retry, expire, minimum })
  * @property {number} defaultTtl - the $TTL value, or the SOA's minimum when there was no $TTL
  */
@@ -144,7 +143,7 @@ export function parseZoneFile(text, { kind = "primary", lines = false } = {}) {
 	if (soa === null) throw bad("the master file has no SOA record");
 
 	return {
-		zone: { name: zoneName, kind, views: [], soa, defaultTtl: ttlDirective ?? soaMinimum },
+		zone: { name: zoneName, kind, soa, defaultTtl: ttlDirective ?? soaMinimum },
 		rrsets: rrsets.map(({ _key, ...rrset }) => ({ ...rrset, zone: zoneName })),
 		...(lines ? { lines: rrsetLines } : {})
 	};

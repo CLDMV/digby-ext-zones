@@ -150,7 +150,7 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 		expect(rows.every((r) => r.owner === "example.|override.example.")).toBe(true);
 		// And the compiled view serves the override: the compiler drops the sourced entry the manual one shadows.
 		const snap = await t.api.zones.compile({ name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600 }, got.rrsets, null, {});
-		const served = snap.views.all.nodes["override.example."].rrsets[1];
+		const served = snap.variants.all.nodes["override.example."].rrsets[1];
 		expect(served.records).toEqual([{ address: "10.0.0.11" }]);
 		expect(served.source).toBe("manual");
 	});

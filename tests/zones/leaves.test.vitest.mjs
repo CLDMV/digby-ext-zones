@@ -73,8 +73,8 @@ describe("import.file's option shapes (note 4, digby#14)", () => {
 		await expect(importFile(TEXT, { name: 7 })).rejects.toMatchObject({ code: "invalid-request", field: "name" });
 	});
 
-	it("views is an array of view names", async () => {
-		await expect(importFile(TEXT, { views: "office" })).rejects.toMatchObject({ code: "invalid-request", field: "views" });
+	it("a stray `views` option is not shape-refused — the option is gone (CLDMV/digby#64); the leaf proceeds to the store, which a unit suite has none of", async () => {
+		await expect(importFile(TEXT, { views: "office" })).rejects.not.toMatchObject({ code: "invalid-request", field: "views" });
 	});
 });
 
@@ -102,7 +102,7 @@ describe("after activate — the leaves route through the captured surface", () 
 		const snap = compile(ZONE, RRSETS, null, { now: NOW });
 		expect(snap.zone).toBe("example.");
 		expect(snap.serial).toBe(2026112501);
-		expect(snap.views.all.nodes["gw.example."].rrsets[TYPE.A].records).toEqual([{ address: "10.0.0.1" }]);
+		expect(snap.variants.all.nodes["gw.example."].rrsets[TYPE.A].records).toEqual([{ address: "10.0.0.1" }]);
 	});
 
 	it("export.zone renders through wire.rdata.format", () => {
@@ -158,7 +158,7 @@ describe("before activate — no captured surface", () => {
 		try {
 			// A snapshot-shaped value: the exporter checks the SOA and the view resolution before it reaches the
 			// seam, so the fixture carries both.
-			freshExportSnapshot({ zone: "example.", soa: { records: [SOA] }, views: { all: { nodes: {} } } });
+			freshExportSnapshot({ zone: "example.", soa: { records: [SOA] }, variants: { all: { nodes: {} } } });
 		} catch (e) {
 			err = e;
 		}

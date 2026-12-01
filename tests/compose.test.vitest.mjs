@@ -119,7 +119,7 @@ describe("byte-bearing rdata survives the deep freeze (Friday review r2 blocker 
 		const parsed = await t.run(() => self.zones.import.parse(text));
 		const snap = await t.run(() => self.zones.compile(parsed.zone, parsed.rrsets, null, { now: 0 }));
 		const snapText = await t.run(() => self.zones.export.snapshot(snap));
-		const out = { types: Object.keys(snap.views.all.nodes["example."].rrsets).map(Number).sort((a, b) => a - b), text: snapText };
+		const out = { types: Object.keys(snap.variants.all.nodes["example."].rrsets).map(Number).sort((a, b) => a - b), text: snapText };
 		// SOA is apex-under-its-type-number too; the four byte-bearing types compiled instead of throwing.
 		expect(out.types).toContain(16); // TXT
 		expect(out.types).toContain(43); // DS

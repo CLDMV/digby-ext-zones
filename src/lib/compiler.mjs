@@ -14,7 +14,9 @@
 
 /**
  * @fileoverview The zone compiler: zone + rrset values (the shapes of CLDMV/digby#14, already parsed by the reader) into an
- * immutable per-view snapshot shaped for authoritative lookup. Pure: no I/O, no rummage calls, no filesystem — values in,
+ * immutable per-variant snapshot shaped for authoritative lookup — every zone exists in every view (CLDMV/digby#64): the
+ * `all` variant from the view-null rrsets, plus one variant per distinct tag, each built with the override of §10.3 (the
+ * most specific match wins). Pure: no I/O, no rummage calls, no filesystem — values in,
  * frozen value out, one {@link ZoneError} refusal per invalid input.
  *
  * The exact snapshot shape, the refusal rules, the override precedence and the serial policies are documented in
@@ -36,8 +38,26 @@ export const ZONE_KINDS = Object.freeze(["primary", "secondary", "forward", "stu
 /** The serial policies. */
 export const SERIAL_POLICIES = Object.freeze(["date", "increment"]);
 
-/** The single view key of a zone with no `views[]` (every rrset is view-null there). */
+/**
+ * The key of the ALL variant — built from the view-null rrsets, so a zone always has it (CLDMV/digby#64: every
+ * zone exists in every view; the server serves `variants[V] ?? variants.all`). `all` is a KEY, never a tag: an
+ * rrset tagged `all` is refused (ZR-1), and so is a `forward.views` entry named `all` (ZR-2).
+ */
 export const IMPLICIT_VIEW = "all";
+
+/**
+ * The view-name grammar (CLDMV/digby#64 ZR-1/ZR-2), duplicated from digby-ext-views' `src/lib/names.mjs`
+ * (`VIEW_NAME`): zones cannot import another extension's lib, and the tag and `forward.views` grammars must
+ * match what views' record rules accept, so the regex is copied here with its source named. 1-32 characters, a
+ * lowercase letter first, no trailing hyphen; `all` fails the reserved rule views' rules add (VR-3), and here it
+ * is refused as a tag because it is the all-variants key.
+ */
+const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+/** Is `name` a view name per the grammar views' names.mjs defines? */
+function isViewName(name) {
+	return typeof name === "string" && VIEW_NAME.test(name);
+}
 
 /** The ttl used when an rrset has none and the zone has no `defaultTtl`. */
 export const DEFAULT_TTL = 3600;
@@ -52,20 +72,22 @@ function glueTypes() {
 }
 
 /**
- * Compile one zone into its frozen, per-view snapshot.
+ * Compile one zone into its frozen, per-variant snapshot.
  *
- * @param {object} zone - the zone value (#14): `name`, `kind`, `views[]`, `soa`, `serialPolicy`, `defaultTtl`, `disabled`, ...
+ * @param {object} zone - the zone value (#14): `name`, `kind`, `soa`, `serialPolicy`, `defaultTtl`, `disabled`, ...
+ *   (`zone.views` is gone, CLDMV/digby#64 — a stored row that still carries it is ignored: `zoneValueOf` drops the
+ *   field and this compiler never reads it)
  * @param {object[]} rrsets - the rrset values belonging to this zone (#14); the records may be parsed values or the
  *   canonical presentation strings the store holds — on the SERVED path (never a preview, never a disabled zone) they
  *   are converted to values (digby#61, `parseStoredRrset`)
  * @param {object|null} [previous] - the previous snapshot for this zone, or null on first compile
  * @param {{ now?: Date|number, preview?: boolean }} [options] - `now` pins the clock for the `date` serial policy
  *   (tests); default the real clock. `preview: true` (the r4 review's M8) relaxes ONLY the completeness checks — a
- *   missing apex SOA compiles against the stand-in SOA, the apex NS is required in NO view, and a secondary whose
+ *   missing apex SOA compiles against the stand-in SOA, the apex NS is required in NO variant, and a secondary whose
  *   transfer has not brought its SOA is not refused — so a WRITE can be validated against a zone that is still being
- *   built, while every content, kind and shape rule still runs in every view. The served compile (the pass) never
+ *   built, while every content, kind and shape rule still runs in every variant. The served compile (the pass) never
  *   passes it.
- * @returns {object} the frozen snapshot (shape in docs/snapshot.md); a preview returns the compiled views for discard
+ * @returns {object} the frozen snapshot (shape in docs/snapshot.md); a preview returns the compiled variants for discard
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
 export function compileZone(zone, rrsets, previous, options = {}) {
@@ -75,8 +97,6 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 
 	const zoneLabels = parseOwner(zone.name, { zone: zone.name });
 	const zoneKey = foldKey(zone.name);
-	const hasViews = Array.isArray(zone.views) && zone.views.length > 0;
-	const viewNames = hasViews ? [...zone.views].sort() : [IMPLICIT_VIEW];
 
 	const rrsetList = Array.isArray(rrsets) ? rrsets : [];
 	// A forward or stub zone carries NO rrsets (the Q4 decision): its content is the forwarding shape, and any record
@@ -85,15 +105,23 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		refuse(ZoneErrorCode.KIND_HAS_NO_DATA, `a ${zone.kind} zone carries no rrsets — "${rrsetList[0]?.name ?? "?"}" does not belong in one`, { zone: zone.name, field: "kind" });
 	}
 	// Every per-rrset rule runs WHATEVER `disabled` says (the r2 review's M4): a disabled zone is never served, but it
-	// is still ruled — an rrset with an owner outside the zone, a bad wildcard, an unknown view or a negative ttl is
-	// refused in a disabled zone exactly as in an enabled one. (Secondary and forward zones start disabled under the
+	// is still ruled — an rrset with an owner outside the zone, a bad wildcard, a malformed view tag or a negative ttl
+	// is refused in a disabled zone exactly as in an enabled one. (Secondary and forward zones start disabled under the
 	// plan; their records were otherwise building up unchecked.)
-	for (let i = 0; i < rrsetList.length; i++) validateRrset(zone, zoneLabels, zoneKey, hasViews, viewNames, rrsetList[i], i);
+	for (let i = 0; i < rrsetList.length; i++) validateRrset(zone, zoneLabels, zoneKey, rrsetList[i], i);
+
+	// THE VARIANTS (CLDMV/digby#64, record-level views): every zone exists in every view. The compiler builds the
+	// `all` variant from the view-null rrsets — the one variant every view without its own data sees — plus one
+	// variant per distinct tag its rrsets carry, each built with the override of §10.3 (the most specific match
+	// wins). The tags are exactly what the rrsets carry: a tag no live view has compiles (views' `check` reports it
+	// DANGLING_ZONE_VIEW — zones cannot see views' records), and the server serves `variants[V] ?? variants.all`.
+	const tags = [...new Set(rrsetList.map((rr) => rr.view).filter((v) => typeof v === "string"))].sort();
+	const variantNames = [IMPLICIT_VIEW, ...tags];
 
 	// THE STORED-FORM PARSE (digby#61): on the SERVED path only. The store holds each rrset's records as canonical
 	// presentation strings (the record fields live in a JSON column, where bytes would silently round-trip as
-	// `{"0":…}` objects), and the per-view compile below works on parsed values — so the rows are converted here,
-	// after the per-rrset validation and before the per-view compile. The PREVIEW and the DISABLED-ZONE compile stay
+	// `{"0":…}` objects), and the per-variant compile below works on parsed values — so the rows are converted here,
+	// after the per-rrset validation and before the per-variant compile. The PREVIEW and the DISABLED-ZONE compile stay
 	// CONTENT-BLIND: they judge shape and merged structure (the CNAME counts, the view tags, the kind rules), never
 	// record content, so they compile the rows as stored and parse nothing — a zone-shape write costs no parse of
 	// the zone, and the content rules a preview runs do not read rdata. A stored row whose records do not parse
@@ -102,34 +130,34 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	const served = preview || zone.disabled ? rrsetList : rrsetList.map((rr) => parseStoredRrset(rr));
 
 	if (zone.disabled) {
-		// The per-view content rules (the CNAME exclusivity per view, on the merged data) run for a disabled zone too;
-		// only the COMPLETENESS rules — the apex SOA and the apex NS — wait for the zone to be enabled, because a zone
-		// is built record by record and a disabled one may be half-built. The compiled views are thrown away: the
-		// disabled snapshot carries no content.
+		// The per-variant content rules (the CNAME exclusivity per variant, on the merged data) run for a disabled zone
+		// too; only the COMPLETENESS rules — the apex SOA and the apex NS — wait for the zone to be enabled, because a
+		// zone is built record by record and a disabled one may be half-built. The compiled variants are thrown away:
+		// the disabled snapshot carries no content.
 		const standInSoa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
-		for (const view of viewNames) compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
+		for (const view of variantNames) compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
 		return disabledSnapshot(zone, previous, now);
 	}
 
-	// A FORWARD or STUB zone compiles to its forwarding shape (the Q4 decision): no serial (the zone owns none), no
-	// soa, no defaultTtl — one entry per covered view, `{ forward: { to } }` / `{ stub: { primaries } }`. The M6
-	// fingerprint is taken over the canonical snapshot, so a forwarder change moves the fingerprint without a bump.
-	// `forward.views` (optional) narrows the covered views to a subset of the zone's; absent, every view is covered.
-	// The subset rule is the zone-value validator's above (a forward.views naming a view the zone does not list is
-	// refused BAD_VIEW there, whatever `disabled` says), so the narrowing here needs no check of its own — every name
-	// in it is one the zone lists.
+	// A FORWARD or STUB zone compiles to its FORWARDING SHAPE (the Q4 decision, reshaped by CLDMV/digby#64): no serial
+	// (the zone owns none), no soa, no defaultTtl — ONE entry, `{ forward: { to } }` / `{ stub: { primaries } }`, with
+	// `views` the `forward.views` filter as given (`[]` and absent both mean "every recursion-on view", so the snapshot
+	// carries null for them — a stub zone has no filter and carries null too). The M6 fingerprint is taken over the
+	// canonical shape, so a forwarder or filter change moves the fingerprint without a bump. The server applies the
+	// recursion check from the classify result; the snapshot only carries the filter.
 	if (zone.kind === "forward" || zone.kind === "stub") {
-		const narrowed = zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? zone.forward.views : viewNames;
-		const views = {};
-		for (const v of narrowed) views[v] = zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } };
-		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(views), views });
+		const shape = {
+			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
+			views: zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? [...zone.forward.views] : null
+		};
+		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(shape), ...shape });
 	}
 
 	// An ENABLED secondary that has not been transferred (no SOA yet) is not served: the compile reports
 	// NOT_TRANSFERRED and the pass leaves the zone's last good snapshot standing. Enabling it is not a write refusal
 	// (the record rules admit it); the transfer brings the SOA, and from then on the zone compiles like a primary.
-	// A PREVIEW never refuses it (the r4 review's M8): the write runs every per-view content rule against the stand-in
-	// SOA instead, so a coexistence hiding behind the transfer gate is refused at the write that creates it.
+	// A PREVIEW never refuses it (the r4 review's M8): the write runs every per-variant content rule against the
+	// stand-in SOA instead, so a coexistence hiding behind the transfer gate is refused at the write that creates it.
 	if (zone.kind === "secondary" && !(zone.soa && typeof zone.soa === "object") && !preview) {
 		refuse(ZoneErrorCode.NOT_TRANSFERRED, `zone "${zone.name}" is a secondary whose transfer has not brought its soa yet — nothing is served until then`, { zone: zone.name });
 	}
@@ -138,23 +166,23 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		if (!preview) refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
 	}
 
-	// The synthesized apex SOA, one frozen object shared by every view (the zone value owns the SOA; an rrset never carries
+	// The synthesized apex SOA, one frozen object shared by every variant (the zone value owns the SOA; an rrset never carries
 	// one — SOA-typed rrsets on input are ignored). A preview of a zone whose SOA has not landed yet carries the
 	// stand-in (a null record) — the completeness refusal is relaxed, the apex node is not: CNAME_AT_APEX still fires.
 	const soa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
 
-	// A PREVIEW runs every per-view content rule with the apex NS required in NO view (the r4 review's M8): the
+	// A PREVIEW runs every per-variant content rule with the apex NS required in NO variant (the r4 review's M8): the
 	// snapshot itself is discarded — the verdict is the refusals — so the early return skips the serial bookkeeping.
 	if (preview) {
-		const previewViews = {};
-		for (const view of viewNames) previewViews[view] = compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs: false });
-		return { views: previewViews };
+		const previewVariants = {};
+		for (const view of variantNames) previewVariants[view] = compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs: false });
+		return { variants: previewVariants };
 	}
 
-	const views = {};
-	for (const view of viewNames) views[view] = compileView(zone, zoneKey, view, served, soa);
+	const variants = {};
+	for (const view of variantNames) variants[view] = compileView(zone, zoneKey, view, served, soa);
 
-	const serial = nextSerial(zone, views, previous, now);
+	const serial = nextSerial(zone, variants, previous, now);
 
 	return deepFreeze({
 		zone: zone.name,
@@ -163,11 +191,11 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		serial,
 		defaultTtl: ttlOf(zone),
 		soa,
-		views,
+		variants,
 		// The content fingerprint this compile computed (see zoneFingerprint): the persisted compile pass writes it
 		// beside the serial, and the next compile — a restart among them — compares against it, so an unchanged zone
 		// keeps its serial across boots (the r2 review's M5).
-		fingerprint: zoneFingerprint(views)
+		fingerprint: zoneFingerprint(variants)
 	});
 }
 
@@ -200,15 +228,9 @@ export function validateZone(zone) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name, field: "name", cause: err });
 	}
 	if (!ZONE_KINDS.includes(zone.kind)) refuse(ZoneErrorCode.BAD_ZONE, `zone kind ${JSON.stringify(zone.kind)} is not one of ${ZONE_KINDS.join(", ")}`, { zone: zone.name, field: "kind" });
-	if (zone.views !== undefined && zone.views !== null) {
-		if (!Array.isArray(zone.views)) refuse(ZoneErrorCode.BAD_ZONE, "zone.views must be an array of view names", { zone: zone.name, field: "views" });
-		const seen = new Set();
-		for (const v of zone.views) {
-			if (typeof v !== "string" || v.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "every view name must be a non-empty string", { zone: zone.name, field: "views" });
-			if (seen.has(v)) refuse(ZoneErrorCode.BAD_ZONE, `duplicate view "${v}"`, { zone: zone.name, field: "views" });
-			seen.add(v);
-		}
-	}
+	// `zone.views` is gone (CLDMV/digby#64): every zone exists in every view, and a stored row that still carries the
+	// field is IGNORED — the record model's normalization drops it on the row's next write, and this validator never
+	// reads it. `forward.views` is the only per-view list a zone carries, ruled by ZR-2 in checkForwardShape below.
 	if (zone.defaultTtl !== undefined && zone.defaultTtl !== null && !isTtl(zone.defaultTtl)) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone.defaultTtl ${JSON.stringify(zone.defaultTtl)} is not a non-negative integer`, { zone: zone.name, field: "defaultTtl" });
 	}
@@ -255,17 +277,6 @@ export function validateZone(zone) {
 	// as before.
 	if (zone.dnssec !== undefined && zone.dnssec !== null && (zone.kind === "forward" || zone.kind === "stub")) {
 		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no dnssec — its snapshot has none to sign`, { zone: zone.name, field: "dnssec" });
-	}
-	// `forward.views` narrows the covered views (the Q4 decision): it names views the zone itself lists — so a
-	// viewless zone accepts only an EMPTY one (the r4 review's nit), and the rule runs whatever `disabled` says (the
-	// shapes are ruled in both states; the enabling write is not the first refusal).
-	if (zone.kind === "forward" && Array.isArray(zone.forward?.views) && zone.forward.views.length > 0) {
-		const listed = Array.isArray(zone.views) && zone.views.length > 0 ? zone.views : [];
-		for (const v of zone.forward.views) {
-			if (!listed.includes(v)) {
-				refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names "${v}", which the zone does not list${listed.length === 0 ? " (the zone has no views)" : ` (its views: ${listed.join(", ")})`}`, { zone: zone.name, view: v });
-			}
-		}
 	}
 }
 
@@ -373,8 +384,18 @@ function checkForwardShape(forward, zoneName) {
 	}
 	if (forward.views !== undefined && forward.views !== null) {
 		if (!Array.isArray(forward.views)) refuse(ZoneErrorCode.BAD_ZONE, "zone.forward.views must be an array of view names", { zone: zoneName, field: "forward" });
+		// ZR-2 (CLDMV/digby#64): every entry is a view name per the grammar views' names.mjs defines, never `all`
+		// (the all-variants key is not a filter entry), and appears once. The subset rule is gone — `forward.views`
+		// no longer names views the zone lists, because no zone lists any: it is an OPTIONAL FILTER over the
+		// recursion-on views, and empty or absent means "every one of them" (the snapshot carries null then).
+		const seen = new Set();
 		for (const v of forward.views) {
 			if (typeof v !== "string" || v.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "every name in zone.forward.views must be a non-empty string", { zone: zoneName, field: "forward" });
+			if (!isViewName(v) || v === IMPLICIT_VIEW) {
+				refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names ${JSON.stringify(v)}, which is not a view name (the grammar views' names.mjs defines${v === IMPLICIT_VIEW ? "; \"all\" is the all-variants key" : ""})`, { zone: zoneName, view: v, field: "forward.views" });
+			}
+			if (seen.has(v)) refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names "${v}" twice`, { zone: zoneName, view: v, field: "forward.views" });
+			seen.add(v);
 		}
 	}
 }
@@ -408,12 +429,10 @@ function checkSecondaryShape(secondary, zoneName) {
  * @param {object} zone
  * @param {Uint8Array[]} zoneLabels
  * @param {string} zoneKey
- * @param {boolean} hasViews
- * @param {string[]} viewNames
  * @param {object} rr
  * @param {number} index
  */
-function validateRrset(zone, zoneLabels, zoneKey, hasViews, viewNames, rr, index) {
+function validateRrset(zone, zoneLabels, zoneKey, rr, index) {
 	const ctx = { zone: zone.name, view: rr?.view ?? null };
 	if (!rr || typeof rr !== "object") refuse(ZoneErrorCode.BAD_RECORD, `rrset #${index} is not an object`, ctx);
 	if (typeof rr.name !== "string" || rr.name.length === 0) refuse(ZoneErrorCode.BAD_OWNER, `rrset #${index} has no name`, ctx);
@@ -438,9 +457,16 @@ function validateRrset(zone, zoneLabels, zoneKey, hasViews, viewNames, rr, index
 	if (!Number.isInteger(rr.type) || rr.type < 0 || rr.type > 0xffff) {
 		refuse(ZoneErrorCode.BAD_RECORD, `rrset for "${rr.name}" has type ${JSON.stringify(rr.type)}, which is not a type number (0-65535)`, ctx);
 	}
+	// ZR-1 (CLDMV/digby#64): a tag only has to match the view-name grammar views' names.mjs defines — the
+	// tag-must-be-listed rule is gone, because no zone lists any view any more. `all` is refused: it is the
+	// all-variants key, never a tag. Uppercase is refused, not folded, exactly as views' own rules refuse it.
 	if (rr.view !== undefined && rr.view !== null) {
-		if (!hasViews) refuse(ZoneErrorCode.BAD_VIEW, `rrset for "${rr.name}" is tagged view "${rr.view}" but the zone has no views`, ctx);
-		if (!viewNames.includes(rr.view)) refuse(ZoneErrorCode.BAD_VIEW, `rrset for "${rr.name}" is tagged view "${rr.view}", which the zone does not list`, ctx);
+		if (!isViewName(rr.view)) {
+			refuse(ZoneErrorCode.BAD_VIEW, `rrset for "${rr.name}" is tagged view ${JSON.stringify(rr.view)}, which is not a view name (the grammar views' names.mjs defines)`, ctx);
+		}
+		if (rr.view === IMPLICIT_VIEW) {
+			refuse(ZoneErrorCode.BAD_VIEW, `rrset for "${rr.name}" is tagged "all" — the all-variants key is not a tag`, ctx);
+		}
 	}
 	if (!isTtl(rr.ttl)) refuse(ZoneErrorCode.BAD_TTL, `rrset for "${rr.name}" (${rr.type}) has ttl ${JSON.stringify(rr.ttl)}`, ctx);
 	if (!Array.isArray(rr.records) || rr.records.length === 0) refuse(ZoneErrorCode.BAD_RECORD, `rrset for "${rr.name}" (${rr.type}) carries no records`, ctx);
@@ -520,38 +546,66 @@ function fold(c) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-view compilation
+// Per-variant compilation
 // ---------------------------------------------------------------------------
 
 /**
- * Compile one view: expand the null-view rrsets into it, apply the override precedence, merge, check the CNAME rules,
- * mark delegations, glue and empty non-terminals.
+ * Compile one variant: the view-null rrsets expanded into it plus the entries tagged `view` (the `all` variant
+ * carries the view-null rrsets only), the override of §10.3 applied (the most specific match wins,
+ * CLDMV/digby#64), the manual-over-sourced precedence inside the surviving tag, merge, the CNAME rules per
+ * variant, delegations, glue and empty non-terminals marked.
  * @param {object} zone
  * @param {string} zoneKey
- * @param {string} view
+ * @param {string} view - the variant's key: `"all"` for the all variant, or a tag (the variant's own tag; the
+ *   view-null entries it inherits carry null)
  * @param {object[]} rrsetList
- * @param {object} soa - the synthesized apex SOA (shared frozen object, placed on the apex node of every view)
+ * @param {object} soa - the synthesized apex SOA (shared frozen object, placed on the apex node of every variant)
  * @param {{ requireApexNs?: boolean }} [opts] - `requireApexNs: false` relaxes the one COMPLETENESS rule (a disabled
  *   zone's content check runs everything else; the r2 review's M4)
  * @returns {{ nodes: object }}
  */
 function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true } = {}) {
-	// 1. Group every rrset visible in this view (its own tag, or null = all views) by name+type.
-	const groups = new Map();
+	// 1. Group the rrsets VISIBLE in this variant, per owner, split into the tagged entries (tagged `view` exactly)
+	//    and the view-null ones. The `all` variant is built from the view-null rrsets ONLY — it never carries a
+	//    tagged entry, because the server serves `variants[V] ?? variants.all` and a tagged entry belongs to its own
+	//    variant alone. Every other variant sees its own tagged entries plus the view-null ones, overridden below.
+	const isAll = view === IMPLICIT_VIEW;
+	const owners = new Map();
 	for (const rr of rrsetList) {
 		if (rr.type === TYPE.SOA) continue; // the SOA lives on the zone value; an rrset cannot override it
-		if (rr.view !== view && rr.view !== null && rr.view !== undefined) continue;
-		const gk = foldKey(rr.name) + "\u0000" + rr.type;
-		let group = groups.get(gk);
-		if (!group) groups.set(gk, (group = { name: foldKey(rr.name), type: rr.type, entries: [] }));
-		group.entries.push(rr);
+		const tag = rr.view ?? null;
+		if (isAll ? tag !== null : tag !== view && tag !== null) continue;
+		const ownerKey = foldKey(rr.name);
+		let owner = owners.get(ownerKey);
+		if (!owner) owners.set(ownerKey, (owner = { name: ownerKey, tagged: new Map(), untagged: new Map() }));
+		const bucket = tag === null ? owner.untagged : owner.tagged;
+		let list = bucket.get(rr.type);
+		if (!list) bucket.set(rr.type, (list = []));
+		list.push(rr);
 	}
 
-	// 2. Override precedence: within one group, a manual entry drops the sourced entries carrying the SAME view tag (the
-	//    tag exactly — null included). So a manual rrset tagged view V overrides a sourced rrset tagged view V for the
-	//    same name+type; a manual record tagged view A does NOT override a sourced record tagged view B, nor a sourced
-	//    record tagged null (that one serves every view, and the manual one was scoped to A alone). On a viewless zone
-	//    every tag is null, so a manual record overrides the sourced record it shares the name+type with.
+	// 2. THE OVERRIDE (§10.3, CLDMV/digby#64 — the most specific match wins, CNAME-aware; it replaces the old
+	//    tagged-and-null merge): at one owner, let T be the rrsets tagged `view` and U the view-null ones.
+	//    (1) A tagged CNAME replaces ALL of U in this variant; (2) otherwise, when T is non-empty and U holds a
+	//    CNAME, the untagged CNAME is dropped; (3) otherwise the override is per type — a tagged type replaces only
+	//    the untagged rrset of the same type (whatever its source: the tagged record is the more specific match,
+	//    the issue's decision), and the other untagged types stay. This is the split-horizon primitive: a tagged A
+	//    beside an untagged CNAME serves the A here and the CNAME everywhere else, and both compile.
+	const groups = new Map();
+	for (const owner of owners.values()) {
+		const hasTaggedCname = owner.tagged.has(TYPE.CNAME);
+		const hasTagged = owner.tagged.size > 0;
+		const tagged = hasTagged ? owner.tagged : new Map();
+		const untagged = hasTaggedCname ? new Map() : hasTagged ? new Map([...owner.untagged].filter(([type]) => type !== TYPE.CNAME)) : owner.untagged;
+		for (const [type, entries] of tagged) groups.set(`${owner.name}\u0000${type}`, { name: owner.name, type, entries });
+		for (const [type, entries] of untagged) if (!tagged.has(type)) groups.set(`${owner.name}\u0000${type}`, { name: owner.name, type, entries });
+	}
+
+	// 3. Override precedence, inside the surviving tag (the rule §10.3 keeps): within one group — every entry in it
+	//    now carries ONE tag, this variant's own or null — a manual entry drops the sourced entries carrying the
+	//    SAME tag. So a manual rrset tagged view V overrides a sourced rrset tagged view V for the same name+type;
+	//    a sourced record tagged view B is in B's variant, never in this one, and the override already decided the
+	//    tagged-versus-null question per owner above.
 	for (const group of groups.values()) {
 		const tags = new Set(group.entries.map((e) => e.view ?? null));
 		for (const tag of tags) {
@@ -560,7 +614,7 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 		}
 	}
 
-	// 3. Merge the surviving entries of each group into one snapshot rrset.
+	// 4. Merge the surviving entries of each group into one snapshot rrset.
 	const nodes = { [zoneKey]: { ent: false, delegation: false, glue: false, rrsets: { [TYPE.SOA]: soa } } };
 	for (const group of groups.values()) {
 		let node = nodes[group.name];
@@ -576,7 +630,8 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 		};
 	}
 
-	// 4. CNAME rules, per view, on the merged data.
+	// 5. The CNAME rules, per variant, on the merged data — judged AFTER the override (ZR-6, CLDMV/digby#64),
+	//    so a tagged CNAME beside an untagged A compiles: the variant carries one or the other, never both.
 	for (const [key, node] of Object.entries(nodes)) {
 		const cname = node.rrsets[TYPE.CNAME];
 		if (!cname) continue;
@@ -585,7 +640,7 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 		if (Object.keys(node.rrsets).length > 1) refuse(ZoneErrorCode.CNAME_COEXISTENCE, `"${key}" has a CNAME beside other data in view "${view}"`, { zone: zone.name, view, type: TYPE.CNAME, owner: key });
 	}
 
-	// 5. Zone cuts: a non-apex name with an NS rrset. Its A/AAAA are glue; everything strictly below a cut is glue-only.
+	// 6. Zone cuts: a non-apex name with an NS rrset. Its A/AAAA are glue; everything strictly below a cut is glue-only.
 	const cutKeys = [];
 	for (const [key, node] of Object.entries(nodes)) {
 		if (key !== zoneKey && node.rrsets[TYPE.NS]) {
@@ -599,13 +654,13 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 		for (const type of glueTypes()) if (node.rrsets[type]) node.rrsets[type].glue = true;
 	}
 
-	// 6. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
+	// 7. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
 	//    DISABLED zone's content check relaxes.
 	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS]) {
 		refuse(ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS });
 	}
 
-	// 7. Empty non-terminals: a name with no records of its own but with descendants that have them EXISTS (the server
+	// 8. Empty non-terminals: a name with no records of its own but with descendants that have them EXISTS (the server
 	//    answers empty NOERROR there). Added for every ancestor of a record-owning name, up to but excluding the apex —
 	//    and never at or below a zone cut, where the child zone owns the name space.
 	const recordKeys = Object.keys(nodes).filter((k) => k !== zoneKey && Object.keys(nodes[k].rrsets).length > 0);
@@ -689,17 +744,17 @@ function parentOf(key) {
 // ---------------------------------------------------------------------------
 
 /**
- * The new serial. The zone has one serial (its SOA's); it bumps only when some view's CONTENT changed — content being the
+ * The new serial. The zone has one serial (its SOA's); it bumps only when some variant's CONTENT changed — content being the
  * set of (name, type, ttl, records) tuples, comments excluded. Unchanged content keeps the previous serial exactly.
  * @param {object} zone
- * @param {object} views - the freshly compiled views
+ * @param {object} variants - the freshly compiled variants
  * @param {object|null} previous
  * @param {Date} now
  * @returns {number}
  */
-function nextSerial(zone, views, previous, now) {
+function nextSerial(zone, variants, previous, now) {
 	const prev = previous && typeof previous.serial === "number" ? previous.serial : null;
-	if (!contentChanged(views, previous) && prev !== null) return prev;
+	if (!contentChanged(variants, previous) && prev !== null) return prev;
 
 	const policy = zone.serialPolicy ?? "date";
 	// +1 in the 32-bit space: at the top of the range the increment wraps to 0 — the RFC 1982 rollover, not a regression.
@@ -743,25 +798,25 @@ function dayAfter(now) {
 }
 
 /**
- * Did any view's content change against the previous snapshot? A view added or removed counts as a change.
+ * Did any variant's content change against the previous snapshot? A variant added or removed counts as a change.
  *
  * When the previous state carries the zone's whole-content fingerprint (`previous.fingerprint` — a full snapshot of
  * this compiler, or the `{ serial, fingerprint }` stub the persisted compile pass builds from the zone record), it IS
- * the comparison: one string against the fresh compile's (the r2 review's M5 — a restart rebuilds no views, so the
- * per-view compare would call everything changed; the persisted fingerprint is what survives the boot). Without one,
- * the comparison is the per-view fingerprint walk over the previous snapshot's views.
- * @param {object} views
+ * the comparison: one string against the fresh compile's (the r2 review's M5 — a restart rebuilds no variants, so the
+ * per-variant compare would call everything changed; the persisted fingerprint is what survives the boot). Without one,
+ * the comparison is the per-variant fingerprint walk over the previous snapshot's variants.
+ * @param {object} variants
  * @param {object|null} previous
  * @returns {boolean}
  */
-function contentChanged(views, previous) {
-	if (typeof previous?.fingerprint === "string") return previous.fingerprint !== zoneFingerprint(views);
-	const prevViews = previous && typeof previous === "object" ? previous.views ?? {} : {};
-	const now = Object.keys(views);
-	const before = Object.keys(prevViews);
-	if (now.length !== before.length || now.some((v) => !(v in prevViews))) return true;
+function contentChanged(variants, previous) {
+	if (typeof previous?.fingerprint === "string") return previous.fingerprint !== zoneFingerprint(variants);
+	const prevVariants = previous && typeof previous === "object" ? previous.variants ?? {} : {};
+	const now = Object.keys(variants);
+	const before = Object.keys(prevVariants);
+	if (now.length !== before.length || now.some((v) => !(v in prevVariants))) return true;
 	for (const v of now) {
-		if (viewFingerprint(views[v].nodes) !== viewFingerprint(prevViews[v]?.nodes ?? {})) return true;
+		if (viewFingerprint(variants[v].nodes) !== viewFingerprint(prevVariants[v]?.nodes ?? {})) return true;
 	}
 	return false;
 }
@@ -772,14 +827,14 @@ function contentChanged(views, previous) {
  * serial, and the next compile (a restart among them) compares against — an unchanged zone keeps its serial across
  * boots (the r3 review's M6: the whole text used to ride the zone record, history growing by the zone's size per
  * change; the digest is a fixed 64 characters whatever the zone holds).
- * @param {object} views - the freshly compiled views (`{ [view]: { nodes } }`, or a kind-aware view entry — a
- *   forwarding/stub snapshot's `{ forward: { to } }` / `{ stub: { primaries } }`)
+ * @param {object} variants - the freshly compiled variants (`{ [variant]: { nodes } }`, or a forwarding/stub
+ *   snapshot's `{ forward: { to }, views }` / `{ stub: { primaries }, views }` shape)
  * @returns {string} 64 lowercase hex characters
  */
-export function zoneFingerprint(views) {
-	const canonical = Object.keys(views)
+export function zoneFingerprint(variants) {
+	const canonical = Object.keys(variants)
 		.sort()
-		.map((v) => `${v}\u0000${views[v].nodes ? viewFingerprint(views[v].nodes) : canon(views[v])}`)
+		.map((v) => `${v}\u0000${variants[v] && variants[v].nodes ? viewFingerprint(variants[v].nodes) : canon(variants[v])}`)
 		.join("\u0001");
 	return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -844,7 +899,7 @@ function canon(v) {
 // ---------------------------------------------------------------------------
 
 /**
- * A disabled zone compiles to a snapshot marked `disabled: true` with NO content (`views: {}`): the server consumes it
+ * A disabled zone compiles to a snapshot marked `disabled: true` with NO content (`variants: {}`): the server consumes it
  * through `self.server.snapshot.set` and serves nothing from it. The zone value itself is still validated, the per-rrset
  * rules and the per-view content rules (CNAME exclusivity on the merged data) still run — only the completeness rules
  * (the apex SOA and NS) wait for the zone to be enabled (the r2 review's M4). The serial stands still at the previous
@@ -859,15 +914,14 @@ function canon(v) {
 function disabledSnapshot(zone, previous, now) {
 	// A forward or stub zone owns NO serial (the Q4 decision — the r4 review's should-fix 1): its disabled snapshot
 	// carries none either, whatever the record's stored serial says, so the pass writes its fingerprint only and the
-	// snapshot keeps the forwarding shape's surface (no serial, no soa, no defaultTtl).
+	// snapshot keeps the forwarding shape's surface (no serial, no soa, no defaultTtl) — the §10.7 entry, marked
+	// disabled: the forwarding block and the `forward.views` filter ride as configured (CLDMV/digby#64).
 	if (zone.kind === "forward" || zone.kind === "stub") {
-		return deepFreeze({
-			zone: zone.name,
-			kind: zone.kind,
-			disabled: true,
-			views: {},
-			fingerprint: zoneFingerprint({})
-		});
+		const shape = {
+			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
+			views: zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? [...zone.forward.views] : null
+		};
+		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: true, fingerprint: zoneFingerprint(shape), ...shape });
 	}
 	const prev = previous && typeof previous.serial === "number" ? previous.serial : null;
 	const serial = prev ?? baseSerial(zone.serialPolicy ?? "date", now);
@@ -878,7 +932,7 @@ function disabledSnapshot(zone, previous, now) {
 		serial,
 		defaultTtl: ttlOf(zone),
 		soa: null,
-		views: {},
+		variants: {},
 		fingerprint: zoneFingerprint({})
 	});
 }

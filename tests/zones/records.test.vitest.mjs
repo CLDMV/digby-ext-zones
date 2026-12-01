@@ -127,15 +127,13 @@ describe("rule: CNAME exclusivity per view (the compile preview, on the merged p
 		);
 	});
 
-	it("RED — the null view covers every view: a CNAME tagged null beside a view-tagged A is refused", () => {
-		expectRefusal(
-			() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, view: null, records: ["other.example."] } }, null, by(), store([zoneRow({ views: ["lan", "tailnet"] })], [rrsetRow({ view: "lan" })])),
-			ZoneErrorCode.CNAME_COEXISTENCE
-		);
+	it("a CNAME tagged null beside a view-tagged A compiles — the tagged record is the more specific match, the override decides (CLDMV/digby#64)", () => {
+		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, view: null, records: ["other.example."] } }, null, by(), store([zoneRow()], [rrsetRow({ view: "lan" })]));
+		expect(out.fields.type).toBe(TYPE.CNAME);
 	});
 
-	it("per view: a CNAME in one view beside an A in another compiles — the exclusivity does not cross views", () => {
-		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, view: "tailnet", records: ["other.example."] } }, null, by(), store([zoneRow({ views: ["lan", "tailnet"] })], [rrsetRow({ view: "lan" })]));
+	it("per variant: a CNAME in one variant beside an A in another compiles — the exclusivity does not cross variants", () => {
+		const out = validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, view: "tailnet", records: ["other.example."] } }, null, by(), store([zoneRow()], [rrsetRow({ view: "lan" })]));
 		expect(out.fields.type).toBe(TYPE.CNAME);
 	});
 
@@ -418,8 +416,8 @@ describe("rule: the zone value's structured shapes (the r2 review's S3 — the c
 });
 
 describe("rule: a disabled zone skips only the completeness rules (the r2 review's M4)", () => {
-	it("RED — a disabled zone with kind 'bogus' and views 'x' is refused", () => {
-		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "d.example.", kind: "bogus", views: "x", disabled: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+	it("RED — a disabled zone with kind 'bogus' is refused", () => {
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "d.example.", kind: "bogus", disabled: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
 	});
 
 	it("RED — rrsets in a disabled zone skip nothing: a CNAME beside an A, an owner outside the zone, a bad wildcard, an unknown view and a bad ttl are all refused", () => {
@@ -428,7 +426,7 @@ describe("rule: a disabled zone skips only the completeness rules (the r2 review
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, records: ["o.example."] } }, null, by(), s), ZoneErrorCode.CNAME_COEXISTENCE);
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "evil.other.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_OWNER);
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.*.example.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_WILDCARD);
-		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "nope", records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "Lan", records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_VIEW);
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, ttl: -5, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_TTL);
 	});
 
@@ -470,11 +468,11 @@ describe("rule: the serial and the content fingerprint are server-written, and a
 		expectRefusal(() => validateZoneWrite({ op: "update", fields: { name: "other." } }, zoneRow(), by(), store([zoneRow()], [])), ZoneErrorCode.BAD_ZONE);
 	});
 
-	it("a zone update is previewed against its rrsets: dropping a view an rrset is tagged with is refused", () => {
-		const rr = rrsetRow({ view: "tailnet" });
+	it("a zone update is previewed against its rrsets: a kind change to forward with rrsets stored is refused KIND_HAS_NO_DATA", () => {
+		const rr = rrsetRow();
 		expectRefusal(
-			() => validateZoneWrite({ op: "update", fields: { views: ["lan"] } }, zoneRow({ views: ["lan", "tailnet"] }), by(), store([zoneRow({ views: ["lan", "tailnet"] })], [rr])),
-			ZoneErrorCode.BAD_VIEW
+			() => validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["10.0.0.53"] }, soa: null } }, zoneRow(), by(), store([zoneRow()], [rr])),
+			ZoneErrorCode.KIND_HAS_NO_DATA
 		);
 	});
 });
@@ -484,16 +482,16 @@ describe("the rrset's DNS shapes ride the compile preview", () => {
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "other.", name: "a.other.", type: TYPE.A, records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])), ZoneErrorCode.BAD_OWNER);
 	});
 
-	it("RED — a view the zone does not list is refused BAD_VIEW", () => {
+	it("RED — a tag that is not a view name is refused BAD_VIEW (ZR-1: the grammar views' names.mjs defines)", () => {
 		expectRefusal(
-			() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, view: "nope", records: ["192.0.2.1"] } }, null, by(), store([zoneRow({ views: ["lan", "tailnet"] })], [])),
+			() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, view: "Lan", records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])),
 			ZoneErrorCode.BAD_VIEW
 		);
 	});
 
-	it("RED — a view tag on a viewless zone is refused BAD_VIEW", () => {
+	it("RED — the tag `all` is refused BAD_VIEW (the all-variants key is not a tag)", () => {
 		expectRefusal(
-			() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, view: "lan", records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])),
+			() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, view: "all", records: ["192.0.2.1"] } }, null, by(), store([zoneRow()], [])),
 			ZoneErrorCode.BAD_VIEW
 		);
 	});
@@ -692,7 +690,7 @@ describe("the owner-local preview equals the full-zone preview over the producti
 		const cases = [
 			["CE1 — a CNAME beside an A in view b of a two-view zone is refused", () => ({ zone: twoView, rows: [NSROW(), R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }], { view: "b" })], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, view: "b", records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
 			["CE1b — the same CNAME in a single-view zone is refused (the control)", () => ({ zone: zoneRow(), rows: [NSROW(), R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }])], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
-			["E2 — view-tagged apex NS rows: the coexistence is still refused", () => ({ zone: zoneRow({ views: ["a", "b", "c"] }), rows: [NSROW({ view: "b" }), NSROW({ id: "nsa", view: "a" }), R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }], { view: "b" })], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, view: "b", records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
+			["E2 — view-tagged apex NS rows beside a view-null one: the coexistence is still refused in the tagged variant (ZR-5 needs the view-null apex NS)", () => ({ zone: zoneRow(), rows: [NSROW(), NSROW({ view: "b" }), NSROW({ id: "nsa", view: "a" }), R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }], { view: "b" })], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, view: "b", records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
 			["E3 — a zone with no apex NS yet: the later view's coexistence is refused", () => ({ zone: twoView, rows: [R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }], { view: "b" })], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, view: "b", records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
 			["E3 — the apex CNAME in the NS-less zone is refused CNAME_AT_APEX", () => ({ zone: twoView, rows: [R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }], { view: "b" })], mutation: { op: "create", fields: { zone: "example.", name: "example.", type: TYPE.CNAME, view: "b", records: ["o.example."] } }, expected: "CNAME_AT_APEX" })],
 			["E3 — the apex NS write into the NS-less zone is accepted (the completeness rule stays the compile's)", () => ({ zone: twoView, rows: [R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }], { view: "b" })], mutation: { op: "create", fields: { zone: "example.", name: "example.", type: TYPE.NS, records: [{ target: "ns1.example." }] } }, expected: null })],
@@ -703,15 +701,15 @@ describe("the owner-local preview equals the full-zone preview over the producti
 			["E6 — deleting the manual override is refused the same way", () => ({ zone: zoneRow(), rows: [NSROW(), R("gw.example.", TYPE.CNAME, [{ target: "o.example." }], { id: "man" }), R("gw.example.", TYPE.CNAME, [{ target: "a.example." }, { target: "b.example." }], { id: "mach", source: "machines" })], mutation: { op: "delete" }, current: "man", expected: "CNAME_MULTIPLE" })],
 			["a rename out of an owner with nothing behind it is accepted", () => ({ zone: zoneRow(), rows: [NSROW(), R("gw.example.", TYPE.A, [{ address: "10.0.0.1" }], { id: "a1" })], mutation: { op: "update", fields: { name: "moved.example." } }, current: "a1", expected: null })],
 			["a delete of a sourced row that nothing hid is accepted", () => ({ zone: zoneRow(), rows: [NSROW(), R("gw.example.", TYPE.A, [{ address: "10.0.0.1" }], { id: "m1", source: "machines" })], mutation: { op: "delete" }, current: "m1", writer: by(SOURCE_OWNERS.machines), expected: null })],
-			["multi-view, view: null rows — a CNAME beside a null-view A is refused in every view", () => ({ zone: twoView, rows: [NSROW(), R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }])], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, view: "a", records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
+			["the override (CLDMV/digby#64): a CNAME tagged a beside a null-view A compiles — the tagged variant carries the CNAME, the untagged A is overridden there", () => ({ zone: twoView, rows: [NSROW(), R("foo.example.", TYPE.A, [{ address: "10.0.0.1" }])], mutation: { op: "create", fields: { zone: "example.", name: "foo.example.", type: TYPE.CNAME, view: "a", records: ["o.example."] } }, expected: null })],
 			["case folding: the CNAME at GW.EXAMPLE. meets the A at gw.example.", () => ({ zone: zoneRow(), rows: [NSROW(), R("gw.example.", TYPE.A, [{ address: "10.0.0.1" }])], mutation: { op: "create", fields: { zone: "EXAMPLE.", name: "GW.Example.", type: TYPE.CNAME, records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
 			["wildcards: the CNAME at *.W.example. meets the A at *.w.example.", () => ({ zone: zoneRow(), rows: [NSROW(), R("*.w.example.", TYPE.A, [{ address: "10.0.0.2" }])], mutation: { op: "create", fields: { zone: "example.", name: "*.W.example.", type: TYPE.CNAME, records: ["o.example."] } }, expected: "CNAME_COEXISTENCE" })],
-			["a type change onto a coexisting name is refused (update by id, across the override's tags)", () => ({ zone: twoView, rows: [NSROW(), R("gw.example.", TYPE.A, [{ address: "10.0.0.1" }], { id: "a1", view: "a" }), R("gw.example.", TYPE.A, [{ address: "10.0.0.2" }], { id: "a2", source: "machines" })], mutation: { op: "update", fields: { type: TYPE.CNAME, records: ["o.example."] } }, current: "a1", expected: "CNAME_COEXISTENCE" })],
+			["the override (CLDMV/digby#64): a type change that puts a tagged CNAME over a null-view A compiles — the tagged variant carries the CNAME alone", () => ({ zone: twoView, rows: [NSROW(), R("gw.example.", TYPE.A, [{ address: "10.0.0.1" }], { id: "a1", view: "a" }), R("gw.example.", TYPE.A, [{ address: "10.0.0.2" }], { id: "a2", source: "machines" })], mutation: { op: "update", fields: { type: TYPE.CNAME, records: ["o.example."] } }, current: "a1", expected: null })],
 			["the twin — updating the sourced row the override drops is accepted (the override is per name+type)", () => ({ zone: zoneRow(), rows: [NSROW(), R("gw.example.", TYPE.A, [{ address: "10.0.0.1" }], { id: "a1" }), R("gw.example.", TYPE.A, [{ address: "10.0.0.2" }], { id: "a2", source: "machines" })], mutation: { op: "update", fields: { records: [{ address: "10.0.0.3" }] } }, current: "a2", writer: by(SOURCE_OWNERS.machines), expected: null })],
 			["create an A at a fresh owner is accepted", () => ({ zone: zoneRow(), rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "new.example.", type: TYPE.A, records: [{ address: "192.0.2.1" }] } }, expected: null })],
 			["an owner outside the zone is refused BAD_OWNER", () => ({ zone: zoneRow(), rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "gw.other.", type: TYPE.A, records: [{ address: "10.0.0.5" }] } }, expected: "BAD_OWNER" })],
 			["a bad wildcard is refused BAD_WILDCARD", () => ({ zone: zoneRow(), rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "a.*.example.", type: TYPE.A, records: [{ address: "10.0.0.6" }] } }, expected: "BAD_WILDCARD" })],
-			["an unknown view is refused BAD_VIEW", () => ({ zone: twoView, rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "nope", records: [{ address: "10.0.0.7" }] } }, expected: "BAD_VIEW" })],
+			["a tag that is not a view name is refused BAD_VIEW (ZR-1 — the grammar views' names.mjs defines; an unknown-but-valid tag compiles, CLDMV/digby#64)", () => ({ zone: twoView, rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "Nope", records: [{ address: "10.0.0.7" }] } }, expected: "BAD_VIEW" })],
 			["a negative ttl is refused BAD_TTL", () => ({ zone: zoneRow(), rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "t.example.", type: TYPE.A, ttl: -3, records: [{ address: "10.0.0.8" }] } }, expected: "BAD_TTL" })],
 			["a normal wildcard one label below its owner is accepted", () => ({ zone: zoneRow(), rows: [NSROW()], mutation: { op: "create", fields: { zone: "example.", name: "*.deep.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, expected: null })],
 			["an rrset into a forward zone is refused KIND_HAS_NO_DATA", () => ({ zone: forwardZone, rows: [], mutation: { op: "create", fields: { zone: "f.example.", name: "gw.f.example.", type: TYPE.A, records: [{ address: "10.0.0.9" }] } }, expected: "KIND_HAS_NO_DATA" })],
@@ -804,19 +802,19 @@ describe("the pass's serial/fingerprint write skips the preview (the r3 review's
 });
 
 describe("a zone write is previewed whatever `disabled` says (the r3 review's S-new-2)", () => {
-	it("RED — dropping a view stored rrsets are tagged with is refused on a DISABLED zone too (R1a)", () => {
-		const z = zoneRow({ views: ["lan", "tail"], disabled: true });
+	it("RED — a kind change to forward with rrsets stored is refused on a DISABLED zone too (R1a)", () => {
+		const z = zoneRow({ disabled: true });
 		expectRefusal(
-			() => validateZoneWrite({ op: "update", fields: { views: ["lan"] } }, z, by(), store([z], [rrsetRow({ view: "tail" }), rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])),
-			ZoneErrorCode.BAD_VIEW
+			() => validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["10.0.0.53"] }, soa: null } }, z, by(), store([z], [rrsetRow(), rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])),
+			ZoneErrorCode.KIND_HAS_NO_DATA
 		);
 	});
 
-	it("the same drop on the ENABLED zone is refused (R1b — the states differ in nothing)", () => {
-		const z = zoneRow({ views: ["lan", "tail"] });
+	it("the same change on the ENABLED zone is refused (R1b — the states differ in nothing)", () => {
+		const z = zoneRow();
 		expectRefusal(
-			() => validateZoneWrite({ op: "update", fields: { views: ["lan"] } }, z, by(), store([z], [rrsetRow({ view: "tail" }), rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])),
-			ZoneErrorCode.BAD_VIEW
+			() => validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["10.0.0.53"] }, soa: null } }, z, by(), store([z], [rrsetRow(), rrsetRow({ id: "ns", name: "example.", type: TYPE.NS, records: [{ address: "10.9.9.1" }] })])),
+			ZoneErrorCode.KIND_HAS_NO_DATA
 		);
 	});
 });

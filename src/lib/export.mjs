@@ -98,10 +98,11 @@ export function exportZone(zone, rrsets) {
  * equals the effective default) and the group's comment on its first line.
  *
  * @param {object} snapshot - a compiled snapshot (docs/snapshot.md), not disabled
- * @param {{ view?: string }} [options] - which view to export; defaults to the snapshot's only view, or the implicit
- *   "all" view of a viewless zone; a multi-view snapshot must name one
+ * @param {{ view?: string }} [options] - which variant to export; no view gives the `all` variant, and a view the
+ *   snapshot carries no variant for falls back to `all` too (CLDMV/digby#64 — an export is per variant, never a
+ *   refusal for a view the rrsets carry no tag for)
  * @returns {string} the master file, with a trailing newline
- * @throws {import("./errors.mjs").ZoneError} BAD_ZONE for a disabled snapshot, a missing SOA, an unresolved view, an
+ * @throws {import("./errors.mjs").ZoneError} BAD_ZONE for a disabled snapshot, a missing SOA, an
  *   unparseable zone or node-key name, or rdata the formatter refuses (the wire failure underneath as `cause`)
  */
 export function exportSnapshot(snapshot, { view } = {}) {
@@ -118,20 +119,18 @@ export function exportSnapshot(snapshot, { view } = {}) {
 		refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${snapshot.zone}" carries no soa rdata`, { zone: snapshot.zone });
 	}
 
-	const views = snapshot.views ?? {};
-	const names = Object.keys(views);
-	const chosen = view ?? (names.length === 1 ? names[0] : names.includes("all") ? "all" : null);
-	if (chosen === null) {
-		refuse(ZoneErrorCode.BAD_ZONE, `zone "${snapshot.zone}" has ${names.length} views (${names.join(", ")}); pass the view to export`, {
-			zone: snapshot.zone
-		});
-	}
-	if (!views[chosen]) {
-		refuse(ZoneErrorCode.BAD_ZONE, `view "${view}" is not in the snapshot; its views are ${names.join(", ")}`, { zone: snapshot.zone, view: chosen });
+	// CLDMV/digby#64: the variants replace the views map, and an export never refuses for a view — no view gives the
+	// `all` variant (every zone compiles one), and a view whose tag no rrset carries falls back to `all` too (the
+	// server's `variants[V] ?? variants.all` rule). `all` itself is always built; a snapshot without it is malformed.
+	const variants = snapshot.variants ?? {};
+	const requested = typeof view === "string" && view.length > 0 ? view : "all";
+	const chosen = variants[requested] ? requested : "all";
+	if (!variants[chosen]) {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone "${snapshot.zone}" compiles to no variants`, { zone: snapshot.zone });
 	}
 
 	const originLabels = wireParseName(ZoneErrorCode.BAD_ZONE, `zone name "${snapshot.zone}" does not parse as an absolute name`, { zone: snapshot.zone }, snapshot.zone);
-	const nodes = views[chosen].nodes ?? {};
+	const nodes = variants[chosen].nodes ?? {};
 	const def = snapshot.defaultTtl;
 	const lines = [`$ORIGIN ${snapshot.zone}`];
 	if (typeof def === "number" && def !== snapshot.soa.records[0].minimum) lines.push(`$TTL ${def}`);

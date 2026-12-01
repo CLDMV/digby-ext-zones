@@ -80,7 +80,7 @@ describe("the persisted compile pass", () => {
 		expect(s.applied[0].fields.serial).toBe(2026112501);
 		// The fingerprint is the sha-256 DIGEST (the r3 review's M6): 64 hex characters whatever the zone holds.
 		expect(s.applied[0].fields.fingerprint).toMatch(/^[0-9a-f]{64}$/);
-		expect(snapshots.get("example.").views.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([{ ns: "ns1.example." }]);
+		expect(snapshots.get("example.").variants.all.nodes["example."].rrsets[TYPE.NS].records).toEqual([{ ns: "ns1.example." }]);
 	});
 
 	it("an unchanged content keeps the serial: the second run writes nothing", async () => {
@@ -294,7 +294,7 @@ describe("a removed zone's snapshot and orphans (the r2 review's S7)", () => {
 
 	it("the lib snapshot store's sweep drops a removed zone's snapshot (the r2 review's S7)", async () => {
 		clearSnapshots();
-		setSnapshot("example.", { serial: 1, views: {} });
+		setSnapshot("example.", { serial: 1, variants: {} });
 		const s = fakeStore({ zones: [], rrsets: [rrsetRow()] });
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW } }); // default snapshots: the lib state
 		expect(out).toEqual([]); // no zone records left
@@ -324,7 +324,7 @@ describe("the tick compiles only the dirty zones (the r3 review's M7.6)", () => 
 		const s = fakeStore({ zones: [zoneRow(), zoneRow({ id: "z2", name: "gone.", disabled: true, serial: 7 })], rrsets: [rrsetRow(), rrsetRow({ id: "r2", zone: "gone.", name: "gw.gone.", type: TYPE.A, records: [{ address: "10.0.0.1" }] })] });
 		const snapshots = new Map();
 		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) } });
-		snapshots.set("gone.", { serial: 1, views: {} }); // a snapshot a previous boot held for the removed zone
+		snapshots.set("gone.", { serial: 1, variants: {} }); // a snapshot a previous boot held for the removed zone
 		s.zones.splice(1); // the gone. zone record was tombstoned; its rrset stayed
 		const { lines, log } = collectingLog();
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (name) => snapshots.delete(name) }, log, zones: ["gone."] });

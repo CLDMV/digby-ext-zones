@@ -60,7 +60,6 @@ export const ZoneErrorCode = Object.freeze({
 	ZONE_NOT_FOUND: "ZONE_NOT_FOUND", // a replace-mode import of a zone that is not stored (field name)
 	IMPORT_TOO_LARGE: "IMPORT_TOO_LARGE", // an import whose merged file carries more rrsets than the cap (field text; the cap lifts with digby#58)
 	IMPORT_REFUSED: "IMPORT_REFUSED", // the import's pre-check found refusals, or a write did not land — wrapped with the item's owner, type and line (fields owner, type, line, rule)
-	VIEW_REQUIRED: "VIEW_REQUIRED", // an export that needs a view: the zone carries several and none was named (field view)
 	NOT_COMPILED: "NOT_COMPILED", // an export with no compiled snapshot — run self.zones.recompile (field name)
 	ZONE_DISABLED: "ZONE_DISABLED", // an export of a disabled zone — it serves nothing (field disabled)
 	// The check's warnings (lib/check.mjs) — never refusals: an import carries them as warnings, the check leaf reports them beside its errors
