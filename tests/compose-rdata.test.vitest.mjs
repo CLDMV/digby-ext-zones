@@ -146,9 +146,9 @@ describe("T1 — the stored form is canonical presentation strings (sqlite)", ()
 
 	it("compiles the stored strings into the snapshot the reader's parse holds (the served-path parse)", async () => {
 		const got = await t.api.zones.get("rdata.example.com.");
-		const snap = await t.api.zones.compile({ name: "rdata.example.com.", kind: "primary", soa: got.soa, defaultTtl: got.defaultTtl, views: got.views ?? [] }, got.rrsets, null, {});
+		const snap = await t.api.zones.compile({ name: "rdata.example.com.", kind: "primary", soa: got.soa, defaultTtl: got.defaultTtl }, got.rrsets, null, {});
 		const expected = expectedRrsets();
-		for (const [key, node] of Object.entries(snap.views.all.nodes)) {
+		for (const [key, node] of Object.entries(snap.variants.all.nodes)) {
 			for (const [typeText, rrset] of Object.entries(node.rrsets)) {
 				const type = Number(typeText);
 				if (type === TYPE.SOA) continue; // the SOA rides the zone value
@@ -237,7 +237,7 @@ describe("T3 — value form and text form store the same strings, and compile to
 
 	it("a zone compiled from strings carries the same fingerprint as the same zone compiled from values", async () => {
 		const got = await t.api.zones.get("forms.example.com.");
-		const zoneValue = { name: got.name, kind: got.kind, views: got.views ?? [], soa: got.soa, defaultTtl: got.defaultTtl };
+		const zoneValue = { name: got.name, kind: got.kind, soa: got.soa, defaultTtl: got.defaultTtl };
 		const asValues = got.rrsets.map((row) => ({ ...row, records: row.records.map((s) => parseRdata(row.type, s)) }));
 		const fromStrings = await t.api.zones.compile(zoneValue, got.rrsets, null, {});
 		const fromValues = await t.api.zones.compile(zoneValue, asValues, null, {});

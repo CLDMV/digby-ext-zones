@@ -170,7 +170,8 @@ describe("the modes", () => {
 		const [zoneWrite, first, second] = store.applied;
 		expect(zoneWrite.recordType).toBe("zone");
 		expect(zoneWrite.op).toBe("create");
-		expect(zoneWrite.fields).toMatchObject({ name: "bulk.example.com.", kind: "primary", views: [], defaultTtl: 300 });
+		expect(zoneWrite.fields).toMatchObject({ name: "bulk.example.com.", kind: "primary", defaultTtl: 300 });
+		expect(zoneWrite.fields.views).toBeUndefined();
 		expect(zoneWrite.fields.soa.serial).toBe(1); // R4: the soa is stored exactly as parsed, serial included
 		expect(zoneWrite.fields.serial).toBeUndefined(); // the zone record's serial is server-written; the file's is not imported
 		expect(first.recordType).toBe("rrset");
@@ -348,12 +349,12 @@ describe("the replace diff (R6)", () => {
 		expect(out2.plan.zone).toBe("noop");
 	});
 
-	it("the views option updates the stored zone's views when given and different", async () => {
+	it("a stray `views` option does nothing — the option is gone, no view list is ever written (CLDMV/digby#64)", async () => {
 		const store = fakeStore();
 		await importZoneFile(BASE, {}, store);
 		const out = await importZoneFile(BASE, { mode: "replace", views: ["office"] }, store);
-		expect(out.plan.zone).toBe("update");
-		expect(store.zones[0].views).toEqual(["office"]);
+		expect(out.plan.zone).toBe("noop"); // the soa and defaultTtl match; the views option is not read
+		expect(store.zones[0].views).toBeUndefined();
 	});
 });
 
@@ -399,7 +400,8 @@ describe("the pre-check (R1)", () => {
 	it("a dryRun of a clean file returns an ok check and still writes nothing", async () => {
 		const store = fakeStore();
 		const out = await importZoneFile(BASE, { dryRun: true }, store);
-		expect(out.check).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [] });
+		// The check report now carries the private-range warnings (the setting defaults empty: NO_PRIVATE_RANGES) and the visibility report (§10.5, §15.2).
+		expect(out.check).toMatchObject({ zone: "example.com.", ok: true, errors: [], warnings: [expect.objectContaining({ code: "NO_PRIVATE_RANGES" })], visibility: { setting: "local", effective: "all", reason: "AUTO_HAS_PUBLIC" } });
 		expect(store.applied).toEqual([]);
 	});
 

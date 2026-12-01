@@ -29,6 +29,7 @@
  */
 
 import { compileZone, foldKey } from "./compiler.mjs";
+import { parsePrivateRanges } from "./private.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { zoneValueOf } from "./records.mjs";
 import { snapshotOf, setSnapshot, snapshotNames, dropSnapshot } from "./state.mjs";
@@ -112,14 +113,18 @@ let _queue = Promise.resolve();
  *   forget?: (name: string) => void }} [opts.snapshots] - the snapshot store (default: the lib state); `names` and
  *   `forget` turn on the deleted-zone snapshot sweep (the r2 review's S7)
  * @param {(message: string) => void} [opts.log] - the operational-line sink (default: console.warn)
+ * @param {(name: string) => Promise<unknown>} [opts.readSetting] - the captured own-settings read (the root leaf
+ *   hands `context.storage.settings.get` captured at activate — the jobs are not wrapped in `lockCaller`, so
+ *   `self.host.settings.get` must not be used there, §10.8): the pass reads `privateRanges` at its start, a
+ *   rejected read faulting the pass
  * @param {string[]} [opts.zones] - the zones to compile, by name or folded key (the tick's dirty-zones pass, the r3
  *   review's M7.6): only these zone records are compiled, and the removed-zone sweep covers only these keys. Default
  *   (and the boot compile and `recompile`): every stored zone — the full pass stays the authority.
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
  *   one entry per zone record, in store order
  */
-export async function compileAll({ query, apply, find, options = {}, snapshots = libSnapshots, log = defaultLog, zones } = {}) {
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, log, zones });
+export async function compileAll({ query, apply, find, options = {}, snapshots = libSnapshots, log = defaultLog, zones, readSetting } = {}) {
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, log, zones, readSetting });
 	// The previous pass's failure must not poison the queue: the next pass runs whatever happened to the last one.
 	// catch-exempt: the queue chain — the pass reference is the queue's own runner; its body is compileAllOnce, whose catches are checked
 	const gated = _queue.then(run, run);
@@ -136,8 +141,20 @@ export async function compileAll({ query, apply, find, options = {}, snapshots =
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, log, zones }) {
+async function compileAllOnce({ query, apply, find, options, snapshots, log, zones, readSetting }) {
 	const zoneRows = await query("zone");
+	// THE PRIVATE-RANGE READ (CLDMV/digby#64 §10.8): at the start of every pass, through the captured own-settings
+	// read. A rejected read is a fault — the throw rejects the pass, the tick keeps everything dirty and retries
+	// with the backoff. The table's warnings are the pass's to report: an entry that does not parse is skipped with
+	// BAD_PRIVATE_RANGE, an empty table is NO_PRIVATE_RANGES (§15.2).
+	let privateTable = [];
+	if (typeof readSetting === "function") {
+		// The schema default is the CALLER's to apply (rummage resolves stored → app-pinned default → null): the pass
+		// applies its own `[]`, so an unpinned, unstored setting is the empty table — never NOT_A_LIST (MF3).
+		const parsed = parsePrivateRanges((await readSetting("privateRanges")) ?? []);
+		for (const warning of parsed.warnings) log(`the private-range table: ${warning.code}${warning.reason ? ` (${warning.reason})` : ""}: ${warning.message}`);
+		privateTable = parsed.table;
+	}
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
 	const only = Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
@@ -184,7 +201,15 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 					? { serial: zone.soa.serial }
 					: null);
 		try {
-			const snap = compileZone(zoneValueOf(zone), mine, previous, options);
+			const snap = compileZone(zoneValueOf(zone), mine, previous, { ...options, privateTable });
+			// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
+			// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
+			// (the in-memory previous is gone; the persisted stub carries none).
+			if (snap.visibility) {
+				const before = previous && typeof previous === "object" ? previous.visibility?.effective ?? null : null;
+				if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
+				else if (before !== snap.visibility.effective) log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
+			}
 			// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled
 			// zone's content is the empty one). A snapshot that carries no serial changes only by its fingerprint,
 			// and its write carries none either — the pass never writes a serial for one.

@@ -27,7 +27,7 @@ import { toIoAnswer } from "../../../lib/records.mjs";
 
 /**
  * @param {string} text - the master file
- * @param {{ name?: string, views?: string[], mode?: "create"|"replace", dryRun?: boolean }} [options]
+ * @param {{ name?: string, mode?: "create"|"replace", dryRun?: boolean }} [options]
  * @returns {Promise<{ zone: string, mode: string, dryRun: boolean, fileSerial: number|null, plan: { zone: string, create: number, update: number, remove: number, unchanged: number, sourced: number }, warnings: Array<object>, check?: object }>}
  *   the import's result; `check` rides only a dryRun
  */
@@ -45,8 +45,9 @@ export default async function file(text, options = {}) {
 	if (opts.name !== undefined && (typeof opts.name !== "string" || opts.name.length === 0)) {
 		throw answer("invalid-request", "name is the zone the file states", { field: "name" });
 	}
-	if (opts.views !== undefined && opts.views !== null && !Array.isArray(opts.views)) {
-		throw answer("invalid-request", "views is an array of view names", { field: "views" });
+	if (opts.views !== undefined) {
+		// The option is gone (CLDMV/digby#64): a stale caller is refused, not silently ignored.
+		throw answer("invalid-request", "views is gone — every zone exists in every view", { field: "views" });
 	}
 	try {
 		return await importZoneFile(text, opts, {

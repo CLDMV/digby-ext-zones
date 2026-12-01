@@ -27,8 +27,8 @@ import { toIoAnswer } from "../../../lib/records.mjs";
 
 /**
  * @param {string} name - the zone's name
- * @param {{ view?: string }} [options] - the view to export; defaults to the zone's only view, or `"all"` for a
- *   viewless zone — several views and no view refuses `VIEW_REQUIRED`
+ * @param {{ view?: string }} [options] - the variant to export; no view gives the `all` variant, and a view whose
+ *   tag no rrset carries falls back to `all` too (CLDMV/digby#64 — `VIEW_REQUIRED` is gone)
  * @returns {Promise<string|null>} the master file, with a trailing newline; null when the zone is not stored
  */
 export default async function file(name, options = {}) {
@@ -62,18 +62,13 @@ async function exportFile(name, view) {
 	if (!snapshot) {
 		refuse(ZoneErrorCode.NOT_COMPILED, `zone "${zone.name}" has no compiled snapshot yet — run self.zones.recompile`, { zone: zone.name, field: "name" });
 	}
-	const views = Object.keys(snapshot.views ?? {});
-	let chosen = view ?? null;
-	if (chosen === null) {
-		// A viewless zone's snapshot has exactly one entry (the implicit "all"); a zone with several views — one of
-		// them literally NAMED "all" among them — is still several: it refuses VIEW_REQUIRED like any other (M1).
-		if (views.length === 1) chosen = views[0];
-		else {
-			refuse(ZoneErrorCode.VIEW_REQUIRED, `zone "${zone.name}" has ${views.length} views (${views.join(", ")}); pass the view to export`, { zone: zone.name, field: "view" });
-		}
-	}
-	if (!views.includes(chosen)) {
-		refuse(ZoneErrorCode.BAD_VIEW, `view "${chosen}" is not one of zone "${zone.name}"'s views (${views.join(", ")})`, { zone: zone.name, view: chosen, field: "view" });
+	// CLDMV/digby#64: no view gives the `all` variant (every zone compiles one), and a view whose tag no rrset
+	// carries falls back to `all` too — the server's `variants[V] ?? variants.all` rule, never a refusal.
+	const variants = Object.keys(snapshot.variants ?? {});
+	const requested = view ?? "all";
+	const chosen = variants.includes(requested) ? requested : "all";
+	if (!variants.includes(chosen)) {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone "${zone.name}" compiles to no variants`, { zone: zone.name });
 	}
 	return exportSnapshot(snapshot, { view: chosen });
 }

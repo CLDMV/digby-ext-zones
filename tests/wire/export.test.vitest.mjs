@@ -15,8 +15,8 @@
 /**
  * @fileoverview Tests for the master-file exporter (`src/lib/export.mjs`): zone + rrset values and compiled snapshots back
  * to RFC 1035 master-file text that the reader parses back. The round-trip is the oracle — `parseZoneFile(exportZone(...))`
- * deep-equals the input values, and `compileZone` over the re-parsed snapshot text reproduces the original snapshot's views
- * with the serial standing still. The minimal-faithful forms ($TTL, TTL omission, relative owners) are asserted on the text.
+ * deep-equals the input values, and `compileZone` over the re-parsed snapshot text reproduces the original snapshot's
+ * variants with the serial standing still. The minimal-faithful forms ($TTL, TTL omission, relative owners) are asserted on the text.
  */
 
 // The REAL wire, captured into the seam before anything else evaluates (see tests/helpers/real-wire.mjs).
@@ -55,7 +55,7 @@ function zoneError(fn, code, ctx = {}) {
 }
 
 /**
- * An rrset value in the homelab.cldmv.net fixture zone, mirroring the reader's output shape.
+ * An rrset value in the example.com. fixture zone, mirroring the reader's output shape.
  * @param {string} name
  * @param {number} type
  * @param {object[]} records
@@ -63,46 +63,44 @@ function zoneError(fn, code, ctx = {}) {
  * @returns {object}
  */
 function rr(name, type, records, over = {}) {
-	return { zone: over.zone ?? "homelab.cldmv.net.", name, type, view: over.view ?? null, ttl: over.ttl !== undefined ? over.ttl : 3600, records, comment: over.comment ?? null, source: over.source ?? "manual" };
+	return { zone: over.zone ?? "example.com.", name, type, view: over.view ?? null, ttl: over.ttl !== undefined ? over.ttl : 3600, records, comment: over.comment ?? null, source: over.source ?? "manual" };
 }
 
-const HOMELAB_ZONE = {
-	name: "homelab.cldmv.net.",
+const EXAMPLE_ZONE = {
+	name: "example.com.",
 	kind: "primary",
-	views: [],
-	soa: { mname: "ns1.homelab.cldmv.net.", rname: "admin.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
+	soa: { mname: "ns1.example.com.", rname: "admin.example.com.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
 	defaultTtl: 3600
 };
 
-/** The reader's homelab fixture, as parsed rrset values (the reader test's expected output, verbatim). */
-const HOMELAB_RRSETS = [
-	rr("homelab.cldmv.net.", TYPE.NS, [{ target: "ns1.homelab.cldmv.net." }, { target: "ns2.cldmv.net." }], { comment: "the primary" }),
-	rr("ns1.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.2" }]),
-	rr("ns2.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.3" }]),
-	rr("homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.1" }]),
-	rr("homelab.cldmv.net.", TYPE.AAAA, [{ address: "fd00:10::1" }]),
-	rr("www.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.1" }, { address: "192.168.10.11" }], { ttl: 300 }),
-	rr("homelab.cldmv.net.", TYPE.MX, [
-		{ preference: 10, exchange: "mail.homelab.cldmv.net." },
+/** The reader's example.com. fixture, as parsed rrset values (the reader test's expected output, verbatim). */
+const EXAMPLE_RRSETS = [
+	rr("example.com.", TYPE.NS, [{ target: "ns1.example.com." }, { target: "ns2.example.com." }], { comment: "the primary" }),
+	rr("ns1.example.com.", TYPE.A, [{ address: "192.0.2.2" }]),
+	rr("ns2.example.com.", TYPE.A, [{ address: "192.0.2.3" }]),
+	rr("example.com.", TYPE.A, [{ address: "192.0.2.1" }]),
+	rr("example.com.", TYPE.AAAA, [{ address: "2001:db8::1" }]),
+	rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }, { address: "192.0.2.11" }], { ttl: 300 }),
+	rr("example.com.", TYPE.MX, [
+		{ preference: 10, exchange: "mail.example.com." },
 		{ preference: 20, exchange: "mail.cldmv.net." }
 	]),
-	rr("mail.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.25" }], { comment: "the mail host" }),
-	rr("mail.homelab.cldmv.net.", TYPE.TXT, [{ strings: [enc("v=spf1 mx -all")] }]),
-	rr("_dmarc.homelab.cldmv.net.", TYPE.TXT, [{ strings: [enc("v=DMARC1; p=none"), enc("rua=mailto:dmarc@cldmv.net")] }]),
-	rr("gw.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.254" }], { ttl: 1800 }),
-	rr("router\\.point.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.9" }]),
-	rr("helper.homelab.cldmv.net.", TYPE.CNAME, [{ target: "www.homelab.cldmv.net." }]),
-	rr("lab.homelab.cldmv.net.", TYPE.NS, [{ target: "ns1.lab.homelab.cldmv.net." }]),
-	rr("ns1.lab.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.20" }]),
-	rr("*.dev.homelab.cldmv.net.", TYPE.A, [{ address: "192.168.10.40" }]),
-	rr("10.10.168.192.in-addr.arpa.", TYPE.PTR, [{ target: "ns1.homelab.cldmv.net." }]),
+	rr("mail.example.com.", TYPE.A, [{ address: "192.0.2.25" }], { comment: "the mail host" }),
+	rr("mail.example.com.", TYPE.TXT, [{ strings: [enc("v=spf1 mx -all")] }]),
+	rr("_dmarc.example.com.", TYPE.TXT, [{ strings: [enc("v=DMARC1; p=none"), enc("rua=mailto:dmarc@example.com")] }]),
+	rr("gw.example.com.", TYPE.A, [{ address: "192.0.2.254" }], { ttl: 1800 }),
+	rr("router\\.point.example.com.", TYPE.A, [{ address: "192.0.2.9" }]),
+	rr("helper.example.com.", TYPE.CNAME, [{ target: "www.example.com." }]),
+	rr("lab.example.com.", TYPE.NS, [{ target: "ns1.lab.example.com." }]),
+	rr("ns1.lab.example.com.", TYPE.A, [{ address: "192.0.2.20" }]),
+	rr("*.dev.example.com.", TYPE.A, [{ address: "192.0.2.40" }]),
+	rr("10.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "ns1.example.com." }]),
 	rr("10.11.168.192.in-addr.arpa.", TYPE.PTR, [{ target: "mail.cldmv.net." }])
 ];
 
 const QUACK_ZONE = {
 	name: "quack.shellback.net.",
 	kind: "primary",
-	views: [],
 	soa: { mname: "ns.quack.shellback.net.", rname: "hostmaster.quack.shellback.net.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 300 },
 	defaultTtl: 300
 };
@@ -118,22 +116,22 @@ const QUACK_RRSETS = [
  * @returns {{ zone: object, rrsets: object[] }}
  */
 function reverseZone(name, entries) {
-	const soa = { mname: "ns1.homelab.cldmv.net.", rname: "host.homelab.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 };
+	const soa = { mname: "ns1.example.com.", rname: "host.example.com.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 };
 	return {
-		zone: { name, kind: "primary", views: [], soa, defaultTtl: 3600 },
+		zone: { name, kind: "primary", soa, defaultTtl: 3600 },
 		rrsets: entries.map(([owner, type, records]) => rr(owner, type, records, { zone: name }))
 	};
 }
 
-const REV0 = reverseZone("0.0.10.in-addr.arpa.", [
-	["0.0.10.in-addr.arpa.", TYPE.NS, [{ target: "ns1.homelab.cldmv.net." }]],
-	["1.0.0.10.in-addr.arpa.", TYPE.PTR, [{ target: "gw.homelab.cldmv.net." }]],
-	["2.0.0.10.in-addr.arpa.", TYPE.PTR, [{ target: "app.homelab.cldmv.net." }]]
+const REV0 = reverseZone("2.0.192.in-addr.arpa.", [
+	["2.0.192.in-addr.arpa.", TYPE.NS, [{ target: "ns1.example.com." }]],
+	["1.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "gw.example.com." }]],
+	["2.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "app.example.com." }]]
 ]);
 
-const REV1 = reverseZone("1.0.10.in-addr.arpa.", [
-	["1.0.10.in-addr.arpa.", TYPE.NS, [{ target: "ns1.homelab.cldmv.net." }]],
-	["1.0.1.10.in-addr.arpa.", TYPE.PTR, [{ target: "upstairs.homelab.cldmv.net." }]]
+const REV1 = reverseZone("100.51.198.in-addr.arpa.", [
+	["100.51.198.in-addr.arpa.", TYPE.NS, [{ target: "ns1.example.com." }]],
+	["1.100.51.198.in-addr.arpa.", TYPE.PTR, [{ target: "upstairs.example.com." }]]
 ]);
 
 // ---------------------------------------------------------------------------
@@ -141,7 +139,7 @@ const REV1 = reverseZone("1.0.10.in-addr.arpa.", [
 // ---------------------------------------------------------------------------
 
 /**
- * A homelab.cldmv.net zone value for the snapshot fixtures. The SOA's serial is 2026112201 — the serial the first
+ * An example.com. zone value for the snapshot fixtures. The SOA's serial is 2026112201 — the serial the first
  * `date`-policy compile yields for the pinned day — so the snapshot's serial and its SOA rdata's serial agree and the
  * exported text round-trips with the serial standing still.
  * @param {object} [over]
@@ -149,10 +147,9 @@ const REV1 = reverseZone("1.0.10.in-addr.arpa.", [
  */
 function snapshotZone(over = {}) {
 	return {
-		name: "homelab.cldmv.net.",
+		name: "example.com.",
 		kind: "primary",
-		views: ["lan", "tailnet"],
-		soa: { mname: "ns1.homelab.cldmv.net.", rname: "host.homelab.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
+		soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
 		serialPolicy: "date",
 		defaultTtl: 3600,
 		disabled: false,
@@ -164,20 +161,20 @@ const NS = (target) => ({ target });
 const A = (address) => ({ address });
 
 const SNAPSHOT_RRSETS = [
-	rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net."), NS("ns2.cldmv.net.")], { ttl: 86400 }),
-	rr("gw.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { ttl: null }),
-	rr("app.homelab.cldmv.net.", TYPE.A, [A("10.0.0.2")], { ttl: 300, comment: "app box", view: "lan" }),
-	rr("sub.homelab.cldmv.net.", TYPE.NS, [NS("ns1.sub.homelab.cldmv.net.")], { ttl: 86400 }),
-	rr("sub.homelab.cldmv.net.", TYPE.A, [A("10.0.0.250")]),
-	rr("ns1.sub.homelab.cldmv.net.", TYPE.A, [A("10.0.0.53")], { ttl: 86400 }),
-	rr("*.labs.homelab.cldmv.net.", TYPE.A, [A("10.0.0.100")]),
-	rr("deep.labs.homelab.cldmv.net.", TYPE.A, [A("10.0.0.101")])
+	rr("example.com.", TYPE.NS, [NS("ns1.example.com."), NS("ns2.example.com.")], { ttl: 86400 }),
+	rr("gw.example.com.", TYPE.A, [A("192.0.2.1")], { ttl: null }),
+	rr("app.example.com.", TYPE.A, [A("192.0.2.2")], { ttl: 300, comment: "app box", view: "lan" }),
+	rr("sub.example.com.", TYPE.NS, [NS("ns1.sub.example.com.")], { ttl: 86400 }),
+	rr("sub.example.com.", TYPE.A, [A("192.0.2.250")]),
+	rr("ns1.sub.example.com.", TYPE.A, [A("192.0.2.53")], { ttl: 86400 }),
+	rr("*.labs.example.com.", TYPE.A, [A("192.0.2.100")]),
+	rr("deep.labs.example.com.", TYPE.A, [A("192.0.2.101")])
 ];
 
-/** The compiled two-view snapshot, serial and SOA rdata aligned on 2026112201. */
+/** The compiled snapshot — the all variant plus the lan one (the tagged rrset), serial and SOA rdata aligned on 2026112201. */
 const SNAPSHOT = compileZone(snapshotZone(), SNAPSHOT_RRSETS, null, { now: NOW });
 
-/** The snapshot rrsets with the lan-tagged record dropped — the input for the viewless fixtures (a viewless zone refuses view tags). */
+/** The snapshot rrsets with the lan-tagged record dropped — the input for the single-variant fixtures. */
 const VIEWLESS_RRSETS = SNAPSHOT_RRSETS.filter((r) => r.view === null);
 
 // ---------------------------------------------------------------------------
@@ -185,11 +182,11 @@ const VIEWLESS_RRSETS = SNAPSHOT_RRSETS.filter((r) => r.view === null);
 // ---------------------------------------------------------------------------
 
 describe("exportZone → parseZoneFile round-trips", () => {
-	it("reproduces the homelab.cldmv.net fixture exactly (zone and rrsets)", () => {
-		const text = exportZone(HOMELAB_ZONE, HOMELAB_RRSETS);
+	it("reproduces the example.com. fixture exactly (zone and rrsets)", () => {
+		const text = exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS);
 		const back = parseZoneFile(text);
-		expect(back.zone).toEqual(HOMELAB_ZONE);
-		expect(back.rrsets).toEqual(HOMELAB_RRSETS);
+		expect(back.zone).toEqual(EXAMPLE_ZONE);
+		expect(back.rrsets).toEqual(EXAMPLE_RRSETS);
 	});
 
 	it("reproduces the empty quack.shellback.net (SOA and NS only)", () => {
@@ -208,30 +205,30 @@ describe("exportZone → parseZoneFile round-trips", () => {
 
 	it("preserves comments on the group's first line through the round-trip", () => {
 		const rrsets = [
-			rr("homelab.cldmv.net.", TYPE.NS, [NS("ns1.homelab.cldmv.net.")]),
-			rr("a.homelab.cldmv.net.", TYPE.A, [A("10.0.0.1")], { comment: "the first" }),
-			rr("b.homelab.cldmv.net.", TYPE.TXT, [{ strings: [enc("note")] }], { comment: "spelled ; carefully" })
+			rr("example.com.", TYPE.NS, [NS("ns1.example.com.")]),
+			rr("a.example.com.", TYPE.A, [A("192.0.2.1")], { comment: "the first" }),
+			rr("b.example.com.", TYPE.TXT, [{ strings: [enc("note")] }], { comment: "spelled ; carefully" })
 		];
-		const back = parseZoneFile(exportZone(HOMELAB_ZONE, rrsets));
+		const back = parseZoneFile(exportZone(EXAMPLE_ZONE, rrsets));
 		expect(back.rrsets.map((r) => r.comment)).toEqual([null, "the first", "spelled ; carefully"]);
 	});
 });
 
 describe("minimal-faithful forms", () => {
 	it("emits $ORIGIN once, $TTL when the default differs from the SOA minimum, and the SOA first with an explicit TTL", () => {
-		const lines = exportZone(HOMELAB_ZONE, HOMELAB_RRSETS).split("\n");
-		expect(lines[0]).toBe("$ORIGIN homelab.cldmv.net.");
+		const lines = exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS).split("\n");
+		expect(lines[0]).toBe("$ORIGIN example.com.");
 		expect(lines[1]).toBe("$TTL 3600");
-		expect(lines[2]).toBe("@ 3600 SOA ns1.homelab.cldmv.net. admin.cldmv.net. 2026112201 7200 900 1209600 86400");
-		expect(lines[3]).toBe("@ NS ns1.homelab.cldmv.net. ; the primary");
-		expect(lines[4]).toBe("@ NS ns2.cldmv.net.");
+		expect(lines[2]).toBe("@ 3600 SOA ns1.example.com. admin.example.com. 2026112201 7200 900 1209600 86400");
+		expect(lines[3]).toBe("@ NS ns1.example.com. ; the primary");
+		expect(lines[4]).toBe("@ NS ns2.example.com.");
 	});
 
 	it("omits a record's TTL when it equals the zone default, and keeps it when it differs", () => {
-		const lines = new Set(exportZone(HOMELAB_ZONE, HOMELAB_RRSETS).split("\n"));
-		expect(lines.has("ns1 A 192.168.10.2")).toBe(true); // 3600 = defaultTtl: no ttl token
-		expect(lines.has("www 300 A 192.168.10.1")).toBe(true); // 300: explicit
-		expect(lines.has("gw 1800 A 192.168.10.254")).toBe(true); // 1800 (30m): explicit
+		const lines = new Set(exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS).split("\n"));
+		expect(lines.has("ns1 A 192.0.2.2")).toBe(true); // 3600 = defaultTtl: no ttl token
+		expect(lines.has("www 300 A 192.0.2.1")).toBe(true); // 300: explicit
+		expect(lines.has("gw 1800 A 192.0.2.254")).toBe(true); // 1800 (30m): explicit
 	});
 
 	it("emits no $TTL when the default equals the SOA minimum (the reader derives it), and the round-trip still holds", () => {
@@ -247,19 +244,19 @@ describe("minimal-faithful forms", () => {
 	});
 
 	it("emits relative owners: @ for the apex, the prefix form below it, escapes intact; absolute elsewhere", () => {
-		const lines = new Set(exportZone(HOMELAB_ZONE, HOMELAB_RRSETS).split("\n"));
-		expect(lines.has("@ A 192.168.10.1")).toBe(true); // apex owner
-		expect(lines.has("router\\.point A 192.168.10.9")).toBe(true); // a label holding an escaped dot
-		expect(lines.has("*.dev A 192.168.10.40")).toBe(true); // wildcard prefix
-		expect(lines.has("ns1.lab A 192.168.10.20")).toBe(true); // multi-label prefix
-		expect(lines.has("10.10.168.192.in-addr.arpa. PTR ns1.homelab.cldmv.net.")).toBe(true); // out-of-zone: absolute
+		const lines = new Set(exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS).split("\n"));
+		expect(lines.has("@ A 192.0.2.1")).toBe(true); // apex owner
+		expect(lines.has("router\\.point A 192.0.2.9")).toBe(true); // a label holding an escaped dot
+		expect(lines.has("*.dev A 192.0.2.40")).toBe(true); // wildcard prefix
+		expect(lines.has("ns1.lab A 192.0.2.20")).toBe(true); // multi-label prefix
+		expect(lines.has("10.2.0.192.in-addr.arpa. PTR ns1.example.com.")).toBe(true); // out-of-zone: absolute
 	});
 
 	it("keeps the absolute form when the owner's suffix spelling differs in case from the zone name", () => {
-		const zone = { ...HOMELAB_ZONE };
-		const rrsets = [rr("www.HOMELAB.cldmv.net.", TYPE.A, [A("10.0.0.7")])];
+		const zone = { ...EXAMPLE_ZONE };
+		const rrsets = [rr("www.Example.com.", TYPE.A, [A("192.0.2.7")])];
 		const text = exportZone(zone, rrsets);
-		expect(text.includes("www.HOMELAB.cldmv.net. A 10.0.0.7")).toBe(true);
+		expect(text.includes("www.Example.com. A 192.0.2.7")).toBe(true);
 		const back = parseZoneFile(text);
 		expect(back.rrsets).toEqual(rrsets);
 	});
@@ -267,8 +264,8 @@ describe("minimal-faithful forms", () => {
 
 describe("exportZone refusals", () => {
 	it("refuses an rrset tagged with a view — a master file has no views", () => {
-		const rrsets = [{ ...HOMELAB_RRSETS[1], view: "lan" }];
-		zoneError(() => exportZone(HOMELAB_ZONE, rrsets), ZoneErrorCode.BAD_VIEW, { view: "lan" });
+		const rrsets = [{ ...EXAMPLE_RRSETS[1], view: "lan" }];
+		zoneError(() => exportZone(EXAMPLE_ZONE, rrsets), ZoneErrorCode.BAD_VIEW, { view: "lan" });
 	});
 
 	it("refuses a zone without soa rdata", () => {
@@ -276,13 +273,13 @@ describe("exportZone refusals", () => {
 	});
 
 	it("refuses a non-numeric type, a bad ttl, and an rrset with no records", () => {
-		zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", "A", [A("10.0.0.1")])]), ZoneErrorCode.BAD_RECORD);
-		zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", TYPE.A, [A("10.0.0.1")], { ttl: -1 })]), ZoneErrorCode.BAD_TTL);
-		zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", TYPE.A, [])]), ZoneErrorCode.BAD_RECORD);
+		zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", "A", [A("192.0.2.1")])]), ZoneErrorCode.BAD_RECORD);
+		zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", TYPE.A, [A("192.0.2.1")], { ttl: -1 })]), ZoneErrorCode.BAD_TTL);
+		zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", TYPE.A, [])]), ZoneErrorCode.BAD_RECORD);
 	});
 
 	it("wraps a wire refusal of the rdata formatter in BAD_RECORD, the wire failure underneath as cause", () => {
-		const err = zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", TYPE.A, [{ address: "not-an-ip" }])]), ZoneErrorCode.BAD_RECORD, { owner: "a.x.test." });
+		const err = zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", TYPE.A, [{ address: "not-an-ip" }])]), ZoneErrorCode.BAD_RECORD, { owner: "a.x.test." });
 		expect(isWireError(err.cause)).toBe(true);
 		expect(err.cause.message).toMatch(/not an IPv4 address/);
 		expect(err.message).toMatch(/does not format/);
@@ -298,70 +295,69 @@ describe("exportSnapshot: per-view text", () => {
 		const text = exportSnapshot(SNAPSHOT, { view: "lan" });
 		const lines = text.split("\n");
 		const set = new Set(lines);
-		expect(lines[0]).toBe("$ORIGIN homelab.cldmv.net.");
+		expect(lines[0]).toBe("$ORIGIN example.com.");
 		expect(lines[1]).toBe("$TTL 3600");
-		expect(lines[2]).toBe("@ 3600 SOA ns1.homelab.cldmv.net. host.homelab.cldmv.net. 2026112201 7200 900 1209600 86400");
-		expect(lines[3]).toBe("@ 86400 NS ns1.homelab.cldmv.net.");
-		expect(lines[4]).toBe("@ 86400 NS ns2.cldmv.net.");
-		expect(set.has("app 300 A 10.0.0.2 ; app box")).toBe(true);
-		expect(set.has("gw A 10.0.0.1")).toBe(true); // ttl null on input: the zone default, so no token
-		expect(set.has("sub 86400 NS ns1.sub.homelab.cldmv.net.")).toBe(true); // the delegation's NS
-		expect(set.has("sub A 10.0.0.250")).toBe(true); // glue at the cut name
-		expect(set.has("ns1.sub 86400 A 10.0.0.53")).toBe(true); // glue below the cut
-		expect(set.has("*.labs A 10.0.0.100")).toBe(true);
+		expect(lines[2]).toBe("@ 3600 SOA ns1.example.com. host.example.com. 2026112201 7200 900 1209600 86400");
+		expect(lines[3]).toBe("@ 86400 NS ns1.example.com.");
+		expect(lines[4]).toBe("@ 86400 NS ns2.example.com.");
+		expect(set.has("app 300 A 192.0.2.2 ; app box")).toBe(true);
+		expect(set.has("gw A 192.0.2.1")).toBe(true); // ttl null on input: the zone default, so no token
+		expect(set.has("sub 86400 NS ns1.sub.example.com.")).toBe(true); // the delegation's NS
+		expect(set.has("sub A 192.0.2.250")).toBe(true); // glue at the cut name
+		expect(set.has("ns1.sub 86400 A 192.0.2.53")).toBe(true); // glue below the cut
+		expect(set.has("*.labs A 192.0.2.100")).toBe(true);
 	});
 
 	it("emits nothing for ENT nodes", () => {
 		const text = exportSnapshot(SNAPSHOT, { view: "lan" });
 		expect(text.split("\n").some((l) => l.startsWith("labs"))).toBe(false);
 		const { rrsets } = parseZoneFile(text);
-		expect(rrsets.some((r) => r.name === "labs.homelab.cldmv.net.")).toBe(false);
+		expect(rrsets.some((r) => r.name === "labs.example.com.")).toBe(false);
 	});
 
-	it("exports each view separately, and the views' texts differ where their data differs", () => {
+	it("exports each variant separately, and the variants' texts differ where their data differs", () => {
 		const lan = exportSnapshot(SNAPSHOT, { view: "lan" });
-		const tailnet = exportSnapshot(SNAPSHOT, { view: "tailnet" });
-		expect(lan === tailnet).toBe(false);
-		expect(lan.includes("app 300 A 10.0.0.2")).toBe(true);
-		expect(tailnet.includes("app ")).toBe(false);
+		const all = exportSnapshot(SNAPSHOT, { view: "all" });
+		expect(lan === all).toBe(false);
+		expect(lan.includes("app 300 A 192.0.2.2")).toBe(true);
+		expect(all.includes("app ")).toBe(false);
 	});
 
-	it("defaults to the single implicit view of a viewless zone", () => {
-		const snap = compileZone(snapshotZone({ views: undefined }), VIEWLESS_RRSETS, null, { now: NOW });
+	it("no view gives the all variant (CLDMV/digby#64 — every zone compiles one)", () => {
+		const snap = compileZone(snapshotZone(), VIEWLESS_RRSETS, null, { now: NOW });
 		const text = exportSnapshot(snap); // no view given
 		const lines = new Set(text.split("\n"));
-		expect(lines.has("gw A 10.0.0.1")).toBe(true);
+		expect(lines.has("gw A 192.0.2.1")).toBe(true);
 	});
 
-	it("refuses a multi-view snapshot with no explicit view, an unknown view, and a disabled snapshot", () => {
-		zoneError(() => exportSnapshot(SNAPSHOT), ZoneErrorCode.BAD_ZONE, { zone: "homelab.cldmv.net." });
-		zoneError(() => exportSnapshot(SNAPSHOT, { view: "guest" }), ZoneErrorCode.BAD_ZONE);
+	it("a view whose tag no rrset carries falls back to the all variant — never a refusal (CLDMV/digby#64); a disabled snapshot is still refused", () => {
+		expect(exportSnapshot(SNAPSHOT, { view: "guest" })).toBe(exportSnapshot(SNAPSHOT));
 		const disabled = compileZone(snapshotZone({ disabled: true }), SNAPSHOT_RRSETS, null, { now: NOW });
-		zoneError(() => exportSnapshot(disabled, { view: "lan" }), ZoneErrorCode.BAD_ZONE, { zone: "homelab.cldmv.net." });
+		zoneError(() => exportSnapshot(disabled, { view: "lan" }), ZoneErrorCode.BAD_ZONE, { zone: "example.com." });
 	});
 });
 
 describe("exportSnapshot → parse → compile round-trips", () => {
-	// A per-view export recompiles into a single-view snapshot (the reader yields view-null rrsets; the caller re-tags the
-	// parsed zone with the exported view's name). The compiler counts a view-set change as a content change, so the right
-	// `previous` for a single-view recompile is the original snapshot scoped to that view — same serial, same view's nodes.
-	for (const view of ["lan", "tailnet"]) {
-		it(`recompiles the ${view} view to the same view content with the serial standing still`, () => {
+	// A per-variant export recompiles into the all variant (the reader yields view-null rrsets — the re-parsed zone
+	// carries no tags). The right `previous` for that recompile is the exported variant re-keyed as the all variant —
+	// same serial, same nodes, the content fingerprint's own comparison.
+	for (const view of ["lan", "all"]) {
+		it(`recompiles the ${view} variant's text to the same content with the serial standing still`, () => {
 			const text = exportSnapshot(SNAPSHOT, { view });
 			const { zone, rrsets } = parseZoneFile(text);
-			const previous = { serial: SNAPSHOT.serial, views: { [view]: SNAPSHOT.views[view] } };
-			const back = compileZone({ ...zone, views: [view] }, rrsets, previous, { now: NOW });
+			const previous = { serial: SNAPSHOT.serial, variants: { all: SNAPSHOT.variants[view] } };
+			const back = compileZone(zone, rrsets, previous, { now: NOW });
 			expect(back.serial).toBe(SNAPSHOT.serial);
-			expect(back.views[view]).toEqual(SNAPSHOT.views[view]);
+			expect(back.variants.all).toEqual(SNAPSHOT.variants[view]);
 		});
 	}
 
-	it("keeps the serial still on a viewless zone too", () => {
-		const snap = compileZone(snapshotZone({ views: undefined }), VIEWLESS_RRSETS, null, { now: NOW });
+	it("keeps the serial still on the all variant too", () => {
+		const snap = compileZone(snapshotZone(), VIEWLESS_RRSETS, null, { now: NOW });
 		const { zone, rrsets } = parseZoneFile(exportSnapshot(snap));
 		const back = compileZone(zone, rrsets, snap, { now: NOW });
 		expect(back.serial).toBe(snap.serial);
-		expect(back.views.all).toEqual(snap.views.all);
+		expect(back.variants.all).toEqual(snap.variants.all);
 	});
 
 	it("carries the snapshot's serial in the SOA text even when the zone value's SOA serial is stale — and the recompile no longer bumps for it", () => {
@@ -374,25 +370,25 @@ describe("exportSnapshot → parse → compile round-trips", () => {
 		const text = exportSnapshot(stale, { view: "lan" });
 		expect(text.includes(" 2026112201 7200 900 1209600 86400")).toBe(true);
 		const { zone, rrsets } = parseZoneFile(text);
-		const previous = { serial: stale.serial, views: { lan: stale.views.lan } };
-		const back = compileZone({ ...zone, views: ["lan"] }, rrsets, previous, { now: NOW });
+		const previous = { serial: stale.serial, variants: { all: stale.variants.lan } };
+		const back = compileZone(zone, rrsets, previous, { now: NOW });
 		expect(back.serial).toBe(stale.serial); // the only change is the SOA rdata's serial — out of the fingerprint
-		expect(back.views.lan.nodes["homelab.cldmv.net."].rrsets[TYPE.SOA].records[0].serial).toBe(stale.serial);
+		expect(back.variants.all.nodes["example.com."].rrsets[TYPE.SOA].records[0].serial).toBe(stale.serial);
 	});
 
 	it("exports a sourced rrset's records — source does not round-trip, but the content fingerprint does", () => {
-		const snap = compileZone(snapshotZone(), [...SNAPSHOT_RRSETS, rr("pool.homelab.cldmv.net.", TYPE.A, [A("10.0.0.9")], { source: "machines" })], null, { now: NOW });
+		const snap = compileZone(snapshotZone(), [...SNAPSHOT_RRSETS, rr("pool.example.com.", TYPE.A, [A("192.0.2.9")], { source: "machines" })], null, { now: NOW });
 		const text = exportSnapshot(snap, { view: "lan" });
 		const { zone, rrsets } = parseZoneFile(text);
-		const previous = { serial: snap.serial, views: { lan: snap.views.lan } };
-		const back = compileZone({ ...zone, views: ["lan"] }, rrsets, previous, { now: NOW });
+		const previous = { serial: snap.serial, variants: { all: snap.variants.lan } };
+		const back = compileZone(zone, rrsets, previous, { now: NOW });
 		expect(back.serial).toBe(snap.serial); // the fingerprint (name|type|ttl|records) is unchanged
-		expect(back.views.lan.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A].records).toEqual([A("10.0.0.9")]);
-		expect(back.views.lan.nodes["pool.homelab.cldmv.net."].rrsets[TYPE.A].source).toBe("manual"); // not "machines"
+		expect(back.variants.all.nodes["pool.example.com."].rrsets[TYPE.A].records).toEqual([A("192.0.2.9")]);
+		expect(back.variants.all.nodes["pool.example.com."].rrsets[TYPE.A].source).toBe("manual"); // not "machines"
 	});
 
 	it("kind and serialPolicy do not round-trip through text — the reader always yields kind primary", () => {
-		const snap = compileZone(snapshotZone({ kind: "secondary", secondary: { primaries: ["10.0.0.1"] } }), SNAPSHOT_RRSETS, null, { now: NOW });
+		const snap = compileZone(snapshotZone({ kind: "secondary", secondary: { primaries: ["192.0.2.1"] } }), SNAPSHOT_RRSETS, null, { now: NOW });
 		const { zone } = parseZoneFile(exportSnapshot(snap, { view: "lan" }));
 		expect(zone.kind).toBe("primary"); // the text carries records only; the caller keeps kind in the record store
 	});

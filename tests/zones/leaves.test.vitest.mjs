@@ -42,7 +42,7 @@ const ZONE = { name: "example.", kind: "primary", soa: SOA, defaultTtl: 3600 };
 
 const RRSETS = [
 	{ zone: "example.", name: "example.", type: TYPE.NS, view: null, ttl: null, records: [{ ns: "ns1.example." }], comment: null, source: "manual" },
-	{ zone: "example.", name: "gw.example.", type: TYPE.A, view: null, ttl: null, records: [{ address: "10.0.0.1" }], comment: null, source: "manual" }
+	{ zone: "example.", name: "gw.example.", type: TYPE.A, view: null, ttl: null, records: [{ address: "192.0.2.1" }], comment: null, source: "manual" }
 ];
 
 beforeEach(() => {
@@ -73,7 +73,7 @@ describe("import.file's option shapes (note 4, digby#14)", () => {
 		await expect(importFile(TEXT, { name: 7 })).rejects.toMatchObject({ code: "invalid-request", field: "name" });
 	});
 
-	it("views is an array of view names", async () => {
+	it("a stray `views` option is refused invalid-request — the option is gone, and a stale caller is told so (nit)", async () => {
 		await expect(importFile(TEXT, { views: "office" })).rejects.toMatchObject({ code: "invalid-request", field: "views" });
 	});
 });
@@ -84,6 +84,20 @@ describe("leaf shape", () => {
 		expect(typeof compile).toBe("function");
 		expect(typeof exportZone).toBe("function");
 		expect(typeof exportSnapshot).toBe("function");
+	});
+
+	it("the published compile leaf accepts only `privateRanges` — the pass's parsed table is not a caller's option (nit)", () => {
+		expect(() => compile(ZONE, RRSETS, null, { now: NOW, privateTable: [] })).toThrow();
+		let err;
+		try {
+			compile(ZONE, RRSETS, null, { now: NOW, privateTable: [] });
+		} catch (e) {
+			err = e;
+		}
+		expect(err.code).toBe("invalid-request");
+		expect(err.field).toBe("privateTable");
+		// The CIDR strings form is the caller's: the leaf hands it through.
+		expect(compile(ZONE, RRSETS, null, { now: NOW, privateRanges: ["192.0.2.0/24"] }).kind).toBe("primary");
 	});
 });
 
@@ -102,7 +116,7 @@ describe("after activate — the leaves route through the captured surface", () 
 		const snap = compile(ZONE, RRSETS, null, { now: NOW });
 		expect(snap.zone).toBe("example.");
 		expect(snap.serial).toBe(2026112501);
-		expect(snap.views.all.nodes["gw.example."].rrsets[TYPE.A].records).toEqual([{ address: "10.0.0.1" }]);
+		expect(snap.variants.all.nodes["gw.example."].rrsets[TYPE.A].records).toEqual([{ address: "192.0.2.1" }]);
 	});
 
 	it("export.zone renders through wire.rdata.format", () => {
@@ -114,7 +128,7 @@ describe("after activate — the leaves route through the captured surface", () 
 		const snap = compile(ZONE, RRSETS, null, { now: NOW });
 		const out = exportSnapshot(snap);
 		const soaLine = `rdata(6, ${JSON.stringify({ ...SOA, serial: snap.serial })})`;
-		expect(out).toBe(`$ORIGIN example.\n@ 3600 SOA ${soaLine}\n@ NS rdata(2, ${JSON.stringify({ ns: "ns1.example." })})\ngw A rdata(1, ${JSON.stringify({ address: "10.0.0.1" })})\n`);
+		expect(out).toBe(`$ORIGIN example.\n@ 3600 SOA ${soaLine}\n@ NS rdata(2, ${JSON.stringify({ ns: "ns1.example." })})\ngw A rdata(1, ${JSON.stringify({ address: "192.0.2.1" })})\n`);
 	});
 });
 
@@ -158,7 +172,7 @@ describe("before activate — no captured surface", () => {
 		try {
 			// A snapshot-shaped value: the exporter checks the SOA and the view resolution before it reaches the
 			// seam, so the fixture carries both.
-			freshExportSnapshot({ zone: "example.", soa: { records: [SOA] }, views: { all: { nodes: {} } } });
+			freshExportSnapshot({ zone: "example.", soa: { records: [SOA] }, variants: { all: { nodes: {} } } });
 		} catch (e) {
 			err = e;
 		}

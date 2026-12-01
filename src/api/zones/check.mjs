@@ -32,5 +32,8 @@ export default async function check(name) {
 	const zone = (await self.host.records.find("zone", { key }))[0] ?? null;
 	if (!zone) return null;
 	const rows = await self.host.records.find("rrset", { zone: key });
-	return checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)));
+	// The raw `privateRanges` setting — the leaf runs as this extension (an identity-scoped read), the table the
+	// check's warnings and the visibility report derive from.
+	const privateRanges = await self.host.settings.get("privateRanges");
+	return checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)), { privateRanges });
 }

@@ -1,16 +1,27 @@
 # The compiled snapshot
 
-The zone compiler (`src/lib/compiler.mjs`) turns one zone value plus its rrset values — the record shapes of CLDMV/digby#14, already parsed by the reader — into a single immutable snapshot: `{ zone, kind, disabled, serial, fingerprint, defaultTtl, soa, views }`, deeply frozen, shaped for the server's authoritative lookup. The server consumes it through `self.server.snapshot.set`. This document is the shape contract; the compiler is its implementation.
+The zone compiler (`src/lib/compiler.mjs`) turns one zone value plus its rrset values — the record shapes of CLDMV/digby#14, already parsed by the reader — into a single immutable snapshot: `{ zone, kind, disabled, serial, fingerprint, defaultTtl, soa, variants }`, deeply frozen, shaped for the server's authoritative lookup. The server consumes it through `self.server.snapshot.set`. This document is the shape contract; the compiler is its implementation.
 
-Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compileZone(zone, rrsets, previous, { now?, preview? })`, returns the snapshot or throws one `ZoneError` (codes below). `previous` is the zone's previous snapshot (or null on first compile) and drives the serial. `now` pins the clock for the `date` serial policy; production uses the real clock. `preview: true` (the r4 review's M8 — the record writes' validation mode) relaxes ONLY the completeness checks: a missing apex SOA compiles against the stand-in, the apex NS is required in NO view, and a secondary whose transfer has not brought its SOA is not refused — every content, kind and shape rule still runs in every view, and the compiled views are returned for discard (the verdict is the refusals). The served compile never passes it.
+Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compileZone(zone, rrsets, previous, { now?, preview? })`, returns the snapshot or throws one `ZoneError` (codes below). `previous` is the zone's previous snapshot (or null on first compile) and drives the serial. `now` pins the clock for the `date` serial policy; production uses the real clock. `preview: true` (the r4 review's M8 — the record writes' validation mode) relaxes ONLY the completeness checks: a missing apex SOA compiles against the stand-in, the apex NS is required in NO variant, and a secondary whose transfer has not brought its SOA is not refused — every content, kind and shape rule still runs in every variant, and the compiled variants are returned for discard (the verdict is the refusals). The served compile never passes it.
+
+## The record-level views model (CLDMV/digby#64)
+
+Every zone exists in every view. `zone.views` is gone: the compiler never reads it, and a stored row that still carries it is ignored (`zoneValueOf` drops the field; the row loses it on its next write). The snapshot's per-view content is the **`variants`** map:
+
+- **`all`** — built from the view-null rrsets only. It is what the server serves when the client's view has no variant of its own (`variants[V] ?? variants.all`), so it is always present, even for a zone whose rrsets are all tagged.
+- **one variant per distinct tag** — the tags its rrsets carry, each built with the override below. The tags are exactly what the rrsets carry: a tag no live view has still compiles (views' `check` reports it `DANGLING_ZONE_VIEW` — zones cannot see views' records), and a tag an rrset carries but no view names is inert data the server never selects.
+
+An rrset's `view` only has to match the view-name grammar (ZR-1, below) and never be `all`. The old rules that tied tags to a zone list — tag-must-be-listed, the can't-drop-a-tagged-view rule, the `forward.views` subset rule, the import's `views` option and export's `VIEW_REQUIRED` — are gone.
+
+**The apex NS must have a view-null rrset (ZR-5).** A content-bearing zone with any apex NS must have a view-null apex NS rrset: the `all` variant is always built, and if tags alone carried the apex NS, every view without its own data would stop serving the zone. A tagged apex NS may override the view-null one in its variant (the override below), but is never the only apex NS. The rule is refused at write time through the preview — which otherwise relaxes only the apex NS completeness — and at compile, enabled or disabled.
 
 ## Shape
 
 ```js
 {
-  zone: "homelab.cldmv.net.",   // the zone name as given (absolute, trailing dot)
+  zone: "example.com.",         // the zone name as given (absolute, trailing dot)
   kind: "primary",              // primary | secondary | forward | stub
-  disabled: false,              // true => views is {} and soa is null (below)
+  disabled: false,              // true => variants is {} and soa is null (below)
   serial: 2026112201,           // this compile's serial (the SOA serial to serve)
   fingerprint: "…",             // this compile's whole-content fingerprint — a sha-256 DIGEST, 64 hex characters
                                 //   (below; the persisted compile pass writes it beside the serial so a restart
@@ -19,89 +30,120 @@ Compilation is pure: no I/O, no rummage calls, no filesystem. One call, `compile
   soa: {                        // the apex SOA, synthesized from zone.soa (see "The SOA")
     ttl: 3600, records: [ /* the zone.soa rdata value */ ], source: "manual", comment: null
   },
-  views: {
-    "<view name>": {            // one entry per zone view, sorted by name
-      nodes: {
-        "<name>": {             // node keys are case-folded absolute names (see "Name keys")
-          ent: false,           // empty non-terminal: the name exists, carries no records
-          delegation: false,    // zone cut: a non-apex name with an NS rrset
-          glue: false,          // the name lies strictly below a zone cut in this view
-          rrsets: {
-            "<type>": {      // the rrset's type NUMBER as a decimal object key (see "Type numbers")
-              ttl: 3600,        // explicit ttl, else the zone's defaultTtl
-              records: [ /* codec-parsed rdata values, in input order */ ],
-              source: "manual", // manual | machines | transfer | acme
-              comment: null,    // first non-null comment among the merged rrsets
-              glue: true        // ONLY on A/AAAA at a delegation name
-            }
-          }
-        }
-      }
+  variants: {
+    "all": { nodes: { … } },    // the view-null rrsets; always present
+    "<view name>": { nodes: { … } } // one entry per distinct tag, sorted by name
+  },
+  stripped: {                   // the non-LAN copies (below), or null when the zone holds no private address
+    "all": { nodes: { … } },
+    "<view name>": { nodes: { … } }
+  },
+  privateAddresses: "local",    // the zone's setting: "local" | "everyone"
+  visibility: {                 // the §10.5 report: the locked settings, or `auto` derived (see "Zone visibility")
+    setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 address records are private"
+  }
+}
+```
+
+A variant entry is `{ nodes }`, and a node is:
+
+```js
+"<name>": {              // node keys are case-folded absolute names (see "Name keys")
+  ent: false,            // empty non-terminal: the name exists, carries no records
+  delegation: false,     // zone cut: a non-apex name with an NS rrset
+  glue: false,           // the name lies strictly below a zone cut in this variant
+  rrsets: {
+    "<type>": {          // the rrset's type NUMBER as a decimal object key (see "Type numbers")
+      ttl: 3600,         // explicit ttl, else the zone's defaultTtl
+      records: [ /* codec-parsed rdata values, in input order */ ],
+      source: "manual",  // manual | machines | transfer | acme
+      comment: null,     // first non-null comment among the merged rrsets
+      glue: true         // ONLY on A/AAAA at a delegation name
     }
   }
 }
 ```
 
-Per-type rrset entries appear under the rrset's type number as a decimal object key — `rrsets["1"]` is the A entry, `rrsets["2"]` NS, `rrsets["5"]` CNAME, `rrsets["12"]` PTR, and so on (the constants are the wire extension's `TYPE`, reached through the seam `src/lib/codec.mjs`; an object key is necessarily the number's decimal string). Types are numeric end to end: the rrset value's `type` field is a non-negative integer ≤ 65535 straight from the codec's `parseRecord`, and mnemonics are presentation-only (`typeToString`). Node keys and the view map are plain frozen objects (not `Map`s) so snapshots stay JSON-dumpable for the history drawer.
+A variant entry is `{ nodes }` — the compiled content one view serves — and so is a `stripped` entry: the same shape with the private addresses taken out (see "Private-address protection and the stripped copies"). Per-type rrset entries appear under the rrset's type number as a decimal object key — `rrsets["1"]` is the A entry, `rrsets["2"]` NS, `rrsets["5"]` CNAME, `rrsets["12"]` PTR, and so on (the constants are the wire extension's `TYPE`, reached through the seam `src/lib/codec.mjs`; an object key is necessarily the number's decimal string). Types are numeric end to end: the rrset value's `type` field is a non-negative integer ≤ 65535 straight from the codec's `parseRecord`, and mnemonics are presentation-only (`typeToString`). Node keys and the variant map are plain frozen objects (not `Map`s) so snapshots stay JSON-dumpable for the history drawer.
 
 ### Name keys
 
-Node keys are lowercase absolute names: the codec's canonical form (`formatName(parseName(name))`, escape-normalized) with ASCII case folded. For ordinary names that is simply the lowercase name (`app.homelab.cldmv.net.`). The server lowercases a query name the same way before lookup, so a snapshot lookup is a plain property read. The zone name itself is stored on `snapshot.zone` exactly as given; only the keys are folded.
+Node keys are lowercase absolute names: the codec's canonical form (`formatName(parseName(name))`, escape-normalized) with ASCII case folded. For ordinary names that is simply the lowercase name (`app.example.com.`). The server lowercases a query name the same way before lookup, so a snapshot lookup is a plain property read. The zone name itself is stored on `snapshot.zone` exactly as given; only the keys are folded.
 
 ### The SOA
 
-The SOA belongs to the zone value (`zone.soa`, one rdata value), never to an rrset: the compiler ignores any SOA-typed rrset on input and synthesizes the apex SOA from `zone.soa` — ttl `zone.defaultTtl` (or 3600), `records: [zone.soa]`, `source: "manual"`. The same frozen object is placed in `snapshot.soa` and in every view's apex node under the SOA type number (the same decimal-key rule as every rrset). `snapshot.serial` is the serial to serve; the server writes it into the SOA rdata's serial field when encoding answers — the rdata value in the snapshot keeps whatever serial it was parsed with.
+The SOA belongs to the zone value (`zone.soa`, one rdata value), never to an rrset: the compiler ignores any SOA-typed rrset on input and synthesizes the apex SOA from `zone.soa` — ttl `zone.defaultTtl` (or 3600), `records: [zone.soa]`, `source: "manual"`. The same frozen object is placed in `snapshot.soa` and in every variant's apex node under the SOA type number (the same decimal-key rule as every rrset). `snapshot.serial` is the serial to serve; the server writes it into the SOA rdata's serial field when encoding answers — the rdata value in the snapshot keeps whatever serial it was parsed with.
 
 ## A worked example
 
-Input — a primary zone with two views, a delegation with glue, a wildcard, an empty non-terminal, and a manual record scoped to `lan` over a machines record that serves every view:
+Input — a primary zone whose rrsets carry a `lan` tag, a delegation with glue, a wildcard, an empty non-terminal, and a manual record scoped to `lan` over a machines record that serves every view:
 
 ```js
 const zone = {
-	name: "homelab.cldmv.net.",
+	name: "example.com.",
 	kind: "primary",
-	views: ["lan", "tailnet"],
-	soa: { mname: "ns1.homelab.cldmv.net.", rname: "host.homelab.cldmv.net.", serial: 2026112200, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
+	soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 2026120100, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 },
 	serialPolicy: "date",
 	defaultTtl: 3600,
 	disabled: false
 };
 
 const rrsets = [
-	{ zone: "homelab.cldmv.net.", name: "homelab.cldmv.net.", type: 2, view: null, ttl: 86400, records: [{ ns: "ns1.homelab.cldmv.net." }, { ns: "ns2.homelab.cldmv.net." }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "gw.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.1" }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "app.homelab.cldmv.net.", type: 1, view: "lan", ttl: 300, records: [{ address: "10.0.0.2" }], source: "manual", comment: "app box" },
-	{ zone: "homelab.cldmv.net.", name: "app.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.9" }], source: "machines" },
-	{ zone: "homelab.cldmv.net.", name: "sub.homelab.cldmv.net.", type: 2, view: null, ttl: 86400, records: [{ ns: "ns1.sub.homelab.cldmv.net." }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "ns1.sub.homelab.cldmv.net.", type: 1, view: null, ttl: 86400, records: [{ address: "10.0.0.53" }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "*.labs.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.100" }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "deep.labs.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.101" }], source: "manual" }
+	{ zone: "example.com.", name: "example.com.", type: 2, view: null, ttl: 86400, records: [{ target: "ns1.example.com." }, { target: "ns2.example.com." }], source: "manual" },
+	{ zone: "example.com.", name: "gw.example.com.", type: 1, view: null, ttl: null, records: [{ address: "192.0.2.1" }], source: "manual" },
+	{ zone: "example.com.", name: "app.example.com.", type: 1, view: "lan", ttl: 300, records: [{ address: "192.0.2.2" }], source: "manual", comment: "app box" },
+	{ zone: "example.com.", name: "app.example.com.", type: 1, view: null, ttl: null, records: [{ address: "198.51.100.9" }], source: "machines" },
+	{ zone: "example.com.", name: "sub.example.com.", type: 2, view: null, ttl: 86400, records: [{ target: "ns1.sub.example.com." }], source: "manual" },
+	{ zone: "example.com.", name: "ns1.sub.example.com.", type: 1, view: null, ttl: 86400, records: [{ address: "192.0.2.53" }], source: "manual" },
+	{ zone: "example.com.", name: "*.labs.example.com.", type: 1, view: null, ttl: null, records: [{ address: "203.0.113.100" }], source: "manual" },
+	{ zone: "example.com.", name: "deep.labs.example.com.", type: 1, view: null, ttl: null, records: [{ address: "203.0.113.101" }], source: "manual" }
 ];
 ```
 
-Output — `snapshot.views.lan.nodes` (the `tailnet` view compiles the same way minus the `lan`-scoped override, so `app` carries only the machines record there):
+Output — `snapshot.variants` is `{ all, lan }` (the tags the rrsets carry):
 
 ```
-"homelab.cldmv.net."                 apex: SOA (synthesized) + NS, ent:false delegation:false glue:false
-"gw.homelab.cldmv.net."              A ttl 3600 (defaultTtl — the rrset's ttl was null) [10.0.0.1]
-"app.homelab.cldmv.net."             A ttl 300 [10.0.0.2, 10.0.0.9] source "manual"
-"sub.homelab.cldmv.net."             NS, delegation:true — the zone cut
-"ns1.sub.homelab.cldmv.net."         node glue:true (below the cut); A carries no rrset-level glue flag, ttl 86400 [10.0.0.53]
-"*.labs.homelab.cldmv.net."          A ttl 3600 [10.0.0.100] — stored literally; matching is the server's job
-"labs.homelab.cldmv.net."            ent:true, rrsets:{} — empty non-terminal (deep.labs has records)
-"deep.labs.homelab.cldmv.net."       A ttl 3600 [10.0.0.101]
+variants.all.nodes                    (what a view with no tags here — tailnet, say — serves)
+"example.com."                       apex: SOA (synthesized) + NS, ent:false delegation:false glue:false
+"gw.example.com."                    A ttl 3600 (defaultTtl — the rrset's ttl was null) [192.0.2.1]
+"app.example.com."                   A ttl 3600 [198.51.100.9] source "machines" — the view-null record
+"sub.example.com."                   NS, delegation:true — the zone cut
+"ns1.sub.example.com."               node glue:true (below the cut); A carries no rrset-level glue flag, ttl 86400 [192.0.2.53]
+"*.labs.example.com."                A ttl 3600 [203.0.113.100] — stored literally; matching is the server's job
+"labs.example.com."                  ent:true, rrsets:{} — empty non-terminal (deep.labs has records)
+"deep.labs.example.com."             A ttl 3600 [203.0.113.101]
+
+variants.lan.nodes                   (the override: the lan-tagged record replaces the untagged one)
+"app.example.com."                   A ttl 300 [192.0.2.2] source "manual" comment "app box"
+…everything else as in all
 ```
 
 Notes the example shows:
 
-- **`app` in `lan` holds BOTH records.** The manual record is tagged `lan`, the machines record is tagged null — different tags, so no override (see the precedence rule). The merged entry's source is `"manual"` because a manual entry survived the merge.
+- **`app` in `lan` holds ONLY the lan-tagged record.** The override (below) is the most specific match winning: the tagged A replaces the untagged machines A in `lan`, and every other variant serves the machines record.
 - **`gw`'s ttl is the zone default.** The rrset said `ttl: null`.
 - **`ns1.sub` is glue, not an empty non-terminal.** Names at or below a cut are never ENTs — the child zone owns that name space.
 - **`sub`'s NS rrset is served** (delegation NS); the A at `ns1.sub` is marked `glue: true` and must not participate in normal answer synthesis — the server offers it only in the referral's additional section.
 
-## Per-view compilation
+## Per-variant compilation
 
-Each view compiles independently. An rrset tagged `view: null` lands in EVERY view; one tagged `view: "lan"` only in `lan`. An rrset tagged a view the zone does not list is refused (`BAD_VIEW`); so is any view tag at all on a zone with no `views[]`. A zone with no views compiles to a single view keyed `"all"` (exported as `IMPLICIT_VIEW`) — every rrset there must be view-null.
+Each variant compiles independently. The `all` variant is built from the view-null rrsets; a tagged variant is built from its own tagged rrsets plus the view-null ones, with the override applied. An rrset tagged `view: "lan"` lands only in `lan`; one tagged `view: null` lands in every variant.
+
+## The override: the most specific match wins (CLDMV/digby#64 §10.3)
+
+In a variant V, at one owner, let T be the rrsets tagged V and U the view-null ones:
+
+1. **A tagged CNAME replaces ALL of U in V.**
+2. **Otherwise, when T is non-empty and U holds a CNAME, the untagged CNAME is dropped in V** — the other untagged types stay.
+3. **Otherwise the override is per type: a tagged type replaces only the untagged rrset of the same type** — whatever its source (the tagged record is the more specific match, the issue's decision) — **and the other untagged types stay.**
+4. **Manual-over-sourced then runs inside the surviving tag:** within one (owner, type) group — every entry in it carries one tag after the override — a `manual` rrset drops the `machines`/`transfer`/`acme` rrsets carrying the same tag.
+
+This replaces the old tagged-and-null merge. It is the split-horizon primitive: a tagged A beside an untagged CNAME compiles (the view sees the A, every other variant the CNAME), and so does a tagged CNAME beside an untagged A. The principle, in views' words: the more specific match decides, never a union — the same idea as views' longest-prefix rule.
+
+So:
+
+- a tagged A next to an untagged CNAME: V serves the A, every other variant the CNAME;
+- a tagged CNAME next to an untagged A: V serves the CNAME, every other variant the A.
 
 ## Refusals
 
@@ -109,23 +151,28 @@ Every refusal throws `ZoneError` — the package's own error type (`src/lib/erro
 
 | Code | Refuses |
 |---|---|
-| `BAD_ZONE` | a malformed zone value: missing/invalid name or kind, malformed or duplicated `views[]`, a bad `defaultTtl`, a required block by kind missing (`secondary.primaries[]` for a secondary or stub zone, `forward.to[]` for a forward zone), a block the kind does not use (a `secondary` block on a primary or forward zone, a `forward` block on anything but a forward zone — the r4 review's nit; a kind change drops the old block in the same write), a `soa` on a forward or stub zone, a forwarder or primary address that is not an IP literal (optionally with a port; a bracketed IPv4 and an IPv6 zone id are refused — the r4 review's nit) |
+| `BAD_ZONE` | a malformed zone value: missing/invalid name or kind, a bad `defaultTtl`, a required block by kind missing (`secondary.primaries[]` for a secondary or stub zone, `forward.to[]` for a forward zone), a block the kind does not use (a `secondary` block on a primary or forward zone, a `forward` block on anything but a forward zone — the r4 review's nit; a kind change drops the old block in the same write), a `soa` on a forward or stub zone, a forwarder or primary address that is not an IP literal (optionally with a port; a bracketed IPv4 and an IPv6 zone id are refused — the r4 review's nit) |
 | `NOT_TRANSFERRED` | an ENABLED secondary zone whose transfer has not brought its `zone.soa` yet — the completeness gate for a secondary (nothing is served until then; a write allows it through, like the apex NS) |
 | `KIND_HAS_NO_DATA` | any rrset in a forward or stub zone — those kinds carry no record content |
 | `BAD_SERIAL_POLICY` | `serialPolicy` is neither `"date"` nor `"increment"` |
 | `APEX_SOA_REQUIRED` | an enabled zone with no `zone.soa` rdata |
-| `APEX_NS_REQUIRED` | an enabled zone with no NS rrset at its apex (in any view — each view needs it) |
+| `APEX_NS_REQUIRED` | an enabled zone with no NS rrset at its apex (in any variant — each needs it) |
+| `APEX_NS_TAGGED_ONLY` | (ZR-5, CLDMV/digby#64) a content-bearing zone with any apex NS but no view-null apex NS rrset — a tagged apex NS may override the view-null one in its variant, but is never the only apex NS. Refused at write time through the preview (which otherwise relaxes the apex NS completeness) and at compile, enabled or disabled |
 | `BAD_OWNER` | an rrset whose name does not parse, is not inside the zone, claims a different zone, or is missing |
 | `BAD_TTL` | a ttl that is neither null/absent nor a non-negative integer (on the rrset or `zone.defaultTtl`) |
-| `BAD_VIEW` | an rrset tagged a view the zone does not list, or tagged at all on a viewless zone |
+| `BAD_VIEW` | (ZR-1/ZR-2, CLDMV/digby#64) an rrset tagged a name that does not match the view-name grammar, or tagged `all`; a `forward.views` entry that is not a view name, is `all`, or appears twice |
 | `BAD_SOURCE` | a source outside `manual`/`machines`/`transfer`/`acme` |
 | `BAD_RECORD` | an rrset with no records, a non-array `records`, a `type` that is not a number in 0-65535, or not an object |
 | `BAD_WILDCARD` | a `*` anywhere but the owner's first label (see the wildcard rule) |
 | `CNAME_AT_APEX` | a CNAME at the zone apex |
-| `CNAME_COEXISTENCE` | a CNAME beside any other data for the same name in the same view |
-| `CNAME_MULTIPLE` | more than one CNAME record for the same name in the same view |
+| `CNAME_COEXISTENCE` | a CNAME beside any other data for the same name in the same variant — judged AFTER the override (ZR-6) |
+| `CNAME_MULTIPLE` | more than one CNAME record for the same name in the same variant |
 
 One `ZoneError` code is not a content refusal: `WIRE_NOT_READY` is thrown when a call reaches the wire before the root leaf's `activate()` captured the wire surface (`setWire`, `src/lib/codec.mjs` — the test setup captures a fake).
+
+### The view-name grammar (ZR-1/ZR-2)
+
+A tag or `forward.views` entry is a view name per the grammar digby-ext-views' `src/lib/names.mjs` defines (the regex is duplicated in the compiler with the source named): 1–32 characters, a lowercase letter first, no trailing hyphen. `all` is never a tag or a filter entry — it is the all-variants key. Uppercase is refused, not folded.
 
 ### The wildcard rule
 
@@ -133,29 +180,38 @@ A `*` may appear ONLY as the sole character of the owner's first label — the o
 
 ### The CNAME rules
 
-RFC 1034 exclusivity, per view, checked on the MERGED data (after override and merge): a name in a view may carry at most one CNAME record and nothing else beside it. The exact rule, in the order checked:
+RFC 1034 exclusivity, per variant, checked on the MERGED data — after the override (ZR-6), so the override decides which of a tagged and an untagged record a variant serves before the exclusivity judges what is left: a name in a variant may carry at most one CNAME record and nothing else beside it. The exact rule, in the order checked:
 
 1. CNAME at the apex — refused, full stop (`CNAME_AT_APEX`).
-2. More than one CNAME record for a name in a view — refused (`CNAME_MULTIPLE`). This catches both two CNAME rrsets (e.g. a manual and a machines one that merge) and one rrset carrying two CNAME records.
-3. A CNAME beside any other rrset type for the same name in the same view — refused (`CNAME_COEXISTENCE`).
+2. More than one CNAME record for a name in a variant — refused (`CNAME_MULTIPLE`). This catches both two CNAME rrsets (e.g. a manual and a machines one that merge inside one tag) and one rrset carrying two CNAME records.
+3. A CNAME beside any other rrset type for the same name in the same variant — refused (`CNAME_COEXISTENCE`).
 
 **No DNSSEC exception.** The compiler sees only rrset values; RRSIG/NSEC/etc. come from the `dnssec` subsystem and are not inputs here. So the rule refuses a CNAME beside ANY other compiled rrset, with no type exception — and the compiler makes no claim about coexistence with types it cannot see. If DNSSEC records ever become compiler inputs, rule 3 gains the RFC 4035 carve-outs explicitly.
 
-## Override precedence
+## Private-address protection and the stripped copies (CLDMV/digby#64 §10.4)
 
-Within one view, for one name+type:
+**`privateAddresses: "local" | "everyone"`** (the zone's setting, default `"local"`): with `"local"`, private A/AAAA records — and the private addresses in SVCB/HTTPS `ipv4hint`/`ipv6hint` — only go to LAN clients. When the zone holds at least one private address, every variant gets a **stripped copy** (`stripped[V]`, the same `{ nodes }` shape): private A/AAAA records removed — only the private records inside a mixed rrset — SVCB/HTTPS hints REWRITTEN not dropped (a private address out of the hint, an emptied hint param gone, and its key dropped from `mandatory` with `mandatory` itself dropped when nothing it names survives — a record the wire would refuse to encode), an owner left with no data dropped (it answers NXDOMAIN unless it has children, then it is an empty non-terminal), and the delegation, glue and empty-non-terminal derivation run again on the stripped content. CNAME, MX, SRV and NS targets are names, never rewritten. No private address, or `"everyone"`: `stripped` is null.
 
-1. **Manual drops sourced, same tag only.** A `manual` rrset tagged view V drops every `machines`/`transfer`/`acme` rrset tagged view V for the same name+type — the sourced one is gone from that view entirely.
-2. **Tags must match exactly, null included.** A manual record tagged `lan` does NOT override a sourced record tagged `tailnet` (different views), and does NOT override a sourced record tagged null — the null-view record serves every view, and the manual one was scoped to `lan` alone, so both survive in `lan`.
-3. **Everything else merges.** Surviving rrsets for the same name+type in one view concatenate their `records` in input order; ttl = the first explicit ttl among them (else the zone default); comment = the first non-null comment; source = `"manual"` if any manual entry survived, else the first entry's source.
+Private means the record's wire bytes fall inside a `privateRanges` entry — the table the app pins as zones' `privateRanges` setting, matched by the masked-prefix byte compare over the wire codec's own A/AAAA parse. Families are matched as they are: an IPv4-mapped AAAA (`::ffff:192.0.2.5`) does NOT match a v4 range — put the mapped form in the table when mapped clients must count as private.
 
-Consequence: on a viewless zone every tag is null, so a manual record fully overrides the sourced record it shares a name+type with.
+## Zone visibility (CLDMV/digby#64 §10.5)
+
+The snapshot carries `visibility: { setting, effective: "all" | "private", reason, detail }`, derived on every compile — the locked settings (`LOCKED_PRIVATE` / `LOCKED_ALL`), or `auto` reading the address summary of the variants after the override (every A and AAAA, glue included, plus the SVCB/HTTPS hints; targets never followed):
+
+| reason | effective | detail |
+|---|---|---|
+| `AUTO_PROTECTION_OFF` | all | — (`privateAddresses` is `"everyone"`) |
+| `AUTO_NO_ADDRESSES` | all | — (no address records: names only) |
+| `AUTO_HAS_PUBLIC` | all | the first public address's owner and the record that carries it |
+| `AUTO_ALL_PRIVATE` | private | the count ("all 12 address records are private") |
+
+Forward and stub zones derive `auto` from where they send queries (`forward.to` / `secondary.primaries`, `host:port` and `[v6]:port` split before the match): all private makes the zone private, any public makes it visible. A secondary derives from its transferred content, like a primary. A non-LAN client sees a private zone as absent — the closest visible enclosing zone answers, otherwise REFUSED with no SOA; never an apex NXDOMAIN, which would carry the zone's SOA and be cached negatively (the server implements this). The compile pass logs each change of effective visibility with its reason against the in-memory previous snapshot (after a restart the first compile logs the current state as "initial"), and `check` and the zone list chip report the same derivation. The serial and the fingerprint cover `variants` only: the stripped copies and a `privateRanges` change bump nothing (§10.10).
 
 ## Serial
 
-The zone has ONE serial — its SOA's — bumped only when some view's content changed. Content means the set of `(name, type, ttl, records)` tuples in the view; comments do NOT count, and neither do the derived markers (delegation/glue/ENT), which are functions of the records. Comparison is over a canonical fingerprint (object keys sorted, bytes as byte sequences), so equal content is equal regardless of property order. A view added or removed counts as a change. Unchanged content keeps the previous serial exactly — a recompile that changes nothing ships no bump.
+The zone has ONE serial — its SOA's — bumped only when some variant's content changed. Content means the set of `(name, type, ttl, records)` tuples in the variant; comments do NOT count, and neither do the derived markers (delegation/glue/ENT), which are functions of the records. Comparison is over a canonical fingerprint (object keys sorted, bytes as byte sequences), so equal content is equal regardless of property order. A variant added or removed counts as a change. Unchanged content keeps the previous serial exactly — a recompile that changes nothing ships no bump.
 
-The comparison's anchor is the zone's whole-content fingerprint (`snapshot.fingerprint`): a sha-256 hex digest of the canonical content string — every view's fingerprint, in view order (the r3 review's M6: a fixed 64 characters whatever the zone holds, so the persisted field no longer carries the zone's whole text and history does not grow by the zone's size per change). The persisted compile pass writes it onto the zone record beside the serial, and the NEXT compile — a restart among them, where no snapshot is held in memory — compares the fresh digest against what was persisted: an unchanged zone keeps its serial across boots, not only within one host's lifetime. (Without a persisted fingerprint — a first compile — the previous snapshot's per-view fingerprints are the anchor; with neither, the compile counts as changed.) The SOA's own `serial` field is excluded from the fingerprint: the server fills it in when the SOA is served or exported, so a value the compile never serves must not bump the zone's serial.
+The comparison's anchor is the zone's whole-content fingerprint (`snapshot.fingerprint`): a sha-256 hex digest of the canonical content string — every variant's fingerprint, in variant order (the r3 review's M6: a fixed 64 characters whatever the zone holds, so the persisted field no longer carries the zone's whole text and history does not grow by the zone's size per change). The persisted compile pass writes it onto the zone record beside the serial, and the NEXT compile — a restart among them, where no snapshot is held in memory — compares the fresh digest against what was persisted: an unchanged zone keeps its serial across boots, not only within one host's lifetime. (Without a persisted fingerprint — a first compile — the previous snapshot's per-variant fingerprints are the anchor; with neither, the compile counts as changed.) The SOA's own `serial` field is excluded from the fingerprint: the server fills it in when the SOA is served or exported, so a value the compile never serves must not bump the zone's serial.
 
 Policies (`zone.serialPolicy`, default `"date"`):
 
@@ -164,30 +220,39 @@ Policies (`zone.serialPolicy`, default `"date"`):
 
 First compile (no previous snapshot): `date` → today at `01`, `increment` → `1`. An unchanged compile with a previous snapshot returns that snapshot's serial unchanged; only a first compile computes a fresh base.
 
-## Forwarding and stub zones (the Q4 decision)
+**Nothing is deployed, so the model change needs no migration** (CLDMV/digby#64): the first compile after it rebuilds every zone's variants, so each content-bearing zone gets one serial bump.
 
-A `forward` or `stub` zone compiles to its FORWARDING SHAPE, not a per-view snapshot: `{ zone, kind, disabled: false, fingerprint, views }` — no `serial` (the zone owns none; the compile pass writes no serial for these kinds and `serialPolicy` is ignored), no `soa`, no `defaultTtl`. One entry per covered view:
+## Forwarding and stub zones (the Q4 decision, reshaped by CLDMV/digby#64)
+
+A `forward` or `stub` zone compiles to its FORWARDING SHAPE, not a per-variant snapshot — ONE entry:
 
 ```js
-views: {
-  "<view>": { forward: { to: ["10.0.0.1"] } }   // a forward zone
-  "<view>": { stub:   { primaries: ["10.0.0.1"] } } // a stub zone
+{
+  zone: "example.net.",
+  kind: "forward",              // or "stub"
+  disabled: false,
+  fingerprint: "…",             // over the canonical shape, so a forwarder or filter change moves it without a serial bump
+  forward: { to: ["192.0.2.53:5353"] },   // a forward zone; a stub zone carries `stub: { primaries: [...] }`
+  views: ["lan", "tailnet"],    // the `forward.views` filter as given; null when it is empty or absent
+  visibility: { … }             // the §10.5 report, derived from where the zone sends queries (see "Zone visibility")
 }
 ```
 
-`forward.to[]` / `secondary.primaries[]` are required (every zone, enabled or disabled) and each entry is an IP literal, optionally with a port (`1.2.3.4:5353`, `[::1]:5353`, port 1-65535) — a bracketed IPv4 and an IPv6 zone id are refused. A zone carries only the blocks its kind uses: a `secondary` block on a primary or forward zone, or a `forward` block on anything but a forward zone, is refused `BAD_ZONE` on that field — a kind change drops the old block in the same write. `forward.views[]` (optional, a forward zone only) narrows the covered views to a subset of the zone's `views[]` — anything else is refused `BAD_VIEW`, a viewless zone accepts only an EMPTY one, and the rule runs whatever `disabled` says. The zone carries NO rrsets: any record in a forward or stub zone is refused `KIND_HAS_NO_DATA`, a `soa` on the zone value is refused `BAD_ZONE`, and a `dnssec` on one is refused `BAD_ZONE` on the `dnssec` field (the boolean for now — the ref shape waits for digby-ext-dnssec). The M6 fingerprint is taken over the canonical snapshot (the forwarding entries), so a forwarder change moves the fingerprint without a serial bump. A secondary zone compiles like a primary once its transfer has brought the SOA; until then an enabled secondary refuses `NOT_TRANSFERRED` — the one completeness gate the served compile raises that the write's preview relaxes (beside the apex NS).
+A stub zone carries `stub: { primaries: [...] }` instead of `forward`, and always `views: null` (it has no filter). No `serial` (the zone owns none; the compile pass writes no serial for these kinds and `serialPolicy` is ignored), no `soa`, no `defaultTtl`, no `variants`. `views` is the OPTIONAL FILTER the server applies on top of the recursion check: a forward or stub zone is used only for a client whose classified view has effective recursion on, and, when `views` is non-null, only when that view is in it — every other client gets REFUSED (the server takes recursion from the classify result; zones cannot see views' flags). Empty and absent both mean "every recursion-on view", which is why the snapshot carries null for them.
+
+`forward.to[]` / `secondary.primaries[]` are required (every zone, enabled or disabled) and each entry is an IP literal, optionally with a port (`192.0.2.53:5353`, `[::1]:5353`, port 1-65535) — a bracketed IPv4 and an IPv6 zone id are refused. A zone carries only the blocks its kind uses: a `secondary` block on a primary or forward zone, or a `forward` block on anything but a forward zone, is refused `BAD_ZONE` on that field — a kind change drops the old block in the same write. `forward.views[]` (optional, a forward zone only) carries grammar-valid view names, never `all`, no duplicates (ZR-2) — and no subset rule, because no zone lists any view any more. The zone carries NO rrsets: any record in a forward or stub zone is refused `KIND_HAS_NO_DATA`, a `soa` on the zone value is refused `BAD_ZONE`, and a `dnssec` on one is refused `BAD_ZONE` on the `dnssec` field (the boolean for now — the ref shape waits for digby-ext-dnssec). A secondary zone compiles like a primary once its transfer has brought the SOA; until then an enabled secondary refuses `NOT_TRANSFERRED` — the one completeness gate the served compile raises that the write's preview relaxes (beside the apex NS).
 
 ## Disabled zones
 
-`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, views: {} }` (the fingerprint the empty content's — the digest of the empty canonical string) — marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. A DISABLED forward or stub zone carries none of the serial side: `{ zone, kind, disabled: true, views: {}, fingerprint }` — those kinds own no serial, disabled included (the r4 review's should-fix 1), and the pass writes their fingerprint only. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-view content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
+`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, variants: {}, stripped: null, privateAddresses, visibility }` — the same §10.9 surface as the enabled snapshot with no content (the fingerprint the empty content's — the digest of the empty canonical string), marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. The visibility is still derived from the zone's content (a property of the zone, whatever `disabled` says — the derivation reads the content-blind variants, whose stored-string records the summary parses), and `privateAddresses` rides as the zone's setting; `stripped` is null, there is no content to strip. A DISABLED forward or stub zone carries none of the serial side: `{ zone, kind, disabled: true, fingerprint, forward | stub, views, visibility }` — those kinds own no serial, disabled included (the r4 review's should-fix 1), and the pass writes their fingerprint only. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-variant content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
 
 ## Freezing
 
-The snapshot is deep-frozen: every object and array (nodes, rrsets, records arrays, rdata values) is `Object.freeze`d, shared across views where the value is shared (the apex SOA is one frozen object in every view). Two caveats:
+The snapshot is deep-frozen: every object and array (nodes, rrsets, records arrays, rdata values) is `Object.freeze`d, shared across variants where the value is shared (the apex SOA is one frozen object in every variant). Two caveats:
 
 - Compiling freezes the caller's rdata values too — they become part of the snapshot. Reusing the same parsed values across recompiles is fine (freezing is idempotent); mutating them afterwards is not.
 - `Uint8Array` rdata (TXT character-strings and the like) is left UNFROZEN — `Object.freeze` on a typed array with elements throws ("Cannot freeze array buffer views with elements"), so the deep freeze skips array-buffer views rather than refusing every zone that carries TXT, DS, SSHFP or generic `\#` rdata. The arrays' identity is still shared, not copied; treat them as read-only by convention, as the codec already does.
 
 ## Reverse zones
 
-Reverse zones compile like any other: `0.0.10.in-addr.arpa.` and `1.0.10.in-addr.arpa.` with PTR rrsets (view-null for all views, typically) and their own SOA + apex NS. Nothing in the snapshot knows or cares that they are reverse zones; per-view snapshots and every rule above apply unchanged.
+Reverse zones compile like any other: `2.0.192.in-addr.arpa.` and `100.51.198.in-addr.arpa.` with PTR rrsets (view-null for all variants, typically) and their own SOA + apex NS. Nothing in the snapshot knows or cares that they are reverse zones; per-variant snapshots and every rule above apply unchanged.

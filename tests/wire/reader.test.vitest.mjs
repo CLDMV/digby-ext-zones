@@ -222,7 +222,6 @@ describe("the homelab.cldmv.net fixture", () => {
 		expect(zone).toEqual({
 			name: "homelab.cldmv.net.",
 			kind: "primary",
-			views: [],
 			soa: {
 				mname: "ns1.homelab.cldmv.net.",
 				rname: "admin.cldmv.net.",
@@ -439,7 +438,6 @@ describe("the quack.shellback.net fixture", () => {
 		expect(zone).toEqual({
 			name: "quack.shellback.net.",
 			kind: "primary",
-			views: [],
 			soa: {
 				mname: "ns.quack.shellback.net.",
 				rname: "hostmaster.quack.shellback.net.",

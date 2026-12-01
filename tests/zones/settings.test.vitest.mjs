@@ -44,8 +44,10 @@ async function refusal(fn) {
 }
 
 describe("the settings leaves over the composed host", () => {
-	it("list answers an empty object — the schema declares no settings yet", async () => {
-		expect(await t.api.zones.settings.list()).toEqual({});
+	it("list answers the schema — the one setting, the app-pinned private-range table (CLDMV/digby#64)", async () => {
+		const listed = await t.api.zones.settings.list();
+		expect(Object.keys(listed)).toEqual(["privateRanges"]);
+		expect(listed.privateRanges).toBeTruthy();
 	});
 
 	it("get refuses an unknown key with not-found, naming the extension", async () => {

@@ -38,3 +38,7 @@ if (!(probe instanceof Uint8Array) || probe.length !== 4 || probe[0] !== 192 || 
 	throw new Error(`real-wire: the captured surface is not the wire codec (rdata.encode answered ${probe}) — refusing to run the real-codec suites against a stand-in`);
 }
 setWire(api.wire);
+
+// The composed surface itself, exported for the suites that capture a BROKEN variant of it (a leaf that throws)
+// and must restore the real one afterwards — the realness guard above already proved what this answers.
+export const wire = api.wire;

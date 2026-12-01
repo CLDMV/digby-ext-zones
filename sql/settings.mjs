@@ -20,14 +20,16 @@
  */
 
 export const settings = {
-	// Example — replace with your own settings.
-	//
-	// theme: {
-	// 	type: "enum",
-	// 	values: ["light", "dark", "auto"],
-	// 	default: "auto",
-	// 	label:       { i18nKey: "zones.settings.theme.label" },
-	// 	description: { i18nKey: "zones.settings.theme.description" },
-	// 	category: "appearance"
-	// }
+	// The private-range table (CLDMV/digby#64 §10.8): the app pins the one table (its own private-ranges.json) as
+	// this setting's default with userControllable: false — the matcher and the visibility derivation read it at
+	// every compile pass and every check. `access: "readable"` because any caller may read it and only this
+	// extension writes it (and it never does): without it, an outside caller could store a value that beats the
+	// app's pinned default and make every address private.
+	privateRanges: {
+		type: "json",
+		default: [],
+		access: "readable",
+		label: { i18nKey: "zones.settings.privateRanges.label" },
+		description: { i18nKey: "zones.settings.privateRanges.description" }
+	}
 };

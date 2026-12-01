@@ -51,7 +51,8 @@ const EXEMPT = [
 	{ file: "zones.mjs", fn: "keepFaultedDirty", label: "the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen" },
 	{ file: "zones.mjs", fn: "tick", label: "the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff" },
 	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" },
-	{ file: "check.mjs", fn: "collect", label: "the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently" }
+	{ file: "check.mjs", fn: "collect", label: "the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently" },
+	{ file: "private.mjs", fn: "wireValue", label: "the range-entry skip warns and a record skip cannot happen on the served path — a wire error (a bad table address, a stored record the codec refuses) is skipped, any other failure is a fault and propagates" }
 ];
 
 /**
@@ -71,7 +72,9 @@ const WIRE_GATES = [
 	{ file: "compiler.mjs", fn: "checkSoaShape" },
 	{ file: "compiler.mjs", fn: "validateRrset" },
 	{ file: "compiler.mjs", fn: "parseOwner" },
-	{ file: "reader.mjs", fn: "withLine" }
+	{ file: "reader.mjs", fn: "withLine" },
+	// the private matcher's ONE swallow: only a wire error is a skip (the r1 review's must-fix 1) — everything else propagates
+	{ file: "private.mjs", fn: "wireValue" }
 ];
 
 describe("every catch in src/ fails closed (the mechanical check)", () => {

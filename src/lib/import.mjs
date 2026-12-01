@@ -65,8 +65,9 @@ const LANDED = new Set(["applied", "rebased", "tombstoned", "noop"]);
 /**
  * Import one master file. See the module doc for the shape.
  * @param {string} text - the master file
- * @param {{ name?: string, views?: string[], mode?: "create"|"replace", dryRun?: boolean }} [options] - shape-validated
- *   by the leaf; the lib assumes what the design names
+ * @param {{ name?: string, mode?: "create"|"replace", dryRun?: boolean }} [options] - shape-validated by the
+ *   leaf; the lib assumes what the design names (the `views` option is gone, CLDMV/digby#64 — every zone exists in
+ *   every view, and an import never writes a view list)
  * @param {{ zoneOf: (name: string) => Promise<object|null>, rrsetsOf: (name: string) => Promise<object[]>, apply: (mutation: object) => Promise<object> }} deps -
  *   the store accessors, wired to `self.host.records.*` by the leaf
  * @returns {Promise<{ zone: string, mode: string, dryRun: boolean, fileSerial: number|null, plan: { zone: "create"|"update"|"noop", create: number, update: number, remove: number, unchanged: number, sourced: number }, warnings: Array<{ code: string, owner?: string, type?: number, line?: number, message: string }>, check?: object }>}
@@ -123,11 +124,11 @@ export async function importZoneFile(text, options = {}, deps) {
 		refuse(ZoneErrorCode.ZONE_NOT_FOUND, `no zone "${zoneName}" is stored`, { zone: zoneName, field: "name" });
 	}
 
-	const zoneValue = { name: zoneName, kind: "primary", views: options.views ?? parsed.zone.views, soa: parsed.zone.soa, defaultTtl: parsed.zone.defaultTtl };
+	const zoneValue = { name: zoneName, kind: "primary", soa: parsed.zone.soa, defaultTtl: parsed.zone.defaultTtl };
 	const storedRows = mode === "replace" ? await deps.rrsetsOf(zoneName) : [];
 	const diff =
 		mode === "replace"
-			? diffReplace(current, storedRows, merged, zoneValue, options)
+			? diffReplace(current, storedRows, merged, zoneValue)
 			: { plan: { zone: "create", create: merged.length, update: 0, remove: 0, unchanged: 0, sourced: 0 }, removes: [], updates: [], creates: merged, zoneFields: {} };
 
 	// THE PRE-CHECK (R1): the final merged state, checked before any write. A dryRun stops here — the plan and the
@@ -144,7 +145,7 @@ export async function importZoneFile(text, options = {}, deps) {
 	// The writes: the zone record first (create or update — a noop replace writes none), then the rrsets in batches of
 	// at most IMPORT_BATCH_MAX, removes before updates before creates (R6). One action joins them all.
 	if (mode === "create") {
-		await write(deps, { recordType: "zone", op: "create", id: UUID.TB().toString(), fields: { name: zoneName, kind: "primary", views: zoneValue.views, soa: zoneValue.soa, defaultTtl: zoneValue.defaultTtl } }, { owner: zoneName });
+		await write(deps, { recordType: "zone", op: "create", id: UUID.TB().toString(), fields: { name: zoneName, kind: "primary", soa: zoneValue.soa, defaultTtl: zoneValue.defaultTtl } }, { owner: zoneName });
 	} else if (diff.plan.zone === "update") {
 		await write(deps, { recordType: "zone", op: "update", id: current.id, fields: diff.zoneFields, ifRevision: current.rowVersion }, { owner: zoneName });
 	}
@@ -209,10 +210,9 @@ function mergeRrsets(rrsets, lines) {
  * @param {object[]} storedRows - the zone's stored rrset rows
  * @param {object[]} merged - the file's merged rrsets
  * @param {object} zoneValue - the parsed zone value (the soa as parsed, serial included)
- * @param {{ views?: string[] }} options - the import's options (the views option updates the stored views)
  * @returns {{ plan: object, removes: object[], updates: Array<{ row: object, rrset: object }>, creates: object[], zoneFields: object }}
  */
-function diffReplace(current, storedRows, merged, zoneValue, options) {
+function diffReplace(current, storedRows, merged, zoneValue) {
 	const plan = { zone: "noop", create: 0, update: 0, remove: 0, unchanged: 0, sourced: 0 };
 	const removes = [];
 	const updates = [];
@@ -260,12 +260,12 @@ function diffReplace(current, storedRows, merged, zoneValue, options) {
 		removes.push(row);
 		plan.remove++;
 	}
-	// The zone fields: the soa compares WITHOUT its serial (R4) and the defaultTtl plainly; the views option replaces
-	// the stored views when given and different. The kind, the disabled flag and everything else are never touched.
+	// The zone fields: the soa compares WITHOUT its serial (R4) and the defaultTtl plainly. The kind, the disabled
+	// flag and everything else are never touched — and `views` is gone (CLDMV/digby#64): there is no view list to
+	// write, on the zone value or in the import options.
 	const zoneFields = {};
 	if (!soaEqual(current.soa, zoneValue.soa)) zoneFields.soa = zoneValue.soa;
 	if ((current.defaultTtl ?? null) !== (zoneValue.defaultTtl ?? null)) zoneFields.defaultTtl = zoneValue.defaultTtl;
-	if (Array.isArray(options.views) && JSON.stringify(options.views) !== JSON.stringify(current.views ?? [])) zoneFields.views = options.views;
 	plan.zone = Object.keys(zoneFields).length > 0 ? "update" : "noop";
 	return { plan, removes, updates, creates, zoneFields };
 }

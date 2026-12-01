@@ -16,7 +16,7 @@
  * `t.actions.act("zones.import.file" | "zones.export.file" | "zones.check" | "zones.import.parse", [...], ADA)`, a
  * signed-in caller. The round's pins live here: the rollback on refusal (nothing stored), the replace that never
  * touches the sourced or view-tagged rrsets, the serial that is never imported (the first compiled serial is strictly
- * greater than the file's — R4), the VIEW_REQUIRED export, and the R2 size cap (500 rrsets land inside the default
+ * greater than the file's — R4), the per-variant export, and the R2 size cap (500 rrsets land inside the default
  * action deadline; 501 refuse). The fixtures are synthetic, RFC 2606 names and documentation ranges only.
  */
 
@@ -113,7 +113,7 @@ const bulkZone = (total) =>
 
 describe("the io round over the real host (digby#14)", () => {
 	it("import.file creates example.com and its rrsets in one action — the plan, the fileSerial, the soa as parsed (R4)", async () => {
-		const r = await act("zones.import.file", [fixture("example.com.zone"), { name: "example.com.", views: ["office"] }]);
+		const r = await act("zones.import.file", [fixture("example.com.zone"), { name: "example.com." }]);
 		expect(r.ok).toBe(true);
 		expect(r.value.zone).toBe("example.com.");
 		expect(r.value.mode).toBe("create");
@@ -185,7 +185,8 @@ describe("the io round over the real host (digby#14)", () => {
 		expect(r.value.plan).toEqual({ zone: "create", create: 6, update: 0, remove: 0, unchanged: 0, sourced: 0 });
 		expect(r.value.check.errors).toHaveLength(1);
 		expect(r.value.check.errors[0]).toMatchObject({ code: "CNAME_COEXISTENCE", owner: "www.broken.example.org.", type: TYPE.CNAME });
-		expect(r.value.check.warnings).toEqual([]); // the warnings wait for the errors (R9)
+		// The range warnings ride beside the errors (§15.2); the content warnings wait for the errors (R9).
+		expect(r.value.check.warnings).toEqual([expect.objectContaining({ code: "NO_PRIVATE_RANGES" })]);
 		expect(await t.api.zones.get("broken.example.org.")).toBeNull();
 	});
 
@@ -207,7 +208,7 @@ describe("the io round over the real host (digby#14)", () => {
 			fields: { zone: "example.com.", name: "dyn.example.com.", type: TYPE.A, view: null, ttl: 300, records: [{ address: "192.0.2.50" }], comment: null, source: "machines" }
 		});
 		expect(machines.status).toBe("applied");
-		// The view-tagged rrset: the stored zone carries views ["office"], so the tag is legal.
+		// The view-tagged rrset: a grammar-valid tag is legal on any zone now (CLDMV/digby#64).
 		const tagged = await t.api.zones.record.set({ zone: "example.com.", name: "office-only.example.com.", type: TYPE.A, view: "office", records: [{ address: "192.0.2.70" }] });
 		expect(tagged.status).toBe("applied");
 
@@ -246,38 +247,21 @@ describe("the io round over the real host (digby#14)", () => {
 	it("the check leaf: the replaced zone checks clean, and a missing zone answers null", async () => {
 		const clean = await act("zones.check", ["example.com."]);
 		expect(clean.ok).toBe(true);
-		expect(clean.value).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [] });
+		// The check report carries the range warnings (the setting defaults empty) and the visibility report (§10.5).
+		expect(clean.value).toMatchObject({ zone: "example.com.", ok: true, errors: [], warnings: [expect.objectContaining({ code: "NO_PRIVATE_RANGES" })], visibility: { setting: "local", effective: "all", reason: "AUTO_HAS_PUBLIC" } });
 		expect(await act("zones.check", ["ghost.example."])).toEqual({ ok: true, value: null });
 	});
 
-	it("export.file refuses VIEW_REQUIRED on a multi-view zone without one (the pin), and takes the view when given", async () => {
-		const made = await act("zones.import.file", [fixture("100.51.198.in-addr.arpa.zone"), { views: ["lan", "wan"] }]);
+	it("export.file takes the view when given, and falls back to the all variant without one (CLDMV/digby#64 — VIEW_REQUIRED is gone)", async () => {
+		const made = await act("zones.import.file", [fixture("100.51.198.in-addr.arpa.zone"), {}]);
 		expect(made.ok).toBe(true);
 		await compileNow(serialOf("100.51.198.in-addr.arpa."));
-		const refused = await act("zones.export.file", ["100.51.198.in-addr.arpa."]);
-		expect(refused.ok).toBe(false);
-		expect(refused.code).toBe("VIEW_REQUIRED");
-		expect(refused.field).toBe("view");
-		const lan = await act("zones.export.file", ["100.51.198.in-addr.arpa.", { view: "lan" }]);
-		expect(lan.ok).toBe(true);
-		expect(lan.value).toContain("1 PTR www.example.net.");
-	});
-
-	it("a zone whose views include a literal \"all\" still refuses VIEW_REQUIRED without one (M1)", async () => {
-		const text = [
-			"$ORIGIN allviews.example.com.",
-			"$TTL 300",
-			"@ SOA ns1.allviews.example.com. hostmaster.allviews.example.com. 1 7200 900 1209600 300",
-			"@ NS ns1.allviews.example.com.",
-			"ns1 A 192.0.2.1"
-		].join("\n") + "\n";
-		const made = await act("zones.import.file", [text, { views: ["all", "wan"] }]);
-		expect(made.ok).toBe(true);
-		await compileNow(serialOf("allviews.example.com."));
-		const refused = await act("zones.export.file", ["allviews.example.com."]);
-		expect(refused.ok, refused.ok ? "" : JSON.stringify({ code: refused.code, message: refused.err?.message })).toBe(false);
-		expect(refused.code).toBe("VIEW_REQUIRED");
-		expect(refused.field).toBe("view");
+		const all = await act("zones.export.file", ["100.51.198.in-addr.arpa."]);
+		expect(all.ok).toBe(true);
+		expect(all.value).toContain("1 PTR www.example.net.");
+		const named = await act("zones.export.file", ["100.51.198.in-addr.arpa.", { view: "lan" }]);
+		expect(named.ok).toBe(true); // no rrset carries the tag: the all variant comes back
+		expect(named.value).toBe(all.value);
 	});
 
 	it("the size cap: 500 rrsets land inside the default action deadline; 501 refuse IMPORT_TOO_LARGE (R2)", async () => {

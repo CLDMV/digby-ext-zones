@@ -68,7 +68,7 @@ describe("wire failures arrive wrapped, the wire failure underneath as cause", (
 	});
 
 	it("exportSnapshot wraps an unparseable zone name the same way", () => {
-		const err = refusal(() => exportSnapshot({ zone: "example", soa: { records: [SOA] }, serial: 1, defaultTtl: 3600, views: { all: { nodes: {} } } }), ZoneErrorCode.BAD_ZONE);
+		const err = refusal(() => exportSnapshot({ zone: "example", soa: { records: [SOA] }, serial: 1, defaultTtl: 3600, variants: { all: { nodes: {} } } }), ZoneErrorCode.BAD_ZONE);
 		expect(isWireError(err.cause)).toBe(true);
 	});
 });

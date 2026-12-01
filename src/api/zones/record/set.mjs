@@ -19,7 +19,7 @@
  * resolves WHICH record the mutation names and hands the apply the merged fields.
  *
  * The mutation is either an rrset value — `type` a number, with `zone`, `name`, `view`, `ttl`, `records`, `comment`,
- * `source` — or a zone value — `name`, `kind`, `views`, `soa`, `serialPolicy`, `defaultTtl`, `disabled` (no `type`).
+ * `source` — or a zone value — `name`, `kind`, `soa`, `serialPolicy`, `defaultTtl`, `disabled` (no `type`).
  * An existing record is matched by `id`, or (without one) by its natural key — the derived unique `key`, through
  * `self.host.records.find` (the r3 review's M7.5; never a query over the table): (zone, name, type, view, source) for
  * an rrset (the r2 review's M2 — the source is part of what one record IS, so a manual override resolves to the manual
