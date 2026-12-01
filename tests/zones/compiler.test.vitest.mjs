@@ -888,12 +888,12 @@ describe("the root zone and the cut walk", () => {
 // ---------------------------------------------------------------------------
 
 const FORWARD_TO = ["192.0.2.1"];
-const TS_TO = ["100.100.100.100"];
+const TS_TO = ["198.51.100.53"];
 const NS_RR = () => rr("example.", TYPE.NS, [NS("ns1.example.")], { zone: "example." });
 
 describe("rules by kind: forward (the Q4 decision)", () => {
 	it("the slice-1 zones compile to forwarding snapshots, served as kind forward — no serial, no soa", () => {
-		for (const [name, to] of [["lan.example.", FORWARD_TO], ["tail935f4f.ts.net.", TS_TO]]) {
+		for (const [name, to] of [["lan.example.", FORWARD_TO], ["ts.example.", TS_TO]]) {
 			const snap = compileZone({ name, kind: "forward", forward: { to, views: ["*"] } }, [], null, { now: NOW });
 			expect(snap.kind).toBe("forward");
 			expect(snap.forward).toEqual({ to });

@@ -493,7 +493,7 @@ describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "lan.example.", kind: "forward", forward: { to: ["192.0.2.53"], views: ["*"] } }], rrsets: [] });
 		const snapshots = new Map();
 		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (n) => snapshots.delete(n) } });
-		s.zones[0].forward = { to: ["100.100.100.100"], views: ["*"] };
+		s.zones[0].forward = { to: ["198.51.100.53"], views: ["*"] };
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (n) => snapshots.delete(n) } });
 		expect(out[0].changed).toBe(true);
 		expect(out[0].serial).toBeUndefined();
