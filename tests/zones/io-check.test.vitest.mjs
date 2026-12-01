@@ -81,12 +81,29 @@ describe("the owner groups", () => {
 	});
 
 	it("a forward zone checks only that the zone value validates (R9) — no rrsets, no warnings, and its visibility derives from where it sends queries", () => {
-		const out = checkZone({ ...ZONE, kind: "forward", soa: undefined, forward: { to: ["192.0.2.253"] } }, [rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }])], { privateRanges: RANGES });
+		const out = checkZone({ ...ZONE, kind: "forward", soa: undefined, forward: { to: ["192.0.2.253"], views: ["*"] } }, [rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }])], { privateRanges: RANGES });
 		expect(out).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [], visibility: { setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 target addresses are private" } });
 	});
 
+	it("a forward or stub zone whose view list is [] warns FORWARD_NO_VIEWS — it forwards for nobody (the M6 amendment)", () => {
+		const fwd = checkZone({ ...ZONE, kind: "forward", soa: undefined, forward: { to: ["192.0.2.253"], views: [] } }, [], { privateRanges: RANGES });
+		expect(fwd.ok).toBe(true);
+		expect(fwd.errors).toEqual([]);
+		expect(fwd.warnings).toEqual([{ code: "FORWARD_NO_VIEWS", zone: "example.com.", message: 'zone "example.com." carries an empty view list — it forwards for nobody (M6)' }]);
+		const stub = checkZone({ ...ZONE, kind: "stub", soa: undefined, secondary: { primaries: ["192.0.2.253"], views: [] } }, [], { privateRanges: RANGES });
+		expect(stub.ok).toBe(true);
+		expect(stub.warnings).toEqual([{ code: "FORWARD_NO_VIEWS", zone: "example.com.", message: 'zone "example.com." carries an empty view list — it forwards for nobody (M6)' }]);
+	});
+
+	it("a forward or stub zone whose view list is ["*"] warns nothing (the M6 amendment)", () => {
+		const fwd = checkZone({ ...ZONE, kind: "forward", soa: undefined, forward: { to: ["192.0.2.253"], views: ["*"] } }, [], { privateRanges: RANGES });
+		expect(fwd.warnings).toEqual([]);
+		const stub = checkZone({ ...ZONE, kind: "stub", soa: undefined, secondary: { primaries: ["192.0.2.253"], views: ["lan"] } }, [], { privateRanges: RANGES });
+		expect(stub.warnings).toEqual([]);
+	});
+
 	it("a stub zone checks only that the zone value validates — its visibility derives from its primaries", () => {
-		const out = checkZone({ ...ZONE, kind: "stub", soa: undefined, secondary: { primaries: ["192.0.2.253"] } }, [], { privateRanges: RANGES });
+		const out = checkZone({ ...ZONE, kind: "stub", soa: undefined, secondary: { primaries: ["192.0.2.253"], views: ["*"] } }, [], { privateRanges: RANGES });
 		expect(out).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [], visibility: { setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 target addresses are private" } });
 	});
 });

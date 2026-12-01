@@ -14,10 +14,11 @@
 
 /**
  * @fileoverview The forward and stub snapshot shape (CLDMV/digby#64 §10.7): ONE entry, not per-view entries —
- * `{ zone, kind, disabled, fingerprint, forward: { to } | stub: { primaries }, views: [...forward.views] | null }`.
- * `views` is the `forward.views` filter as given, null when it is empty or absent (empty and absent both mean
- * "every recursion-on view"); a stub zone has no filter and carries null. The server applies the recursion check
- * from the classify result — the snapshot only carries the filter.
+ * `{ zone, kind, disabled, fingerprint, forward: { to } | stub: { primaries }, views: "*" | [...names] }` (the M6
+ * amendment: the list is required — a forward zone's `forward.views`, a stub's `secondary.views`). `views` is the
+ * string `"*"` when the stored list is `["*"]` (every recursion-on view), otherwise the names array, `[]` staying
+ * `[]` — the zone forwards for nobody. The server applies the recursion check from the classify result — the
+ * snapshot only carries the list.
  */
 
 // The fake wire, captured before anything else evaluates — THIS suite's stand-in only (see tests/setup-wire.mjs).
@@ -29,8 +30,8 @@ import { TYPE } from "../../src/lib/codec.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 
 
-const forwardZone = (over = {}) => ({ name: "example.net.", kind: "forward", forward: { to: ["192.0.2.53"] }, disabled: false, ...over });
-const stubZone = (over = {}) => ({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"] }, disabled: false, ...over });
+const forwardZone = (over = {}) => ({ name: "example.net.", kind: "forward", forward: { to: ["192.0.2.53"], views: ["*"] }, disabled: false, ...over });
+const stubZone = (over = {}) => ({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"], views: ["*"] }, disabled: false, ...over });
 
 /**
  * Assert `fn` refuses with exactly `code`.
@@ -64,15 +65,19 @@ describe("the forward and stub snapshot shape (§10.7)", () => {
 		expect(snap.fingerprint).toMatch(/^[0-9a-f]{64}$/);
 	});
 
-	it("`views` is null when `forward.views` is empty or absent — both mean every recursion-on view", () => {
-		expect(compileZone(forwardZone(), [], null, { now: 0 }).views).toBeNull();
-		expect(compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: [] } }), [], null, { now: 0 }).views).toBeNull();
+	it("`views` is the string \"*\" when the stored list is [\"*\"] — every recursion-on view (the M6 amendment)", () => {
+		expect(compileZone(forwardZone(), [], null, { now: 0 }).views).toBe("*");
 	});
 
-	it("a stub zone carries `stub: { primaries }` and no filter (views is null)", () => {
+	it("`views` is the names array as stored, and `[]` stays [] — the zone forwards for nobody (the M6 amendment)", () => {
+		expect(compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: ["lan", "office"] } }), [], null, { now: 0 }).views).toEqual(["lan", "office"]);
+		expect(compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: [] } }), [], null, { now: 0 }).views).toEqual([]);
+	});
+
+	it("a stub zone carries `stub: { primaries }` and its `secondary.views` as the list", () => {
 		const snap = compileZone(stubZone(), [], null, { now: 0 });
 		expect(snap.stub).toEqual({ primaries: ["192.0.2.54"] });
-		expect(snap.views).toBeNull();
+		expect(snap.views).toBe("*");
 		expect(snap.forward).toBeUndefined();
 	});
 
@@ -80,12 +85,12 @@ describe("the forward and stub snapshot shape (§10.7)", () => {
 		const snap = compileZone(forwardZone({ disabled: true }), [], null, { now: 0 });
 		expect(snap.disabled).toBe(true);
 		expect(snap.forward).toEqual({ to: ["192.0.2.53"] });
-		expect(snap.views).toBeNull();
+		expect(snap.views).toBe("*");
 	});
 
 	it("a forwarder or filter change moves the fingerprint without a serial bump (there is none to bump)", () => {
 		const a = compileZone(forwardZone(), [], null, { now: 0 }).fingerprint;
-		const b = compileZone(forwardZone({ forward: { to: ["192.0.2.54"] } }), [], null, { now: 0 }).fingerprint;
+		const b = compileZone(forwardZone({ forward: { to: ["192.0.2.54"], views: ["*"] } }), [], null, { now: 0 }).fingerprint;
 		const c = compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: ["lan"] } }), [], null, { now: 0 }).fingerprint;
 		expect(a).not.toBe(b);
 		expect(a).not.toBe(c);
@@ -93,5 +98,40 @@ describe("the forward and stub snapshot shape (§10.7)", () => {
 
 	it("any rrset in a forward or stub zone is still refused KIND_HAS_NO_DATA", () => {
 		expectRefusal(() => compileZone(forwardZone(), [{ zone: "example.net.", name: "example.net.", type: TYPE.A, view: null, ttl: null, records: [{ address: "192.0.2.1" }], comment: null, source: "manual" }], null, { now: 0 }), ZoneErrorCode.KIND_HAS_NO_DATA);
+	});
+});
+
+describe("ZR-2: the forward/stub view list is required and entry-checked (the M6 amendment)", () => {
+	it("a forward zone with no list is refused BAD_VIEW on forward.views — absent is no longer \"every view\"", () => {
+		expectRefusal(() => compileZone({ name: "example.net.", kind: "forward", forward: { to: ["192.0.2.53"] }, disabled: false }, [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("a stub zone with no list is refused BAD_VIEW on secondary.views", () => {
+		expectRefusal(() => compileZone({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"] }, disabled: false }, [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("a non-array list is refused BAD_VIEW on the list's field", () => {
+		expectRefusal(() => compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: "lan" } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => compileZone(stubZone({ secondary: { primaries: ["192.0.2.54"], views: "lan" } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("a plain secondary carrying secondary.views is refused BAD_VIEW — only a stub does", () => {
+		expectRefusal(() => compileZone({ name: "s.example.", kind: "secondary", secondary: { primaries: ["192.0.2.54"], views: ["*"] }, disabled: false }, [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("an entry that is not a view name, or is `all`, is refused BAD_VIEW on the list's field", () => {
+		expectRefusal(() => compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: ["Lan"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: ["all"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => compileZone(stubZone({ secondary: { primaries: ["192.0.2.54"], views: ["all"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("`*` stands alone: beside any other entry it is refused BAD_VIEW", () => {
+		expectRefusal(() => compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: ["*", "lan"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => compileZone(stubZone({ secondary: { primaries: ["192.0.2.54"], views: ["lan", "*"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+	});
+
+	it("a duplicate entry is refused BAD_VIEW on the list's field", () => {
+		expectRefusal(() => compileZone(forwardZone({ forward: { to: ["192.0.2.53"], views: ["lan", "lan"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => compileZone(stubZone({ secondary: { primaries: ["192.0.2.54"], views: ["lan", "lan"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW);
 	});
 });

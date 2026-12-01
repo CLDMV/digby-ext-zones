@@ -106,9 +106,9 @@ describe("the §10.9 snapshot shape", () => {
 	});
 
 	it("a stub zone's snapshot is exactly the §10.7 entry", () => {
-		const snap = compileZone({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const snap = compileZone({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"], views: ["*"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(Object.keys(snap).sort()).toEqual(["disabled", "fingerprint", "kind", "stub", "views", "visibility", "zone"]);
 		expect(snap.stub).toEqual({ primaries: ["192.0.2.54"] });
-		expect(snap.views).toBeNull();
+		expect(snap.views).toBe("*"); // the M6 amendment: the ["*"] list compiles to the string
 	});
 });

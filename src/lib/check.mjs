@@ -79,8 +79,14 @@ export function checkZone(zone, rrsets, options = {}) {
 		result.warnings.push({ code: warning.code, ...(warning.index !== undefined ? { index: warning.index } : {}), reason: warning.reason, message: warning.message });
 	}
 	// A forward or stub zone carries no record content (the Q4 decision) — the zone value validating is the whole
-	// check; its visibility derives from where it sends queries (§10.5).
+	// check; its visibility derives from where it sends queries (§10.5). ZR-2 (the M6 amendment): the zone's view
+	// list is required, and an EMPTY one means the zone forwards for nobody — warned so the operator sees it (the
+	// write allows `[]` on purpose; the compile serves it the same way).
 	if (zone.kind === "forward" || zone.kind === "stub") {
+		const list = zone.kind === "forward" ? zone.forward?.views : zone.secondary?.views;
+		if (Array.isArray(list) && list.length === 0) {
+			result.warnings.push({ code: "FORWARD_NO_VIEWS", zone: zone.name, message: `zone "${zone.name}" carries an empty view list — it forwards for nobody (M6)` });
+		}
 		return { ...result, visibility: forwardVisibility(zone, parsed.table) };
 	}
 

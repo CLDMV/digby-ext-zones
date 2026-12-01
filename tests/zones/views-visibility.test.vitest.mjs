@@ -213,28 +213,28 @@ describe("visibility: stored-string hints agree across the code paths (MF2)", ()
 
 describe("visibility: forward and stub zones derive from where they send queries", () => {
 	it("a forward zone to a private target is private — the port is split before the match", () => {
-		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["192.0.2.53:5353"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["192.0.2.53:5353"], views: ["*"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(snap.visibility).toEqual({ setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 target addresses are private" });
 	});
 
 	it("a forward zone to a public target is visible — detail names the address", () => {
-		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["203.0.113.53:5353"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["203.0.113.53:5353"], views: ["*"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(snap.visibility.effective).toBe("all");
 		expect(snap.visibility.reason).toBe("AUTO_HAS_PUBLIC");
 		expect(snap.visibility.detail).toContain("203.0.113.53:5353");
 	});
 
 	it("a bracketed IPv6 target with a port splits before the match", () => {
-		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["[2001:db8:ffff::53]:53"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["[2001:db8:ffff::53]:53"], views: ["*"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(snap.visibility.effective).toBe("all");
 		expect(snap.visibility.reason).toBe("AUTO_HAS_PUBLIC");
 		// The same host inside the fixture table would be private.
-		const priv = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["[2001:db8:1::53]:53"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const priv = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["[2001:db8:1::53]:53"], views: ["*"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(priv.visibility.effective).toBe("private");
 	});
 
 	it("a stub zone derives from its primaries", () => {
-		const snap = compileZone({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const snap = compileZone({ name: "example.org.", kind: "stub", secondary: { primaries: ["192.0.2.54"], views: ["*"] }, disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(snap.visibility.effective).toBe("private");
 	});
 
@@ -249,7 +249,7 @@ describe("visibility: forward and stub zones derive from where they send queries
 	});
 
 	it("the locked settings lock a forward zone too", () => {
-		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["203.0.113.53"] }, visibility: "private", disabled: false }, [], null, { now: 0, privateRanges: RANGES });
+		const snap = compileZone({ name: "example.net.", kind: "forward", forward: { to: ["203.0.113.53"], views: ["*"] }, visibility: "private", disabled: false }, [], null, { now: 0, privateRanges: RANGES });
 		expect(snap.visibility).toEqual({ setting: "local", effective: "private", reason: "LOCKED_PRIVATE", detail: null });
 	});
 });

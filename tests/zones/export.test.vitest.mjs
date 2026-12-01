@@ -86,7 +86,7 @@ describe("the exporter's own refusals stay bare ZoneErrors", () => {
 });
 
 describe("a forwarding or stub zone has no master-file content (the Q4 decision)", () => {
-	const FWD = { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] } };
+	const FWD = { name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"], views: ["*"] } };
 
 	it("exportZone refuses a forward zone value", () => {
 		refusal(() => exportZone(FWD, []), ZoneErrorCode.BAD_ZONE);

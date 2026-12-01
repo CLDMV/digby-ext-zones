@@ -360,13 +360,13 @@ describe("rule: the zone value's structured shapes (the r2 review's S3 — the c
 		// refuse one (BAD_ZONE, field soa).
 		const out = validateZoneWrite({ op: "create", fields: { name: "x.example.", kind: "primary", soa: SOA, dnssec: true } }, null, by(), store([], []));
 		expect(out.fields.dnssec).toBe(true);
-		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] }, soa: SOA } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
-		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] }, dnssec: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
-		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"] }, dnssec: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: ["*"] }, soa: SOA } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: ["*"] }, dnssec: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => validateZoneWrite({ op: "create", fields: { name: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"], views: ["*"] }, dnssec: true } }, null, by(), store([], [])), ZoneErrorCode.BAD_ZONE);
 		// The refusal names the field the rule is about.
 		const caught = (() => {
 			try {
-				validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] }, dnssec: true } }, null, by(), store([], []));
+				validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: ["*"] }, dnssec: true } }, null, by(), store([], []));
 			} catch (err) {
 				return toAnswer(err);
 			}
@@ -394,6 +394,47 @@ describe("rule: the zone value's structured shapes (the r2 review's S3 — the c
 		// The drop rides the write: the merged value carries no leftover block.
 		const out = validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["192.0.2.1"] }, soa: null, secondary: null } }, z, by(), store([z], []));
 		expect(out.fields.kind).toBe("forward");
+	});
+
+	it("ZR-2a (the M6 amendment): a create of a forward or stub zone with no list is normalized to [\"*\"]", () => {
+		const out = validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] } } }, null, by(), store([], []));
+		expect(out.fields.forward).toEqual({ to: ["192.0.2.1"], views: ["*"] });
+		const stub = validateZoneWrite({ op: "create", fields: { name: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"] } } }, null, by(), store([], []));
+		expect(stub.fields.secondary).toEqual({ primaries: ["192.0.2.1"], views: ["*"] });
+		// An explicit list rides as written — `[]` (forward for nobody) included.
+		const empty = validateZoneWrite({ op: "create", fields: { name: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: [] } } }, null, by(), store([], []));
+		expect(empty.fields.forward).toEqual({ to: ["192.0.2.1"], views: [] });
+	});
+
+	it("ZR-2a: a kind change to forward or stub gets [\"*\"] when the write names no list", () => {
+		const z = zoneRow({ soa: null, dnssec: null });
+		const out = validateZoneWrite({ op: "update", fields: { kind: "forward", forward: { to: ["192.0.2.1"] }, soa: null, dnssec: null } }, z, by(), store([z], []));
+		expect(out.fields.forward).toEqual({ to: ["192.0.2.1"], views: ["*"] });
+	});
+
+	it("ZR-2a: an update cannot remove the list — a forward block written without it is refused BAD_VIEW", () => {
+		const z = zoneRow({ soa: null, kind: "forward", forward: { to: ["192.0.2.1"], views: ["lan"] } });
+		expectRefusal(
+			() => validateZoneWrite({ op: "update", fields: { forward: { to: ["192.0.2.2"] } } }, z, by(), store([z], [])),
+			ZoneErrorCode.BAD_VIEW
+		);
+		// The list rides when the write does not name the block at all.
+		const out = validateZoneWrite({ op: "update", fields: { disabled: true } }, z, by(), store([z], []));
+		expect(out.fields.disabled).toBe(true);
+	});
+
+	it("ZR-2a: a stored row that predates the rule (no list to lose) normalizes like a kind change", () => {
+		const z = zoneRow({ soa: null, kind: "forward", forward: { to: ["192.0.2.1"] } });
+		const out = validateZoneWrite({ op: "update", fields: { forward: { to: ["192.0.2.2"] } } }, z, by(), store([z], []));
+		expect(out.fields.forward).toEqual({ to: ["192.0.2.2"], views: ["*"] });
+	});
+
+	it("ZR-2: a plain secondary carrying secondary.views is refused BAD_VIEW on the write path too", () => {
+		const z = zoneRow({ soa: SOA, kind: "secondary", secondary: { primaries: ["192.0.2.1"], views: ["*"] } });
+		expectRefusal(
+			() => validateZoneWrite({ op: "update", fields: { secondary: { primaries: ["192.0.2.2"], views: ["*"] } } }, z, by(), store([z], [])),
+			ZoneErrorCode.BAD_VIEW
+		);
 	});
 
 	it("a forward zone's forward block, a secondary's primaries and dnssec's shape are ruled whatever disabled says", () => {
@@ -629,8 +670,8 @@ describe("the owner-local preview equals the full-zone preview over the producti
 	const twoView = zoneRow({ views: ["a", "b"] });
 	const secondary = zoneRow({ kind: "secondary", secondary: { primaries: ["192.0.2.53"] }, soa: undefined });
 	const transferred = zoneRow({ kind: "secondary", secondary: { primaries: ["192.0.2.53"] }, soa: SOA });
-	const forwardZone = zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] }, soa: undefined });
-	const stubZone = zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"] }, soa: undefined });
+	const forwardZone = zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: ["*"] }, soa: undefined });
+	const stubZone = zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"], views: ["*"] }, soa: undefined });
 
 	/**
 	 * One differential verdict: the lib's refuse/accept over the PRODUCTION read (the r4 review's M8) against the
@@ -876,8 +917,8 @@ describe("the soa's own serial (the r2 review's R6a/R6b nit)", () => {
 
 describe("the kind rules at the write (the Q4 decision)", () => {
 	it("RED — an rrset into a forward or stub zone is refused KIND_HAS_NO_DATA, the answer naming `kind`", () => {
-		const fz = zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] }, soa: undefined });
-		const sz = zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"] }, soa: undefined });
+		const fz = zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: ["*"] }, soa: undefined });
+		const sz = zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"], views: ["*"] }, soa: undefined });
 		const caught = (() => {
 			try {
 				validateRrsetWrite({ op: "create", fields: { zone: "f.example.", name: "gw.f.example.", type: TYPE.A, records: [{ address: "192.0.2.9" }] } }, null, by(), store([fz, sz], []));
@@ -915,8 +956,8 @@ describe("the kind rules at the write (the Q4 decision)", () => {
 			}
 			expect(actual, label).toBe(expected);
 		};
-		kindDiff({ ...zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"] }, soa: undefined }) }, "forward", { op: "create", fields: { zone: "f.example.", name: "gw.f.example.", type: TYPE.A, records: [{ address: "192.0.2.9" }] } });
-		kindDiff({ ...zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"] }, soa: undefined }) }, "stub", { op: "create", fields: { zone: "s.example.", name: "gw.s.example.", type: TYPE.A, records: [{ address: "192.0.2.9" }] } });
+		kindDiff({ ...zoneRow({ id: "zf", name: "f.example.", key: "f.example.", kind: "forward", forward: { to: ["192.0.2.1"], views: ["*"] }, soa: undefined }) }, "forward", { op: "create", fields: { zone: "f.example.", name: "gw.f.example.", type: TYPE.A, records: [{ address: "192.0.2.9" }] } });
+		kindDiff({ ...zoneRow({ id: "zs", name: "s.example.", key: "s.example.", kind: "stub", secondary: { primaries: ["192.0.2.1"], views: ["*"] }, soa: undefined }) }, "stub", { op: "create", fields: { zone: "s.example.", name: "gw.s.example.", type: TYPE.A, records: [{ address: "192.0.2.9" }] } });
 		kindDiff({ ...zoneRow({ id: "zs2", name: "example.", kind: "secondary", secondary: { primaries: ["192.0.2.1"] }, soa: undefined }) }, "not-transferred secondary", { op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.A, records: [{ address: "192.0.2.9" }] } });
 	});
 });

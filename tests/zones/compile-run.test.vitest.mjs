@@ -479,7 +479,7 @@ describe("the fingerprint is a digest at scale (the r3 review's M6)", () => {
 
 describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 	it("a forward zone's pass writes the fingerprint and NO serial — and an unchanged forwarding shape writes nothing", async () => {
-		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } }], rrsets: [] });
+		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"], views: ["*"] } }], rrsets: [] });
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map() });
 		expect(out[0]).toEqual({ zone: "localdomain.", ok: true, serial: undefined, changed: true });
 		expect(s.applied[0].fields).toEqual({ fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) });
@@ -490,10 +490,10 @@ describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 	});
 
 	it("a forwarder change moves the fingerprint (and nothing else): the write carries the new digest", async () => {
-		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } }], rrsets: [] });
+		const s = fakeStore({ zones: [{ id: "z1", rowVersion: 1, name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"], views: ["*"] } }], rrsets: [] });
 		const snapshots = new Map();
 		await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (n) => snapshots.delete(n) } });
-		s.zones[0].forward = { to: ["100.100.100.100"] };
+		s.zones[0].forward = { to: ["100.100.100.100"], views: ["*"] };
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: { ...wrapMap(snapshots), names: () => [...snapshots.keys()], forget: (n) => snapshots.delete(n) } });
 		expect(out[0].changed).toBe(true);
 		expect(out[0].serial).toBeUndefined();
@@ -503,8 +503,8 @@ describe("the pass over the kind-aware zones (the Q4 decision)", () => {
 	it("a DISABLED forward or stub zone's pass writes the fingerprint and NO serial (the r4 review's should-fix 1 — K3)", async () => {
 		const s = fakeStore({
 			zones: [
-				{ id: "zf", rowVersion: 1, name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"] }, disabled: true, serial: 2026113001 },
-				{ id: "zs", rowVersion: 1, name: "s.example.", kind: "stub", secondary: { primaries: ["10.0.0.1"] }, disabled: true, serial: 2026113001 }
+				{ id: "zf", rowVersion: 1, name: "f.example.", kind: "forward", forward: { to: ["10.0.0.1"], views: ["*"] }, disabled: true, serial: 2026113001 },
+				{ id: "zs", rowVersion: 1, name: "s.example.", kind: "stub", secondary: { primaries: ["10.0.0.1"], views: ["*"] }, disabled: true, serial: 2026113001 }
 			],
 			rrsets: []
 		});

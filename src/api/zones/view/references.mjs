@@ -15,7 +15,8 @@
 /**
  * @fileoverview Slothlet leaf — exposed at `ext.<app>.zones.view.references` (CLDMV/digby#15 §11.1): the read-only
  * in-use report views' `remove` flow and views' own `check` read. One entry per distinct view name that any rrset
- * tag or `forward.views` entry carries, with the zones whose rrsets carry it and the forward zones whose filter
+ * tag or view-list entry (`forward.views`, or a stub's `secondary.views` — the M6 amendment) carries, with the
+ * zones whose rrsets carry it and the forward or stub zones whose list
  * names it (§3.4 — a view referenced only by a forward zone is in use). Built from zones' own `query("zone")` and
  * `query("rrset")`; nothing written, nothing compiled. The manifest opens it to `@cldmv/digby-ext-views` alone —
  * `callers: { "view.references": [...] }`, the entry relative to this package's own mount (the slug), so it opens
@@ -33,8 +34,8 @@ function isViewName(tag) {
 
 /**
  * @returns {Promise<Array<{ view: string, zones: string[], forwards: string[] }>>} one entry per distinct
- *   referenced view name; `zones` lists the zone names with rrsets tagged with it and `forwards` the forward zone
- *   names whose `forward.views` names it, both sorted by `foldKey`
+ *   referenced view name; `zones` lists the zone names with rrsets tagged with it and `forwards` the forward or
+ *   stub zone names whose view list names it, both sorted by `foldKey`
  */
 export default async function references() {
 	const zoneRows = await self.host.records.query("zone");
@@ -64,7 +65,9 @@ export default async function references() {
 		entryOf(row.view).zones.add(zoneName);
 	}
 	for (const row of zoneRows) {
-		const views = row?.forward?.views;
+		// The M6 amendment: a forward zone's `forward.views` and a stub zone's `secondary.views` both name views —
+		// a view referenced only by a zone's list is in use. `*` is not a name (isViewName skips it).
+		const views = row?.kind === "stub" ? row?.secondary?.views : row?.forward?.views;
 		if (!Array.isArray(views)) continue;
 		for (const view of views) {
 			if (!isViewName(view)) continue;

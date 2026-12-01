@@ -55,9 +55,16 @@ async function primaryZone(name, tagged) {
 	return name;
 }
 
-/** A forward zone whose filter names the given views. */
+/** A forward zone whose list names the given views. */
 async function forwardZone(name, views) {
 	const zone = await t.api.zones.record.set({ name, kind: "forward", forward: { to: ["192.0.2.53:5353"], views } });
+	expect(zone.status).toBe("applied");
+	return name;
+}
+
+/** A stub zone whose `secondary.views` names the given views (the M6 amendment). */
+async function stubZone(name, views) {
+	const zone = await t.api.zones.record.set({ name, kind: "stub", secondary: { primaries: ["192.0.2.54:5353"], views } });
 	expect(zone.status).toBe("applied");
 	return name;
 }
@@ -94,14 +101,23 @@ describe("the view.references leaf (CLDMV/digby#15 §11.1)", () => {
 		expect(entry).toEqual({ view: "tailnet-only", zones: [], forwards: ["example.org."] });
 	});
 
-	it("view-null rrsets and a forward zone with no filter name nothing", async () => {
-		// A view-null rrset (the apex NS above) names nothing; a forward zone with NO `forward.views` — absent and
-		// empty both mean "every recursion-on view" — is not a reference on any view name.
-		await forwardZone("unfiltered.example.", null);
+	it("view-null rrsets and a \"*\" list name nothing — `*` is not a view name (the M6 amendment)", async () => {
+		// A view-null rrset (the apex NS above) names nothing; a forward zone whose list is `["*"]` — every
+		// recursion-on view — is not a reference on any view NAME: `*` is not a name the report lists.
+		await forwardZone("unfiltered.example.", ["*"]);
 		const out = await t.api.zones.view.references();
 		expect(out.some((entry) => entry.view === "*" || entry.view === null || entry.view === "")).toBe(false);
 		const views = out.map((entry) => entry.view);
 		expect(views).toEqual([...views].sort()); // the entries are sorted by view
+	});
+
+	it("a stub zone's secondary.views is reported in forwards, like a forward zone's list (the M6 amendment)", async () => {
+		await stubZone("stub.example.net.", ["stubzone-a", "stubzone-b"]);
+		const out = await t.api.zones.view.references();
+		const a = out.find((e) => e.view === "stubzone-a");
+		expect(a).toEqual({ view: "stubzone-a", zones: [], forwards: ["stub.example.net."] });
+		const b = out.find((e) => e.view === "stubzone-b");
+		expect(b).toEqual({ view: "stubzone-b", zones: [], forwards: ["stub.example.net."] });
 	});
 
 	it("another composed extension calling the leaf is PERMISSION_DENIED — the grant is views' alone (§17.4)", async () => {

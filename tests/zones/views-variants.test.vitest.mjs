@@ -168,9 +168,9 @@ describe("ZR-2: `forward.views` entries match the grammar, never `all`, appear o
 		expectRefusal(() => compileZone(forward({ forward: { to: ["192.0.2.53"], views: ["lan", "lan"] } }), [], null, { now: 0 }), ZoneErrorCode.BAD_VIEW, { field: "forward.views" });
 	});
 
-	it("the empty filter and the absent one both mean every recursion-on view (the snapshot carries null)", () => {
-		expect(compileZone(forward(), [], null, { now: 0 }).views).toBeNull();
-		expect(compileZone(forward({ forward: { to: ["192.0.2.53"], views: [] } }), [], null, { now: 0 }).views).toBeNull();
+	it("the \"*\" list means every recursion-on view and the empty one means nobody (the M6 amendment)", () => {
+		expect(compileZone(forward({ forward: { to: ["192.0.2.53"], views: ["*"] } }), [], null, { now: 0 }).views).toBe("*");
+		expect(compileZone(forward({ forward: { to: ["192.0.2.53"], views: [] } }), [], null, { now: 0 }).views).toEqual([]);
 	});
 
 	it("the rule runs whatever `disabled` says", () => {

@@ -256,6 +256,28 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	if (current && out.name !== undefined && foldKey(out.name) !== foldKey(current.name)) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone "${current.name}" is not renamed — remove it and create the new one`, { zone: current.name, field: "name" });
 	}
+	// RULE (ZR-2a, the M6 amendment): a forward or stub zone's view list is required (ZR-2), and the writes that
+	// would leave the zone without one are settled here, before the merged value is validated: a CREATE of a forward
+	// or stub zone whose block carries no list gets `["*"]` (every recursion-on view); a kind CHANGE to forward or
+	// stub gets `["*"]` the same way; an UPDATE of an already-listed zone that names the block WITHOUT the list is
+	// refused — a narrower list is a choice (`[]` is allowed, M6 (b)), a removed one is a shape loss. A stored row
+	// that predates the rule (no list to lose) normalizes like a kind change.
+	const zKind = out.kind ?? current?.kind ?? "primary";
+	if (zKind === "forward" || zKind === "stub") {
+		const blockKey = zKind === "forward" ? "forward" : "secondary";
+		const listField = zKind === "forward" ? "forward.views" : "secondary.views";
+		const zoneName = out.name ?? current?.name;
+		const written = out[blockKey];
+		if (written !== undefined && written !== null && typeof written === "object" && written.views === undefined) {
+			const storedBlock = current ? stripRow(current)[blockKey] : undefined;
+			const kindChanged = (current?.kind ?? "primary") !== zKind;
+			const hasStoredList = storedBlock !== undefined && storedBlock !== null && typeof storedBlock === "object" && Array.isArray(storedBlock.views);
+			if (current && !kindChanged && hasStoredList) {
+				refuse(ZoneErrorCode.BAD_VIEW, `an update cannot remove zone.${listField} — set it to the list the zone should carry ([] means forward for nobody, M6)`, { zone: zoneName, field: listField });
+			}
+			out[blockKey] = { ...written, views: ["*"] };
+		}
+	}
 	// RULE (the zone value is well-formed, whatever `disabled` says): the compiler's zone-value rules run for a
 	// disabled zone too (the r2 review's M4 — only the completeness rules wait for the zone to be enabled). This is
 	// the compiler's own validator, on the merged value, so the shapes of `soa`, `forward`, `secondary` and `dnssec`

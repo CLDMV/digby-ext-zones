@@ -42,7 +42,8 @@ export const SERIAL_POLICIES = Object.freeze(["date", "increment"]);
 /**
  * The key of the ALL variant — built from the view-null rrsets, so a zone always has it (CLDMV/digby#64: every
  * zone exists in every view; the server serves `variants[V] ?? variants.all`). `all` is a KEY, never a tag: an
- * rrset tagged `all` is refused (ZR-1), and so is a `forward.views` entry named `all` (ZR-2).
+ * rrset tagged `all` is refused (ZR-1), and so is a view-list entry named `all` (ZR-2: a forward zone's
+ * `forward.views` and a stub zone's `secondary.views` are REQUIRED arrays — the M6 amendment).
  */
 export const IMPLICIT_VIEW = "all";
 
@@ -162,16 +163,19 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		return disabledSnapshot(zone, previous, now, { privateAddresses: zone.privateAddresses ?? "local", visibility });
 	}
 
-	// A FORWARD or STUB zone compiles to its FORWARDING SHAPE (the Q4 decision, reshaped by CLDMV/digby#64): no serial
-	// (the zone owns none), no soa, no defaultTtl — ONE entry, `{ forward: { to } }` / `{ stub: { primaries } }`, with
-	// `views` the `forward.views` filter as given (`[]` and absent both mean "every recursion-on view", so the snapshot
-	// carries null for them — a stub zone has no filter and carries null too). The M6 fingerprint is taken over the
-	// canonical shape, so a forwarder or filter change moves the fingerprint without a bump. The server applies the
-	// recursion check from the classify result; the snapshot only carries the filter.
+	// A FORWARD or STUB zone compiles to its FORWARDING SHAPE (the Q4 decision, reshaped by CLDMV/digby#64, its view
+	// list made required by the M6 amendment): no serial (the zone owns none), no soa, no defaultTtl — ONE entry,
+	// `{ forward: { to } }` / `{ stub: { primaries } }`, with `views` the zone's view list (a forward zone's
+	// `forward.views`, a stub's `secondary.views`): the string `"*"` when the stored list is `["*"]` — every
+	// recursion-on view — otherwise the names array, `[]` (forward for nobody) staying `[]`. validateZone above
+	// already enforced ZR-2 (the list is required and entry-checked), so the read here is safe. The M6 fingerprint is
+	// taken over the canonical shape, so a forwarder or filter change moves the fingerprint without a bump. The server
+	// applies the recursion check from the classify result; the snapshot only carries the list.
 	if (zone.kind === "forward" || zone.kind === "stub") {
+		const viewList = zone.kind === "forward" ? zone.forward.views : zone.secondary.views;
 		const shape = {
 			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
-			views: zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? [...zone.forward.views] : null
+			views: viewList.length === 1 && viewList[0] === "*" ? "*" : [...viewList]
 		};
 		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(shape), visibility: forwardVisibility(zone, resolveTable(options)), ...shape });
 	}
@@ -499,11 +503,26 @@ export function validateZone(zone) {
 		if (!zone.secondary || typeof zone.secondary !== "object" || !Array.isArray(zone.secondary.primaries) || zone.secondary.primaries.length === 0) {
 			refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone needs a secondary.primaries block (a non-empty array)`, { zone: zone.name, field: "secondary" });
 		}
+		// ZR-2 (the M6 amendment): a STUB zone's view list is REQUIRED — `secondary.views` — and entry-checked like a
+		// forward zone's; a plain SECONDARY carries no view list at all (only a stub does), present or not.
+		if (zone.kind === "stub") {
+			if (!Array.isArray(zone.secondary.views)) {
+				refuse(ZoneErrorCode.BAD_VIEW, `a stub zone needs a secondary.views list (an array of view names; ["*"] means every recursion-on view, [] means forward for nobody)`, { zone: zone.name, field: "secondary.views" });
+			}
+			checkViewList(zone.secondary.views, "secondary.views", zone.name);
+		} else if (zone.secondary.views !== undefined && zone.secondary.views !== null) {
+			refuse(ZoneErrorCode.BAD_VIEW, `a secondary zone carries no secondary.views — only a stub zone does`, { zone: zone.name, field: "secondary.views" });
+		}
 	}
 	if (zone.kind === "forward") {
 		if (!zone.forward || typeof zone.forward !== "object" || !Array.isArray(zone.forward.to) || zone.forward.to.length === 0) {
 			refuse(ZoneErrorCode.BAD_ZONE, "a forward zone needs a forward.to block (a non-empty array)", { zone: zone.name, field: "forward" });
 		}
+		// ZR-2 (the M6 amendment): the view list is REQUIRED — `forward.views` — entry-checked below.
+		if (!Array.isArray(zone.forward.views)) {
+			refuse(ZoneErrorCode.BAD_VIEW, `a forward zone needs a forward.views list (an array of view names; ["*"] means every recursion-on view, [] means forward for nobody)`, { zone: zone.name, field: "forward.views" });
+		}
+		checkViewList(zone.forward.views, "forward.views", zone.name);
 	}
 	if ((zone.kind === "forward" || zone.kind === "stub") && zone.soa !== undefined && zone.soa !== null) {
 		refuse(ZoneErrorCode.BAD_ZONE, `a ${zone.kind} zone carries no soa — its snapshot has none`, { zone: zone.name, field: "soa" });
@@ -629,21 +648,35 @@ function checkForwardShape(forward, zoneName) {
 			refuse(ZoneErrorCode.BAD_ZONE, `every forwarder in zone.forward.to must be an IP literal (IPv4 or IPv6, optionally with a port), got ${JSON.stringify(item)}`, { zone: zoneName, field: "forward" });
 		}
 	}
-	if (forward.views !== undefined && forward.views !== null) {
-		if (!Array.isArray(forward.views)) refuse(ZoneErrorCode.BAD_ZONE, "zone.forward.views must be an array of view names", { zone: zoneName, field: "forward" });
-		// ZR-2 (CLDMV/digby#64): every entry is a view name per the grammar views' names.mjs defines, never `all`
-		// (the all-variants key is not a filter entry), and appears once. The subset rule is gone — `forward.views`
-		// no longer names views the zone lists, because no zone lists any: it is an OPTIONAL FILTER over the
-		// recursion-on views, and empty or absent means "every one of them" (the snapshot carries null then).
-		const seen = new Set();
-		for (const v of forward.views) {
-			if (typeof v !== "string" || v.length === 0) refuse(ZoneErrorCode.BAD_ZONE, "every name in zone.forward.views must be a non-empty string", { zone: zoneName, field: "forward" });
-			if (!isViewName(v) || v === IMPLICIT_VIEW) {
-				refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names ${JSON.stringify(v)}, which is not a view name (the grammar views' names.mjs defines${v === IMPLICIT_VIEW ? "; \"all\" is the all-variants key" : ""})`, { zone: zoneName, view: v, field: "forward.views" });
-			}
-			if (seen.has(v)) refuse(ZoneErrorCode.BAD_VIEW, `zone.forward.views names "${v}" twice`, { zone: zoneName, view: v, field: "forward.views" });
-			seen.add(v);
+}
+
+/**
+ * ZR-2 (CLDMV/digby#64, the list made REQUIRED by the M6 amendment): a zone's view list — `forward.views` on a
+ * forward zone, `secondary.views` on a stub — is an array whose every entry is a view name per the grammar views'
+ * names.mjs defines, never `all` (the all-variants key is not a list entry), never a duplicate, and `*` stands
+ * ALONE (`["*"]` means every recursion-on view; `["*", "lan"]` is refused). An empty array is allowed (the zone
+ * forwards for nobody). Every refusal is `BAD_VIEW` on the list's field.
+ * @param {unknown} list
+ * @param {string} field - "forward.views" | "secondary.views"
+ * @param {string} zoneName
+ */
+function checkViewList(list, field, zoneName) {
+	if (!Array.isArray(list)) {
+		refuse(ZoneErrorCode.BAD_VIEW, `zone.${field} must be an array of view names`, { zone: zoneName, field });
+	}
+	const seen = new Set();
+	for (const v of list) {
+		if (typeof v !== "string" || v.length === 0) {
+			refuse(ZoneErrorCode.BAD_VIEW, `every name in zone.${field} must be a non-empty string`, { zone: zoneName, view: v, field });
 		}
+		if (v !== "*" && (!isViewName(v) || v === IMPLICIT_VIEW)) {
+			refuse(ZoneErrorCode.BAD_VIEW, `zone.${field} names ${JSON.stringify(v)}, which is not a view name (the grammar views' names.mjs defines${v === IMPLICIT_VIEW ? "; \"all\" is the all-variants key" : ""})`, { zone: zoneName, view: v, field });
+		}
+		if (seen.has(v)) refuse(ZoneErrorCode.BAD_VIEW, `zone.${field} names "${v}" twice`, { zone: zoneName, view: v, field });
+		seen.add(v);
+	}
+	if (seen.has("*") && list.length > 1) {
+		refuse(ZoneErrorCode.BAD_VIEW, `zone.${field} names "*" beside other entries — "*" stands alone and means every recursion-on view`, { zone: zoneName, view: "*", field });
 	}
 }
 
@@ -1188,11 +1221,12 @@ function disabledSnapshot(zone, previous, now, extras = {}) {
 	// A forward or stub zone owns NO serial (the Q4 decision — the r4 review's should-fix 1): its disabled snapshot
 	// carries none either, whatever the record's stored serial says, so the pass writes its fingerprint only and the
 	// snapshot keeps the forwarding shape's surface (no serial, no soa, no defaultTtl) — the §10.7 entry, marked
-	// disabled: the forwarding block and the `forward.views` filter ride as configured (CLDMV/digby#64).
+	// disabled: the forwarding block and the zone's view list ride as configured (the M6 amendment).
 	if (zone.kind === "forward" || zone.kind === "stub") {
+		const viewList = zone.kind === "forward" ? zone.forward.views : zone.secondary.views;
 		const shape = {
 			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
-			views: zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? [...zone.forward.views] : null
+			views: viewList.length === 1 && viewList[0] === "*" ? "*" : [...viewList]
 		};
 		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: true, fingerprint: zoneFingerprint(shape), visibility: extras.visibility ?? null, ...shape });
 	}
