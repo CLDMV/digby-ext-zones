@@ -893,7 +893,7 @@ const NS_RR = () => rr("example.", TYPE.NS, [NS("ns1.example.")], { zone: "examp
 
 describe("rules by kind: forward (the Q4 decision)", () => {
 	it("the slice-1 zones compile to forwarding snapshots, served as kind forward — no serial, no soa", () => {
-		for (const [name, to] of [["localdomain.", FORWARD_TO], ["tail935f4f.ts.net.", TS_TO]]) {
+		for (const [name, to] of [["lan.example.", FORWARD_TO], ["tail935f4f.ts.net.", TS_TO]]) {
 			const snap = compileZone({ name, kind: "forward", forward: { to, views: ["*"] } }, [], null, { now: NOW });
 			expect(snap.kind).toBe("forward");
 			expect(snap.forward).toEqual({ to });
@@ -905,18 +905,18 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 	});
 
 	it("an enabled forward zone with no SOA compiles (the r1 review's P5a shape is the primary's)", () => {
-		const snap = compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] } }, [], null, { now: NOW });
+		const snap = compileZone({ name: "lan.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] } }, [], null, { now: NOW });
 		expect(snap.forward.to).toEqual(FORWARD_TO);
 	});
 
 	it("a soa on a forward zone's value is refused, and any rrset in it is refused KIND_HAS_NO_DATA", () => {
-		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] }, soa: SOA }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
-		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] } }, [rr("gw.localdomain.", TYPE.A, [A("192.0.2.2")])], null, { now: NOW }), ZoneErrorCode.KIND_HAS_NO_DATA, { zone: "localdomain." });
+		expectRefusal(() => compileZone({ name: "lan.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] }, soa: SOA }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "lan.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] } }, [rr("gw.lan.example.", TYPE.A, [A("192.0.2.2")])], null, { now: NOW }), ZoneErrorCode.KIND_HAS_NO_DATA, { zone: "lan.example." });
 	});
 
 	it("a hostname forwarder is refused; a port-bearing IPv6 forwarder is accepted", () => {
-		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["dns.home.arpa."], views: ["*"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
-		const snap = compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["[::1]:5353"], views: ["*"] } }, [], null, { now: NOW });
+		expectRefusal(() => compileZone({ name: "lan.example.", kind: "forward", forward: { to: ["dns.home.arpa."], views: ["*"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		const snap = compileZone({ name: "lan.example.", kind: "forward", forward: { to: ["[::1]:5353"], views: ["*"] } }, [], null, { now: NOW });
 		expect(snap.forward.to).toEqual(["[::1]:5353"]);
 		expect(isForwarderAddress("1.2.3.4:5353")).toBe(true);
 		expect(isForwarderAddress("[::1]:5353")).toBe(true);
@@ -931,8 +931,8 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 		expect(isForwarderAddress("[1.2.3.4]:53")).toBe(false);
 		expect(isForwarderAddress("fe80::1%eth0")).toBe(false);
 		expect(isForwarderAddress("[fe80::1%eth0]:53")).toBe(false);
-		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["[1.2.3.4]:53"], views: ["*"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
-		expectRefusal(() => compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["fe80::1%eth0"], views: ["*"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "lan.example.", kind: "forward", forward: { to: ["[1.2.3.4]:53"], views: ["*"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
+		expectRefusal(() => compileZone({ name: "lan.example.", kind: "forward", forward: { to: ["fe80::1%eth0"], views: ["*"] } }, [], null, { now: NOW }), ZoneErrorCode.BAD_ZONE);
 	});
 
 	it("RED — a zone carries only the blocks its kind uses (the r4 review's nit)", () => {
@@ -964,8 +964,8 @@ describe("rules by kind: forward (the Q4 decision)", () => {
 	});
 
 	it("a forwarder change moves the snapshot and the fingerprint; the serial stays absent", () => {
-		const before = compileZone({ name: "localdomain.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] } }, [], null, { now: NOW });
-		const after = compileZone({ name: "localdomain.", kind: "forward", forward: { to: ["192.0.2.2"], views: ["*"] } }, [], null, { now: NOW });
+		const before = compileZone({ name: "lan.example.", kind: "forward", forward: { to: FORWARD_TO, views: ["*"] } }, [], null, { now: NOW });
+		const after = compileZone({ name: "lan.example.", kind: "forward", forward: { to: ["192.0.2.2"], views: ["*"] } }, [], null, { now: NOW });
 		expect(after.fingerprint).not.toBe(before.fingerprint);
 		expect(after.forward.to).toEqual(["192.0.2.2"]);
 		expect(after.serial).toBeUndefined();
