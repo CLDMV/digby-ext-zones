@@ -315,6 +315,28 @@ function forwarderHost(target) {
 }
 
 /**
+ * The §10.6 visibility derivation a read leaf runs over a zone value and its rrsets — the editor's flip warning
+ * (CLDMV/digby#64 §10.6): the variants, completeness relaxed, then the §10.5 derivation. A forward or stub zone
+ * derives from where it sends queries (a draft never changes the targets, so the answer is the zone's own); a
+ * disabled zone's derivation runs over its content-blind variants, exactly as the disabled compile does. A draft
+ * that breaks a content rule refuses with the compiler's own refusal — the same one the record preview raises at
+ * save; the leaf's caller converts it to an answer.
+ * @param {object} zoneValue - the zone value (see `zoneValueOf`)
+ * @param {object[]} rrsets - the zone's rrset rows (stored strings or parsed values)
+ * @param {string[]} [privateRanges] - the raw `privateRanges` setting
+ * @returns {{ setting: string, effective: "all"|"private", reason: string, detail: string|null }}
+ */
+export function visibilityOf(zoneValue, rrsets, privateRanges) {
+	const table = parsePrivateRanges(privateRanges ?? []).table;
+	if (zoneValue.kind === "forward" || zoneValue.kind === "stub") return forwardVisibility(zoneValue, table);
+	if (zoneValue.disabled === true) {
+		return compileZone(zoneValue, rrsets ?? [], null, { preview: true, privateRanges: privateRanges ?? [] }).visibility;
+	}
+	const { variants } = compileZone(zoneValue, rrsets ?? [], null, { preview: true });
+	return deriveVisibility(zoneValue, addressRecords(variants), table);
+}
+
+/**
  * The stripped copies (§10.4): when protection is on (`privateAddresses: "local"`) and the zone holds at least one
  * private address, every variant gets a copy with the private A/AAAA records removed — only the private records
  * inside a mixed rrset — SVCB/HTTPS hints rewritten (private addresses out of the hints, an emptied hint gone), an
