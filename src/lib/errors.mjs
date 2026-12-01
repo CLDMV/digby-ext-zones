@@ -34,6 +34,7 @@ export const ZoneErrorCode = Object.freeze({
 	// Zone structure
 	APEX_SOA_REQUIRED: "APEX_SOA_REQUIRED", // the zone value carries no soa rdata
 	APEX_NS_REQUIRED: "APEX_NS_REQUIRED", // no NS rrset at the apex
+	APEX_NS_TAGGED_ONLY: "APEX_NS_TAGGED_ONLY", // apex NS rrsets tagged to views only — no view-null apex NS rrset (CLDMV/digby#64 ZR-5: the all variant must be complete)
 	NOT_TRANSFERRED: "NOT_TRANSFERRED", // an enabled secondary zone whose transfer has not brought its SOA yet (the Q4 decision — nothing is served until then)
 	KIND_HAS_NO_DATA: "KIND_HAS_NO_DATA", // an rrset in a forward or stub zone — those kinds carry no record content (the Q4 decision)
 	// Record model (CLDMV/digby#55)

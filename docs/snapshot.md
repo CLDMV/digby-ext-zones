@@ -13,6 +13,8 @@ Every zone exists in every view. `zone.views` is gone: the compiler never reads 
 
 An rrset's `view` only has to match the view-name grammar (ZR-1, below) and never be `all`. The old rules that tied tags to a zone list — tag-must-be-listed, the can't-drop-a-tagged-view rule, the `forward.views` subset rule, the import's `views` option and export's `VIEW_REQUIRED` — are gone.
 
+**The apex NS must have a view-null rrset (ZR-5).** A content-bearing zone with any apex NS must have a view-null apex NS rrset: the `all` variant is always built, and if tags alone carried the apex NS, every view without its own data would stop serving the zone. A tagged apex NS may override the view-null one in its variant (the override below), but is never the only apex NS. The rule is refused at write time through the preview — which otherwise relaxes only the apex NS completeness — and at compile, enabled or disabled.
+
 ## Shape
 
 ```js
@@ -147,6 +149,7 @@ Every refusal throws `ZoneError` — the package's own error type (`src/lib/erro
 | `BAD_SERIAL_POLICY` | `serialPolicy` is neither `"date"` nor `"increment"` |
 | `APEX_SOA_REQUIRED` | an enabled zone with no `zone.soa` rdata |
 | `APEX_NS_REQUIRED` | an enabled zone with no NS rrset at its apex (in any variant — each needs it) |
+| `APEX_NS_TAGGED_ONLY` | (ZR-5, CLDMV/digby#64) a content-bearing zone with any apex NS but no view-null apex NS rrset — a tagged apex NS may override the view-null one in its variant, but is never the only apex NS. Refused at write time through the preview (which otherwise relaxes the apex NS completeness) and at compile, enabled or disabled |
 | `BAD_OWNER` | an rrset whose name does not parse, is not inside the zone, claims a different zone, or is missing |
 | `BAD_TTL` | a ttl that is neither null/absent nor a non-negative integer (on the rrset or `zone.defaultTtl`) |
 | `BAD_VIEW` | (ZR-1/ZR-2, CLDMV/digby#64) an rrset tagged a name that does not match the view-name grammar, or tagged `all`; a `forward.views` entry that is not a view name, is `all`, or appears twice |

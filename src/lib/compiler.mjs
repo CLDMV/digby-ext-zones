@@ -110,6 +110,24 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// plan; their records were otherwise building up unchecked.)
 	for (let i = 0; i < rrsetList.length; i++) validateRrset(zone, zoneLabels, zoneKey, rrsetList[i], i);
 
+	// ZR-5 (CLDMV/digby#64): a content-bearing zone with any apex NS must have a view-null apex NS rrset. The `all`
+	// variant is always built and is what every view without its own data sees — if tags alone carried the apex NS,
+	// those views would stop serving the zone. A tagged apex NS may override the view-null one in its variant (the
+	// override), but is never the only apex NS. Refused at write time through the preview (which otherwise relaxes
+	// ONLY the apex NS completeness — this rule is about the variants' shape, not a missing record) and at compile,
+	// enabled or disabled. A forward or stub zone carries no rrsets at all (KIND_HAS_NO_DATA above), so the rule is
+	// the content-bearing kinds'.
+	if (zone.kind === "primary" || zone.kind === "secondary") {
+		const apexNs = rrsetList.filter((rr) => rr.type === TYPE.NS && foldKey(rr.name) === zoneKey);
+		if (apexNs.length > 0 && !apexNs.some((rr) => rr.view === null || rr.view === undefined)) {
+			refuse(
+				ZoneErrorCode.APEX_NS_TAGGED_ONLY,
+				`zone "${zone.name}" carries apex NS rrsets tagged to views only (${apexNs.map((rr) => JSON.stringify(rr.view)).join(", ")}) — a view-null apex NS rrset is required, because the all variant is what every view without its own data serves`,
+				{ zone: zone.name, field: "name" }
+			);
+		}
+	}
+
 	// THE VARIANTS (CLDMV/digby#64, record-level views): every zone exists in every view. The compiler builds the
 	// `all` variant from the view-null rrsets — the one variant every view without its own data sees — plus one
 	// variant per distinct tag its rrsets carry, each built with the override of §10.3 (the most specific match

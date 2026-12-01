@@ -76,6 +76,7 @@ const ANSWER_FIELD = Object.freeze({
 	SERIAL_SERVER_WRITTEN: "serial",
 	APEX_SOA_REQUIRED: "soa",
 	APEX_NS_REQUIRED: "name",
+	APEX_NS_TAGGED_ONLY: "name",
 	SOA_ON_RRSET: "type",
 	ZONE_HAS_ORPHANS: "name",
 	KIND_HAS_NO_DATA: "kind",
