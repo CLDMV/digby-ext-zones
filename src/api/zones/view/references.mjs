@@ -1,0 +1,82 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /src/api/zones/view/references.mjs
+ *	@Date: 2026-12-01T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-01T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Slothlet leaf — exposed at `ext.<app>.zones.view.references` (CLDMV/digby#15 §11.1): the read-only
+ * in-use report views' `remove` flow and views' own `check` read. One entry per distinct view name that any rrset
+ * tag or `forward.views` entry carries, with the zones whose rrsets carry it and the forward zones whose filter
+ * names it (§3.4 — a view referenced only by a forward zone is in use). Built from zones' own `query("zone")` and
+ * `query("rrset")`; nothing written, nothing compiled. The manifest opens it to `@cldmv/digby-ext-views` alone —
+ * `callers: { "view.references": [...] }`, the entry relative to this package's own mount (the slug), so it opens
+ * `zones.view.references` — and it is not in `public`.
+ */
+
+import { self } from "@cldmv/rummage/runtime";
+import { foldKey } from "../../../lib/compiler.mjs";
+
+/** Is this stored value a view name the report lists? `null` (view-null rrsets) and the literal `*` (if it ever
+ * appears) are not view names. */
+function isViewName(tag) {
+	return typeof tag === "string" && tag.length > 0 && tag !== "*";
+}
+
+/**
+ * @returns {Promise<Array<{ view: string, zones: string[], forwards: string[] }>>} one entry per distinct
+ *   referenced view name; `zones` lists the zone names with rrsets tagged with it and `forwards` the forward zone
+ *   names whose `forward.views` names it, both sorted by `foldKey`
+ */
+export default async function references() {
+	const zoneRows = await self.host.records.query("zone");
+	const rrsetRows = await self.host.records.query("rrset");
+
+	// The rrset row's `zone` is the folded key; the report answers zone NAMES.
+	const nameOf = new Map();
+	for (const row of zoneRows) {
+		if (row && typeof row.key === "string") nameOf.set(row.key, row.name);
+	}
+
+	/** view name → { zones: Set<name>, forwards: Set<name> }. */
+	const byView = new Map();
+	const entryOf = (view) => {
+		let entry = byView.get(view);
+		if (entry === undefined) {
+			entry = { zones: new Set(), forwards: new Set() };
+			byView.set(view, entry);
+		}
+		return entry;
+	};
+
+	for (const row of rrsetRows) {
+		if (!isViewName(row?.view)) continue;
+		const key = typeof row?.zone === "string" ? row.zone : "";
+		const zoneName = nameOf.get(key) ?? key; // an rrset whose zone row is gone reports its folded key
+		entryOf(row.view).zones.add(zoneName);
+	}
+	for (const row of zoneRows) {
+		const views = row?.forward?.views;
+		if (!Array.isArray(views)) continue;
+		for (const view of views) {
+			if (!isViewName(view)) continue;
+			entryOf(view).forwards.add(row.name);
+		}
+	}
+
+	return [...byView.entries()]
+		.map(([view, entry]) => ({
+			view,
+			zones: [...entry.zones].sort((a, b) => (foldKey(a) < foldKey(b) ? -1 : foldKey(a) > foldKey(b) ? 1 : 0)),
+			forwards: [...entry.forwards].sort((a, b) => (foldKey(a) < foldKey(b) ? -1 : foldKey(a) > foldKey(b) ? 1 : 0))
+		}))
+		.sort((a, b) => (a.view < b.view ? -1 : a.view > b.view ? 1 : 0));
+}

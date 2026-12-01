@@ -58,5 +58,12 @@ export default {
 	// extension may call, the same four the compose suite exercises as a peer through t.run.
 	// Nothing else is published: the settings leaves are the host's (the settings UI reaches
 	// them with host standing), and activate/deactivate stay the host's.
-	public: ["import.parse", "compile", "export.zone", "export.snapshot"]
+	public: ["import.parse", "compile", "export.zone", "export.snapshot"],
+	// The in-use report views' remove flow reads (CLDMV/digby#15 §11.1): views alone may ask which
+	// zones reference a view name. The entry is relative to this package's OWN mount (the slug):
+	// rummage resolves it as mountPathOf(ext) + "." + entry, so "view.references" opens
+	// zones.view.references — "zones.view.references" would open zones.zones.view.references, a leaf
+	// that does not exist, and nothing refuses it at boot (the S1 review's M1, §11.1's corrected block).
+	// Not in `public`: every other caller is refused PERMISSION_DENIED by the host.
+	callers: { "view.references": ["@cldmv/digby-ext-views"] }
 };

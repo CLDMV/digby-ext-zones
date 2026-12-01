@@ -28,6 +28,13 @@ describe("rummage.manifest.mjs", () => {
 		expect(manifest.public).toEqual(["import.parse", "compile", "export.zone", "export.snapshot"]);
 	});
 
+	it("opens view.references only to the views extension, slug-relative and not public (CLDMV/digby#15 §11.1)", () => {
+		// The entry is relative to the package's OWN mount (the slug): rummage resolves it as
+		// mountPathOf(ext) + "." + entry, so "view.references" opens zones.view.references. Nothing is public
+		// beside the four leaves above — the grantee is views' alone.
+		expect(manifest.callers).toEqual({ "view.references": ["@cldmv/digby-ext-views"] });
+	});
+
 	it("declares the zone/rrset record types over the shared records namespace (CLDMV/digby#55)", () => {
 		// Both types are unique on their DERIVED folded `key` (the r2 review's S1/M2): the zone's name folded, so
 		// `EXAMPLE.` and `example.` are one zone; the rrset's zone|owner|type|view|source, so a manual override stands
