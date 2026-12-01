@@ -57,7 +57,7 @@ afterAll(() => t?.close());
 describe("the visibility read leaf (§10.6)", () => {
 	it("answers before and after: adding the first public address flips the zone visible; deleting it flips back", async () => {
 		const draft = { name: "open.example.com.", type: A, records: [{ address: "203.0.113.9" }] };
-		const out = await t.api.zones.visibility("example.com.", { op: "set", rrset: draft });
+		const out = await t.api.zones.visibility({ zone: "example.com.", change: { op: "set", rrset: draft } });
 		expect(out.zone).toBe("example.com.");
 		expect(out.before).toEqual({ effective: "private", reason: "AUTO_ALL_PRIVATE" });
 		expect(out.after).toEqual({ effective: "all", reason: "AUTO_HAS_PUBLIC" });
@@ -67,7 +67,7 @@ describe("the visibility read leaf (§10.6)", () => {
 		// The reverse flip, over a zone that really carries the public address: saving it, the delete draft flips back.
 		const saved = await t.api.zones.record.set({ zone: "example.com.", name: "open.example.com.", type: A, records: [{ address: "203.0.113.9" }] });
 		expect(saved.status).toBe("applied");
-		const reverse = await t.api.zones.visibility("example.com.", { op: "delete", rrset: { id: saved.record.id, name: "open.example.com.", type: A } });
+		const reverse = await t.api.zones.visibility({ zone: "example.com.", change: { op: "delete", rrset: { id: saved.record.id, name: "open.example.com.", type: A } } });
 		expect(reverse.before).toEqual({ effective: "all", reason: "AUTO_HAS_PUBLIC" });
 		expect(reverse.after).toEqual({ effective: "private", reason: "AUTO_ALL_PRIVATE" });
 		// Restore: the later assertions read the private fixture zone.
@@ -76,24 +76,24 @@ describe("the visibility read leaf (§10.6)", () => {
 	});
 
 	it("a draft that is not a flip answers the same effective on both sides", async () => {
-		const out = await t.api.zones.visibility("example.com.", { op: "set", rrset: { name: "txt.example.com.", type: 16, records: ["v=spf1 -all"] } });
+		const out = await t.api.zones.visibility({ zone: "example.com.", change: { op: "set", rrset: { name: "txt.example.com.", type: 16, records: ["v=spf1 -all"] } } });
 		expect(out.before).toEqual({ effective: "private", reason: "AUTO_ALL_PRIVATE" });
 		expect(out.after).toEqual({ effective: "private", reason: "AUTO_ALL_PRIVATE" });
 	});
 
 	it("a zone that is not stored answers null", async () => {
-		expect(await t.api.zones.visibility("ghost.example.", { op: "set", rrset: { name: "a.ghost.example.", type: A, records: [{ address: "203.0.113.1" }] } })).toBeNull();
+		expect(await t.api.zones.visibility({ zone: "ghost.example.", change: { op: "set", rrset: { name: "a.ghost.example.", type: A, records: [{ address: "203.0.113.1" }] } } })).toBeNull();
 	});
 
 	it("a malformed change is refused with its field", async () => {
-		await expect(t.api.zones.visibility("example.com.", { op: "upsert", rrset: {} })).rejects.toMatchObject({ code: "invalid-request", field: "change" });
-		await expect(t.api.zones.visibility("example.com.", {})).rejects.toMatchObject({ code: "invalid-request", field: "change" });
+		await expect(t.api.zones.visibility({ zone: "example.com.", change: { op: "upsert", rrset: {} } })).rejects.toMatchObject({ code: "invalid-request", field: "change" });
+		await expect(t.api.zones.visibility({ zone: "example.com.", change: {} })).rejects.toMatchObject({ code: "invalid-request", field: "change" });
 	});
 
 	it("a draft that breaks a rule refuses with the compiler's code — the same refusal the record preview raises at save", async () => {
 		// A CNAME beside the A at www in the same variant: the CNAME would coexist with the tagged-overridden A... the
 		// draft replaces nothing here — a second record at www in the all variant beside the tagged one compiles, so
 		// the honest refusal case is the apex: a CNAME at the zone apex.
-		await expect(t.api.zones.visibility("example.com.", { op: "set", rrset: { name: "example.com.", type: 5, records: ["alias.example.com."] } })).rejects.toMatchObject({ code: "CNAME_AT_APEX" });
+		await expect(t.api.zones.visibility({ zone: "example.com.", change: { op: "set", rrset: { name: "example.com.", type: 5, records: ["alias.example.com."] } } })).rejects.toMatchObject({ code: "CNAME_AT_APEX" });
 	});
 });

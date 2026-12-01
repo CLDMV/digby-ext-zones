@@ -26,12 +26,13 @@ import { foldKey, visibilityOf } from "../../lib/compiler.mjs";
 import { rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
 
 /**
- * @param {string} zone - the zone's name
- * @param {{ op: "set"|"delete", rrset: object }} [change] - the draft: one rrset the editor is saving (`set`) or
- *   deleting (`delete`); matched by `id` when the draft carries one, else by its derived key
+ * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
+ *   one rrset the editor is saving (`set`) or deleting (`delete`); matched by `id` when the draft carries one,
+ *   else by its derived key (which names the source — a draft that omits `source` for a sourced row is appended,
+ *   not replaced)
  * @returns {Promise<{ zone: string, before: { effective: string, reason: string }, after: { effective: string, reason: string } }|null>}
  */
-export default async function visibility(zone, change) {
+export default async function visibility({ zone, change } = {}) {
 	if (typeof zone !== "string" || zone.length === 0) return null;
 	if (!change || (change.op !== "set" && change.op !== "delete") || !change.rrset || typeof change.rrset !== "object") {
 		throw answer("invalid-request", `change is { op: "set" | "delete", rrset }, got ${JSON.stringify(change)}`, { field: "change" });

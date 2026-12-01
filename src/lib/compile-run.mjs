@@ -149,7 +149,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 	// BAD_PRIVATE_RANGE, an empty table is NO_PRIVATE_RANGES (§15.2).
 	let privateTable = [];
 	if (typeof readSetting === "function") {
-		const parsed = parsePrivateRanges(await readSetting("privateRanges"));
+		// The schema default is the CALLER's to apply (rummage resolves stored → app-pinned default → null): the pass
+		// applies its own `[]`, so an unpinned, unstored setting is the empty table — never NOT_A_LIST (MF3).
+		const parsed = parsePrivateRanges((await readSetting("privateRanges")) ?? []);
 		for (const warning of parsed.warnings) log(`the private-range table: ${warning.code}${warning.reason ? ` (${warning.reason})` : ""}: ${warning.message}`);
 		privateTable = parsed.table;
 	}

@@ -45,6 +45,10 @@ export default async function file(text, options = {}) {
 	if (opts.name !== undefined && (typeof opts.name !== "string" || opts.name.length === 0)) {
 		throw answer("invalid-request", "name is the zone the file states", { field: "name" });
 	}
+	if (opts.views !== undefined) {
+		// The option is gone (CLDMV/digby#64): a stale caller is refused, not silently ignored.
+		throw answer("invalid-request", "views is gone — every zone exists in every view", { field: "views" });
+	}
 	try {
 		return await importZoneFile(text, opts, {
 			zoneOf: async (name) => (await self.host.records.find("zone", { key: foldKey(name) }))[0] ?? null,
