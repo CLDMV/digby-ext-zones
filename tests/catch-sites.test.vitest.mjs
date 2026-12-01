@@ -52,7 +52,9 @@ const EXEMPT = [
 	{ file: "zones.mjs", fn: "tick", label: "the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff" },
 	{ file: "zones.mjs", fn: "markDirty", label: "the listener's mark-all — a row that cannot be read marks everything dirty; a missed zone key must not become a missed compile" },
 	{ file: "check.mjs", fn: "collect", label: "the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently" },
-	{ file: "private.mjs", fn: "wireValue", label: "the range-entry skip warns and a record skip cannot happen on the served path — a wire error (a bad table address, a stored record the codec refuses) is skipped, any other failure is a fault and propagates" }
+	{ file: "private.mjs", fn: "wireValue", label: "the range-entry skip warns and a record skip cannot happen on the served path — a wire error (a bad table address, a stored record the codec refuses) is skipped, any other failure is a fault and propagates" },
+	{ file: "resolve.mjs", fn: "buildPlan", label: "the plan's RS-6 preview (§11.3) — a post-state refusal is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues" },
+	{ file: "resolve.mjs", fn: "resolve", label: "RS-8's single always-throws site (§11.3) — the store answered `conflict` (the data changed after the preflight read) and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back" }
 ];
 
 /**

@@ -69,6 +69,11 @@ export const ZoneErrorCode = Object.freeze({
 	TARGET_IS_ALIAS: "TARGET_IS_ALIAS", // check warning W2: an MX/NS/SRV target that is a CNAME owner in that view (RFC 2181 §10.3)
 	MISSING_GLUE: "MISSING_GLUE", // check warning W3: an NS target inside its delegation's own bailiwick with no A/AAAA there
 	OVERRIDE_ACTIVE: "OVERRIDE_ACTIVE", // check warning W4: a manual rrset overriding a sourced one — informational
+	// The view.resolve preflight (CLDMV/digby#15 §11.3)
+	BAD_RESOLUTION: "BAD_RESOLUTION", // a resolutions entry that is not exactly { replace: <name ≠ view> } or { drop: true }, or a malformed or merge-incapable conflict choice (RS-2, RS-3)
+	RESOLVE_TOO_LARGE: "RESOLVE_TOO_LARGE", // the plan moves or deletes more than the 2,000-rrset cap (RS-5)
+	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict` — the data changed after the preflight read (RS-8)
+	VIEW_CONFLICT: "VIEW_CONFLICT", // strict mode: unresolved conflicts answer the refusal with the list (RS-7)
 	// Wiring
 	WIRE_NOT_READY: "WIRE_NOT_READY" // a call reached the wire before activate() captured the surface (setWire not yet called)
 });

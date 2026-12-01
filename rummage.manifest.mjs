@@ -65,5 +65,5 @@ export default {
 	// zones.view.references — "zones.view.references" would open zones.zones.view.references, a leaf
 	// that does not exist, and nothing refuses it at boot (the S1 review's M1, §11.1's corrected block).
 	// Not in `public`: every other caller is refused PERMISSION_DENIED by the host.
-	callers: { "view.references": ["@cldmv/digby-ext-views"] }
+	callers: { "view.references": ["@cldmv/digby-ext-views"], "view.resolve": ["@cldmv/digby-ext-views"] }
 };

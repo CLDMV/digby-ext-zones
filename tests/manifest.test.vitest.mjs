@@ -32,7 +32,7 @@ describe("rummage.manifest.mjs", () => {
 		// The entry is relative to the package's OWN mount (the slug): rummage resolves it as
 		// mountPathOf(ext) + "." + entry, so "view.references" opens zones.view.references. Nothing is public
 		// beside the four leaves above — the grantee is views' alone.
-		expect(manifest.callers).toEqual({ "view.references": ["@cldmv/digby-ext-views"] });
+		expect(manifest.callers).toEqual({ "view.references": ["@cldmv/digby-ext-views"], "view.resolve": ["@cldmv/digby-ext-views"] });
 	});
 
 	it("declares the zone/rrset record types over the shared records namespace (CLDMV/digby#55)", () => {
