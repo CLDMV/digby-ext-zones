@@ -350,7 +350,7 @@ describe("delegation and glue", () => {
 		const withAddresses = [
 			...rs,
 			rr("sub.example.com.", TYPE.A, [A("192.0.2.250")]),
-			rr("sub.example.com.", TYPE.AAAA, [{ address: "fd7a::250" }])
+			rr("sub.example.com.", TYPE.AAAA, [{ address: "2001:db8::250" }])
 		];
 		const snap = compileZone(exampleZone(), withAddresses, null, { now: NOW });
 		const sub = snap.variants.all.nodes["sub.example.com."];
@@ -683,38 +683,38 @@ describe("below — the zone-cut suffix test", () => {
 describe("fixture: reverse zones", () => {
 	const soa0 = { mname: "ns1.example.com.", rname: "host.example.com.", serial: 2026112200, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 };
 
-	it("compiles 0.0.10.in-addr.arpa with PTR records into the implicit view", () => {
-		const zone = { name: "0.0.10.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
+	it("compiles 2.0.192.in-addr.arpa with PTR records into the implicit view", () => {
+		const zone = { name: "2.0.192.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
 		const rrsets = [
-			rr("0.0.10.in-addr.arpa.", TYPE.NS, [NS("ns1.example.com.")], { zone: "0.0.10.in-addr.arpa." }),
-			rr("1.0.0.10.in-addr.arpa.", TYPE.PTR, [PTR("gw.example.com.")], { zone: "0.0.10.in-addr.arpa." }),
-			rr("2.0.0.10.in-addr.arpa.", TYPE.PTR, [PTR("app.example.com.")], { zone: "0.0.10.in-addr.arpa." })
+			rr("2.0.192.in-addr.arpa.", TYPE.NS, [NS("ns1.example.com.")], { zone: "2.0.192.in-addr.arpa." }),
+			rr("1.2.0.192.in-addr.arpa.", TYPE.PTR, [PTR("gw.example.com.")], { zone: "2.0.192.in-addr.arpa." }),
+			rr("2.2.0.192.in-addr.arpa.", TYPE.PTR, [PTR("app.example.com.")], { zone: "2.0.192.in-addr.arpa." })
 		];
 		const snap = compileZone(zone, rrsets, null, { now: NOW });
-		expect(snap.zone).toBe("0.0.10.in-addr.arpa.");
+		expect(snap.zone).toBe("2.0.192.in-addr.arpa.");
 		expect(snap.serial).toBe(2026112201);
 		const nodes = snap.variants[IMPLICIT_VIEW].nodes;
-		expect(nodes["1.0.0.10.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("gw.example.com.")]);
-		expect(nodes["2.0.0.10.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("app.example.com.")]);
-		expect(nodes["0.0.10.in-addr.arpa."].rrsets[TYPE.SOA].records).toEqual([soa0]);
+		expect(nodes["1.2.0.192.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("gw.example.com.")]);
+		expect(nodes["2.2.0.192.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("app.example.com.")]);
+		expect(nodes["2.0.192.in-addr.arpa."].rrsets[TYPE.SOA].records).toEqual([soa0]);
 	});
 
-	it("compiles 1.0.10.in-addr.arpa independently with its own contents", () => {
-		const zone = { name: "1.0.10.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
+	it("compiles 100.51.198.in-addr.arpa independently with its own contents", () => {
+		const zone = { name: "100.51.198.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
 		const rrsets = [
-			rr("1.0.10.in-addr.arpa.", TYPE.NS, [NS("ns1.example.com.")], { zone: "1.0.10.in-addr.arpa." }),
-			rr("2.1.0.10.in-addr.arpa.", TYPE.PTR, [PTR("upstairs.example.com.")], { zone: "1.0.10.in-addr.arpa." })
+			rr("100.51.198.in-addr.arpa.", TYPE.NS, [NS("ns1.example.com.")], { zone: "100.51.198.in-addr.arpa." }),
+			rr("2.100.51.198.in-addr.arpa.", TYPE.PTR, [PTR("upstairs.example.com.")], { zone: "100.51.198.in-addr.arpa." })
 		];
 		const snap = compileZone(zone, rrsets, null, { now: NOW });
 		const nodes = snap.variants[IMPLICIT_VIEW].nodes;
-		expect(nodes["2.1.0.10.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("upstairs.example.com.")]);
-		expect(nodes["1.0.10.in-addr.arpa."].rrsets[TYPE.SOA].records).toEqual([soa0]);
-		expect(nodes["1.0.0.10.in-addr.arpa."]).toBeUndefined(); // belongs to the other reverse zone
+		expect(nodes["2.100.51.198.in-addr.arpa."].rrsets[TYPE.PTR].records).toEqual([PTR("upstairs.example.com.")]);
+		expect(nodes["100.51.198.in-addr.arpa."].rrsets[TYPE.SOA].records).toEqual([soa0]);
+		expect(nodes["1.2.0.192.in-addr.arpa."]).toBeUndefined(); // belongs to the other reverse zone
 	});
 
 	it("an out-of-zone PTR is refused", () => {
-		const zone = { name: "1.0.10.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
-		const rrsets = [rr("1.0.10.in-addr.arpa.", TYPE.NS, [NS("ns1.example.com.")], { zone: "1.0.10.in-addr.arpa." }), rr("2.0.0.10.in-addr.arpa.", TYPE.PTR, [PTR("x.example.com.")])];
+		const zone = { name: "100.51.198.in-addr.arpa.", kind: "primary", soa: soa0, serialPolicy: "date", defaultTtl: 3600, disabled: false };
+		const rrsets = [rr("100.51.198.in-addr.arpa.", TYPE.NS, [NS("ns1.example.com.")], { zone: "100.51.198.in-addr.arpa." }), rr("2.2.0.192.in-addr.arpa.", TYPE.PTR, [PTR("x.example.com.")])];
 		expectRefusal(() => compileZone(zone, rrsets, null, { now: NOW }), ZoneErrorCode.BAD_OWNER);
 	});
 });

@@ -66,35 +66,35 @@ function rr(name, type, records, over = {}) {
 	return { zone: over.zone ?? "example.com.", name, type, view: over.view ?? null, ttl: over.ttl !== undefined ? over.ttl : 3600, records, comment: over.comment ?? null, source: over.source ?? "manual" };
 }
 
-const HOMELAB_ZONE = {
+const EXAMPLE_ZONE = {
 	name: "example.com.",
 	kind: "primary",
-	soa: { mname: "ns1.example.com.", rname: "admin.cldmv.net.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
+	soa: { mname: "ns1.example.com.", rname: "admin.example.com.", serial: 2026112201, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
 	defaultTtl: 3600
 };
 
 /** The reader's example.com. fixture, as parsed rrset values (the reader test's expected output, verbatim). */
-const HOMELAB_RRSETS = [
-	rr("example.com.", TYPE.NS, [{ target: "ns1.example.com." }, { target: "ns2.cldmv.net." }], { comment: "the primary" }),
-	rr("ns1.example.com.", TYPE.A, [{ address: "192.168.10.2" }]),
-	rr("ns2.example.com.", TYPE.A, [{ address: "192.168.10.3" }]),
-	rr("example.com.", TYPE.A, [{ address: "192.168.10.1" }]),
-	rr("example.com.", TYPE.AAAA, [{ address: "fd00:10::1" }]),
-	rr("www.example.com.", TYPE.A, [{ address: "192.168.10.1" }, { address: "192.168.10.11" }], { ttl: 300 }),
+const EXAMPLE_RRSETS = [
+	rr("example.com.", TYPE.NS, [{ target: "ns1.example.com." }, { target: "ns2.example.com." }], { comment: "the primary" }),
+	rr("ns1.example.com.", TYPE.A, [{ address: "192.0.2.2" }]),
+	rr("ns2.example.com.", TYPE.A, [{ address: "192.0.2.3" }]),
+	rr("example.com.", TYPE.A, [{ address: "192.0.2.1" }]),
+	rr("example.com.", TYPE.AAAA, [{ address: "2001:db8::1" }]),
+	rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }, { address: "192.0.2.11" }], { ttl: 300 }),
 	rr("example.com.", TYPE.MX, [
 		{ preference: 10, exchange: "mail.example.com." },
 		{ preference: 20, exchange: "mail.cldmv.net." }
 	]),
-	rr("mail.example.com.", TYPE.A, [{ address: "192.168.10.25" }], { comment: "the mail host" }),
+	rr("mail.example.com.", TYPE.A, [{ address: "192.0.2.25" }], { comment: "the mail host" }),
 	rr("mail.example.com.", TYPE.TXT, [{ strings: [enc("v=spf1 mx -all")] }]),
-	rr("_dmarc.example.com.", TYPE.TXT, [{ strings: [enc("v=DMARC1; p=none"), enc("rua=mailto:dmarc@cldmv.net")] }]),
-	rr("gw.example.com.", TYPE.A, [{ address: "192.168.10.254" }], { ttl: 1800 }),
-	rr("router\\.point.example.com.", TYPE.A, [{ address: "192.168.10.9" }]),
+	rr("_dmarc.example.com.", TYPE.TXT, [{ strings: [enc("v=DMARC1; p=none"), enc("rua=mailto:dmarc@example.com")] }]),
+	rr("gw.example.com.", TYPE.A, [{ address: "192.0.2.254" }], { ttl: 1800 }),
+	rr("router\\.point.example.com.", TYPE.A, [{ address: "192.0.2.9" }]),
 	rr("helper.example.com.", TYPE.CNAME, [{ target: "www.example.com." }]),
 	rr("lab.example.com.", TYPE.NS, [{ target: "ns1.lab.example.com." }]),
-	rr("ns1.lab.example.com.", TYPE.A, [{ address: "192.168.10.20" }]),
-	rr("*.dev.example.com.", TYPE.A, [{ address: "192.168.10.40" }]),
-	rr("10.10.168.192.in-addr.arpa.", TYPE.PTR, [{ target: "ns1.example.com." }]),
+	rr("ns1.lab.example.com.", TYPE.A, [{ address: "192.0.2.20" }]),
+	rr("*.dev.example.com.", TYPE.A, [{ address: "192.0.2.40" }]),
+	rr("10.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "ns1.example.com." }]),
 	rr("10.11.168.192.in-addr.arpa.", TYPE.PTR, [{ target: "mail.cldmv.net." }])
 ];
 
@@ -123,15 +123,15 @@ function reverseZone(name, entries) {
 	};
 }
 
-const REV0 = reverseZone("0.0.10.in-addr.arpa.", [
-	["0.0.10.in-addr.arpa.", TYPE.NS, [{ target: "ns1.example.com." }]],
-	["1.0.0.10.in-addr.arpa.", TYPE.PTR, [{ target: "gw.example.com." }]],
-	["2.0.0.10.in-addr.arpa.", TYPE.PTR, [{ target: "app.example.com." }]]
+const REV0 = reverseZone("2.0.192.in-addr.arpa.", [
+	["2.0.192.in-addr.arpa.", TYPE.NS, [{ target: "ns1.example.com." }]],
+	["1.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "gw.example.com." }]],
+	["2.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "app.example.com." }]]
 ]);
 
-const REV1 = reverseZone("1.0.10.in-addr.arpa.", [
-	["1.0.10.in-addr.arpa.", TYPE.NS, [{ target: "ns1.example.com." }]],
-	["1.0.1.10.in-addr.arpa.", TYPE.PTR, [{ target: "upstairs.example.com." }]]
+const REV1 = reverseZone("100.51.198.in-addr.arpa.", [
+	["100.51.198.in-addr.arpa.", TYPE.NS, [{ target: "ns1.example.com." }]],
+	["1.100.51.198.in-addr.arpa.", TYPE.PTR, [{ target: "upstairs.example.com." }]]
 ]);
 
 // ---------------------------------------------------------------------------
@@ -161,7 +161,7 @@ const NS = (target) => ({ target });
 const A = (address) => ({ address });
 
 const SNAPSHOT_RRSETS = [
-	rr("example.com.", TYPE.NS, [NS("ns1.example.com."), NS("ns2.cldmv.net.")], { ttl: 86400 }),
+	rr("example.com.", TYPE.NS, [NS("ns1.example.com."), NS("ns2.example.com.")], { ttl: 86400 }),
 	rr("gw.example.com.", TYPE.A, [A("192.0.2.1")], { ttl: null }),
 	rr("app.example.com.", TYPE.A, [A("192.0.2.2")], { ttl: 300, comment: "app box", view: "lan" }),
 	rr("sub.example.com.", TYPE.NS, [NS("ns1.sub.example.com.")], { ttl: 86400 }),
@@ -183,10 +183,10 @@ const VIEWLESS_RRSETS = SNAPSHOT_RRSETS.filter((r) => r.view === null);
 
 describe("exportZone → parseZoneFile round-trips", () => {
 	it("reproduces the example.com. fixture exactly (zone and rrsets)", () => {
-		const text = exportZone(HOMELAB_ZONE, HOMELAB_RRSETS);
+		const text = exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS);
 		const back = parseZoneFile(text);
-		expect(back.zone).toEqual(HOMELAB_ZONE);
-		expect(back.rrsets).toEqual(HOMELAB_RRSETS);
+		expect(back.zone).toEqual(EXAMPLE_ZONE);
+		expect(back.rrsets).toEqual(EXAMPLE_RRSETS);
 	});
 
 	it("reproduces the empty quack.shellback.net (SOA and NS only)", () => {
@@ -209,26 +209,26 @@ describe("exportZone → parseZoneFile round-trips", () => {
 			rr("a.example.com.", TYPE.A, [A("192.0.2.1")], { comment: "the first" }),
 			rr("b.example.com.", TYPE.TXT, [{ strings: [enc("note")] }], { comment: "spelled ; carefully" })
 		];
-		const back = parseZoneFile(exportZone(HOMELAB_ZONE, rrsets));
+		const back = parseZoneFile(exportZone(EXAMPLE_ZONE, rrsets));
 		expect(back.rrsets.map((r) => r.comment)).toEqual([null, "the first", "spelled ; carefully"]);
 	});
 });
 
 describe("minimal-faithful forms", () => {
 	it("emits $ORIGIN once, $TTL when the default differs from the SOA minimum, and the SOA first with an explicit TTL", () => {
-		const lines = exportZone(HOMELAB_ZONE, HOMELAB_RRSETS).split("\n");
+		const lines = exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS).split("\n");
 		expect(lines[0]).toBe("$ORIGIN example.com.");
 		expect(lines[1]).toBe("$TTL 3600");
-		expect(lines[2]).toBe("@ 3600 SOA ns1.example.com. admin.cldmv.net. 2026112201 7200 900 1209600 86400");
+		expect(lines[2]).toBe("@ 3600 SOA ns1.example.com. admin.example.com. 2026112201 7200 900 1209600 86400");
 		expect(lines[3]).toBe("@ NS ns1.example.com. ; the primary");
-		expect(lines[4]).toBe("@ NS ns2.cldmv.net.");
+		expect(lines[4]).toBe("@ NS ns2.example.com.");
 	});
 
 	it("omits a record's TTL when it equals the zone default, and keeps it when it differs", () => {
-		const lines = new Set(exportZone(HOMELAB_ZONE, HOMELAB_RRSETS).split("\n"));
-		expect(lines.has("ns1 A 192.168.10.2")).toBe(true); // 3600 = defaultTtl: no ttl token
-		expect(lines.has("www 300 A 192.168.10.1")).toBe(true); // 300: explicit
-		expect(lines.has("gw 1800 A 192.168.10.254")).toBe(true); // 1800 (30m): explicit
+		const lines = new Set(exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS).split("\n"));
+		expect(lines.has("ns1 A 192.0.2.2")).toBe(true); // 3600 = defaultTtl: no ttl token
+		expect(lines.has("www 300 A 192.0.2.1")).toBe(true); // 300: explicit
+		expect(lines.has("gw 1800 A 192.0.2.254")).toBe(true); // 1800 (30m): explicit
 	});
 
 	it("emits no $TTL when the default equals the SOA minimum (the reader derives it), and the round-trip still holds", () => {
@@ -244,19 +244,19 @@ describe("minimal-faithful forms", () => {
 	});
 
 	it("emits relative owners: @ for the apex, the prefix form below it, escapes intact; absolute elsewhere", () => {
-		const lines = new Set(exportZone(HOMELAB_ZONE, HOMELAB_RRSETS).split("\n"));
-		expect(lines.has("@ A 192.168.10.1")).toBe(true); // apex owner
-		expect(lines.has("router\\.point A 192.168.10.9")).toBe(true); // a label holding an escaped dot
-		expect(lines.has("*.dev A 192.168.10.40")).toBe(true); // wildcard prefix
-		expect(lines.has("ns1.lab A 192.168.10.20")).toBe(true); // multi-label prefix
-		expect(lines.has("10.10.168.192.in-addr.arpa. PTR ns1.example.com.")).toBe(true); // out-of-zone: absolute
+		const lines = new Set(exportZone(EXAMPLE_ZONE, EXAMPLE_RRSETS).split("\n"));
+		expect(lines.has("@ A 192.0.2.1")).toBe(true); // apex owner
+		expect(lines.has("router\\.point A 192.0.2.9")).toBe(true); // a label holding an escaped dot
+		expect(lines.has("*.dev A 192.0.2.40")).toBe(true); // wildcard prefix
+		expect(lines.has("ns1.lab A 192.0.2.20")).toBe(true); // multi-label prefix
+		expect(lines.has("10.2.0.192.in-addr.arpa. PTR ns1.example.com.")).toBe(true); // out-of-zone: absolute
 	});
 
 	it("keeps the absolute form when the owner's suffix spelling differs in case from the zone name", () => {
-		const zone = { ...HOMELAB_ZONE };
-		const rrsets = [rr("www.HOMELAB.cldmv.net.", TYPE.A, [A("192.0.2.7")])];
+		const zone = { ...EXAMPLE_ZONE };
+		const rrsets = [rr("www.Example.com.", TYPE.A, [A("192.0.2.7")])];
 		const text = exportZone(zone, rrsets);
-		expect(text.includes("www.HOMELAB.cldmv.net. A 192.0.2.7")).toBe(true);
+		expect(text.includes("www.Example.com. A 192.0.2.7")).toBe(true);
 		const back = parseZoneFile(text);
 		expect(back.rrsets).toEqual(rrsets);
 	});
@@ -264,8 +264,8 @@ describe("minimal-faithful forms", () => {
 
 describe("exportZone refusals", () => {
 	it("refuses an rrset tagged with a view — a master file has no views", () => {
-		const rrsets = [{ ...HOMELAB_RRSETS[1], view: "lan" }];
-		zoneError(() => exportZone(HOMELAB_ZONE, rrsets), ZoneErrorCode.BAD_VIEW, { view: "lan" });
+		const rrsets = [{ ...EXAMPLE_RRSETS[1], view: "lan" }];
+		zoneError(() => exportZone(EXAMPLE_ZONE, rrsets), ZoneErrorCode.BAD_VIEW, { view: "lan" });
 	});
 
 	it("refuses a zone without soa rdata", () => {
@@ -273,13 +273,13 @@ describe("exportZone refusals", () => {
 	});
 
 	it("refuses a non-numeric type, a bad ttl, and an rrset with no records", () => {
-		zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", "A", [A("192.0.2.1")])]), ZoneErrorCode.BAD_RECORD);
-		zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", TYPE.A, [A("192.0.2.1")], { ttl: -1 })]), ZoneErrorCode.BAD_TTL);
-		zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", TYPE.A, [])]), ZoneErrorCode.BAD_RECORD);
+		zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", "A", [A("192.0.2.1")])]), ZoneErrorCode.BAD_RECORD);
+		zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", TYPE.A, [A("192.0.2.1")], { ttl: -1 })]), ZoneErrorCode.BAD_TTL);
+		zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", TYPE.A, [])]), ZoneErrorCode.BAD_RECORD);
 	});
 
 	it("wraps a wire refusal of the rdata formatter in BAD_RECORD, the wire failure underneath as cause", () => {
-		const err = zoneError(() => exportZone(HOMELAB_ZONE, [rr("a.x.test.", TYPE.A, [{ address: "not-an-ip" }])]), ZoneErrorCode.BAD_RECORD, { owner: "a.x.test." });
+		const err = zoneError(() => exportZone(EXAMPLE_ZONE, [rr("a.x.test.", TYPE.A, [{ address: "not-an-ip" }])]), ZoneErrorCode.BAD_RECORD, { owner: "a.x.test." });
 		expect(isWireError(err.cause)).toBe(true);
 		expect(err.cause.message).toMatch(/not an IPv4 address/);
 		expect(err.message).toMatch(/does not format/);
@@ -299,7 +299,7 @@ describe("exportSnapshot: per-view text", () => {
 		expect(lines[1]).toBe("$TTL 3600");
 		expect(lines[2]).toBe("@ 3600 SOA ns1.example.com. host.example.com. 2026112201 7200 900 1209600 86400");
 		expect(lines[3]).toBe("@ 86400 NS ns1.example.com.");
-		expect(lines[4]).toBe("@ 86400 NS ns2.cldmv.net.");
+		expect(lines[4]).toBe("@ 86400 NS ns2.example.com.");
 		expect(set.has("app 300 A 192.0.2.2 ; app box")).toBe(true);
 		expect(set.has("gw A 192.0.2.1")).toBe(true); // ttl null on input: the zone default, so no token
 		expect(set.has("sub 86400 NS ns1.sub.example.com.")).toBe(true); // the delegation's NS

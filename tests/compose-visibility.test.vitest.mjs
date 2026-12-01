@@ -85,6 +85,15 @@ describe("the visibility read leaf (§10.6)", () => {
 		expect(await t.api.zones.visibility({ zone: "ghost.example.", change: { op: "set", rrset: { name: "a.ghost.example.", type: A, records: [{ address: "203.0.113.1" }] } } })).toBeNull();
 	});
 
+	it("a malformed call is refused with its field — a stale positional call and a null argument are refusals, never a silent null or a TypeError (r2 SF2)", async () => {
+		// The §10.6 shape is `visibility({ zone, change })`: a positional call destructures to no zone at all —
+		// refused, not answered null. A null argument is the same caller-shape error, an answer not a fault.
+		await expect(t.api.zones.visibility("example.com.", { op: "set", rrset: { name: "www.example.com.", type: A, records: [{ address: "198.51.100.1" }] } })).rejects.toMatchObject({ code: "invalid-request", field: "zone" });
+		await expect(t.api.zones.visibility(null)).rejects.toMatchObject({ code: "invalid-request", field: "zone" });
+		await expect(t.api.zones.visibility({ zone: "", change: { op: "set", rrset: {} } })).rejects.toMatchObject({ code: "invalid-request", field: "zone" });
+		await expect(t.api.zones.visibility({ zone: 42, change: { op: "set", rrset: {} } })).rejects.toMatchObject({ code: "invalid-request", field: "zone" });
+	});
+
 	it("a malformed change is refused with its field", async () => {
 		await expect(t.api.zones.visibility({ zone: "example.com.", change: { op: "upsert", rrset: {} } })).rejects.toMatchObject({ code: "invalid-request", field: "change" });
 		await expect(t.api.zones.visibility({ zone: "example.com.", change: {} })).rejects.toMatchObject({ code: "invalid-request", field: "change" });

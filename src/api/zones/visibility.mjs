@@ -29,11 +29,16 @@ import { rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
  *   one rrset the editor is saving (`set`) or deleting (`delete`); matched by `id` when the draft carries one,
  *   else by its derived key (which names the source — a draft that omits `source` for a sourced row is appended,
- *   not replaced)
+ *   not replaced). A call whose `zone` is missing, not a string or empty is refused `invalid-request` on the
+ *   `zone` field — a stale positional call or a null argument is a caller-shape error, never a silent null or a
+ *   raw TypeError; `null` answers only a well-formed zone that is not stored.
  * @returns {Promise<{ zone: string, before: { effective: string, reason: string }, after: { effective: string, reason: string } }|null>}
  */
-export default async function visibility({ zone, change } = {}) {
-	if (typeof zone !== "string" || zone.length === 0) return null;
+export default async function visibility(what) {
+	const { zone, change } = what ?? {};
+	if (typeof zone !== "string" || zone.length === 0) {
+		throw answer("invalid-request", `zone is the zone's name, got ${JSON.stringify(zone)}`, { field: "zone" });
+	}
 	if (!change || (change.op !== "set" && change.op !== "delete") || !change.rrset || typeof change.rrset !== "object") {
 		throw answer("invalid-request", `change is { op: "set" | "delete", rrset }, got ${JSON.stringify(change)}`, { field: "change" });
 	}

@@ -19,7 +19,7 @@ An rrset's `view` only has to match the view-name grammar (ZR-1, below) and neve
 
 ```js
 {
-  zone: "homelab.cldmv.net.",   // the zone name as given (absolute, trailing dot)
+  zone: "example.com.",         // the zone name as given (absolute, trailing dot)
   kind: "primary",              // primary | secondary | forward | stub
   disabled: false,              // true => variants is {} and soa is null (below)
   serial: 2026112201,           // this compile's serial (the SOA serial to serve)
@@ -68,7 +68,7 @@ A variant entry is `{ nodes }` — the compiled content one view serves — and 
 
 ### Name keys
 
-Node keys are lowercase absolute names: the codec's canonical form (`formatName(parseName(name))`, escape-normalized) with ASCII case folded. For ordinary names that is simply the lowercase name (`app.homelab.cldmv.net.`). The server lowercases a query name the same way before lookup, so a snapshot lookup is a plain property read. The zone name itself is stored on `snapshot.zone` exactly as given; only the keys are folded.
+Node keys are lowercase absolute names: the codec's canonical form (`formatName(parseName(name))`, escape-normalized) with ASCII case folded. For ordinary names that is simply the lowercase name (`app.example.com.`). The server lowercases a query name the same way before lookup, so a snapshot lookup is a plain property read. The zone name itself is stored on `snapshot.zone` exactly as given; only the keys are folded.
 
 ### The SOA
 
@@ -240,7 +240,7 @@ A `forward` or `stub` zone compiles to its FORWARDING SHAPE, not a per-variant s
 
 A stub zone carries `stub: { primaries: [...] }` instead of `forward`, and always `views: null` (it has no filter). No `serial` (the zone owns none; the compile pass writes no serial for these kinds and `serialPolicy` is ignored), no `soa`, no `defaultTtl`, no `variants`. `views` is the OPTIONAL FILTER the server applies on top of the recursion check: a forward or stub zone is used only for a client whose classified view has effective recursion on, and, when `views` is non-null, only when that view is in it — every other client gets REFUSED (the server takes recursion from the classify result; zones cannot see views' flags). Empty and absent both mean "every recursion-on view", which is why the snapshot carries null for them.
 
-`forward.to[]` / `secondary.primaries[]` are required (every zone, enabled or disabled) and each entry is an IP literal, optionally with a port (`1.2.3.4:5353`, `[::1]:5353`, port 1-65535) — a bracketed IPv4 and an IPv6 zone id are refused. A zone carries only the blocks its kind uses: a `secondary` block on a primary or forward zone, or a `forward` block on anything but a forward zone, is refused `BAD_ZONE` on that field — a kind change drops the old block in the same write. `forward.views[]` (optional, a forward zone only) carries grammar-valid view names, never `all`, no duplicates (ZR-2) — and no subset rule, because no zone lists any view any more. The zone carries NO rrsets: any record in a forward or stub zone is refused `KIND_HAS_NO_DATA`, a `soa` on the zone value is refused `BAD_ZONE`, and a `dnssec` on one is refused `BAD_ZONE` on the `dnssec` field (the boolean for now — the ref shape waits for digby-ext-dnssec). A secondary zone compiles like a primary once its transfer has brought the SOA; until then an enabled secondary refuses `NOT_TRANSFERRED` — the one completeness gate the served compile raises that the write's preview relaxes (beside the apex NS).
+`forward.to[]` / `secondary.primaries[]` are required (every zone, enabled or disabled) and each entry is an IP literal, optionally with a port (`192.0.2.53:5353`, `[::1]:5353`, port 1-65535) — a bracketed IPv4 and an IPv6 zone id are refused. A zone carries only the blocks its kind uses: a `secondary` block on a primary or forward zone, or a `forward` block on anything but a forward zone, is refused `BAD_ZONE` on that field — a kind change drops the old block in the same write. `forward.views[]` (optional, a forward zone only) carries grammar-valid view names, never `all`, no duplicates (ZR-2) — and no subset rule, because no zone lists any view any more. The zone carries NO rrsets: any record in a forward or stub zone is refused `KIND_HAS_NO_DATA`, a `soa` on the zone value is refused `BAD_ZONE`, and a `dnssec` on one is refused `BAD_ZONE` on the `dnssec` field (the boolean for now — the ref shape waits for digby-ext-dnssec). A secondary zone compiles like a primary once its transfer has brought the SOA; until then an enabled secondary refuses `NOT_TRANSFERRED` — the one completeness gate the served compile raises that the write's preview relaxes (beside the apex NS).
 
 ## Disabled zones
 
@@ -255,4 +255,4 @@ The snapshot is deep-frozen: every object and array (nodes, rrsets, records arra
 
 ## Reverse zones
 
-Reverse zones compile like any other: `0.0.10.in-addr.arpa.` and `1.0.10.in-addr.arpa.` with PTR rrsets (view-null for all variants, typically) and their own SOA + apex NS. Nothing in the snapshot knows or cares that they are reverse zones; per-variant snapshots and every rule above apply unchanged.
+Reverse zones compile like any other: `2.0.192.in-addr.arpa.` and `100.51.198.in-addr.arpa.` with PTR rrsets (view-null for all variants, typically) and their own SOA + apex NS. Nothing in the snapshot knows or cares that they are reverse zones; per-variant snapshots and every rule above apply unchanged.

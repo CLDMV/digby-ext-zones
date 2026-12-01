@@ -426,7 +426,7 @@ describe("rule: a disabled zone skips only the completeness rules (the r2 review
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "gw.example.", type: TYPE.CNAME, records: ["o.example."] } }, null, by(), s), ZoneErrorCode.CNAME_COEXISTENCE);
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "evil.other.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_OWNER);
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "a.*.example.", type: TYPE.A, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_WILDCARD);
-		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "Lan", records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_VIEW);
+		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, view: "Lan", records: [{ address: "192.0.2.1" }] } }, null, by(), s), ZoneErrorCode.BAD_VIEW);
 		expectRefusal(() => validateRrsetWrite({ op: "create", fields: { zone: "example.", name: "v.example.", type: TYPE.A, ttl: -5, records: [{ address: "1.1.1.1" }] } }, null, by(), s), ZoneErrorCode.BAD_TTL);
 	});
 
