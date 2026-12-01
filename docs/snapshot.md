@@ -33,6 +33,14 @@ An rrset's `view` only has to match the view-name grammar (ZR-1, below) and neve
   variants: {
     "all": { nodes: { … } },    // the view-null rrsets; always present
     "<view name>": { nodes: { … } } // one entry per distinct tag, sorted by name
+  },
+  stripped: {                   // the non-LAN copies (below), or null when the zone holds no private address
+    "all": { nodes: { … } },
+    "<view name>": { nodes: { … } }
+  },
+  privateAddresses: "local",    // the zone's setting: "local" | "everyone"
+  visibility: {                 // the §10.5 report: the locked settings, or `auto` derived (see "Zone visibility")
+    setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 address records are private"
   }
 }
 ```
@@ -56,7 +64,7 @@ A variant entry is `{ nodes }`, and a node is:
 }
 ```
 
-Per-type rrset entries appear under the rrset's type number as a decimal object key — `rrsets["1"]` is the A entry, `rrsets["2"]` NS, `rrsets["5"]` CNAME, `rrsets["12"]` PTR, and so on (the constants are the wire extension's `TYPE`, reached through the seam `src/lib/codec.mjs`; an object key is necessarily the number's decimal string). Types are numeric end to end: the rrset value's `type` field is a non-negative integer ≤ 65535 straight from the codec's `parseRecord`, and mnemonics are presentation-only (`typeToString`). Node keys and the variant map are plain frozen objects (not `Map`s) so snapshots stay JSON-dumpable for the history drawer.
+A variant entry is `{ nodes }` — the compiled content one view serves — and so is a `stripped` entry: the same shape with the private addresses taken out (see "Private-address protection and the stripped copies"). Per-type rrset entries appear under the rrset's type number as a decimal object key — `rrsets["1"]` is the A entry, `rrsets["2"]` NS, `rrsets["5"]` CNAME, `rrsets["12"]` PTR, and so on (the constants are the wire extension's `TYPE`, reached through the seam `src/lib/codec.mjs`; an object key is necessarily the number's decimal string). Types are numeric end to end: the rrset value's `type` field is a non-negative integer ≤ 65535 straight from the codec's `parseRecord`, and mnemonics are presentation-only (`typeToString`). Node keys and the variant map are plain frozen objects (not `Map`s) so snapshots stay JSON-dumpable for the history drawer.
 
 ### Name keys
 
@@ -72,23 +80,23 @@ Input — a primary zone whose rrsets carry a `lan` tag, a delegation with glue,
 
 ```js
 const zone = {
-	name: "homelab.cldmv.net.",
+	name: "example.com.",
 	kind: "primary",
-	soa: { mname: "ns1.homelab.cldmv.net.", rname: "host.homelab.cldmv.net.", serial: 2026112200, refresh: 7200, retry: 900, expire: 1209600, minimum: 86400 },
+	soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 2026120100, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 },
 	serialPolicy: "date",
 	defaultTtl: 3600,
 	disabled: false
 };
 
 const rrsets = [
-	{ zone: "homelab.cldmv.net.", name: "homelab.cldmv.net.", type: 2, view: null, ttl: 86400, records: [{ ns: "ns1.homelab.cldmv.net." }, { ns: "ns2.homelab.cldmv.net." }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "gw.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.1" }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "app.homelab.cldmv.net.", type: 1, view: "lan", ttl: 300, records: [{ address: "10.0.0.2" }], source: "manual", comment: "app box" },
-	{ zone: "homelab.cldmv.net.", name: "app.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.9" }], source: "machines" },
-	{ zone: "homelab.cldmv.net.", name: "sub.homelab.cldmv.net.", type: 2, view: null, ttl: 86400, records: [{ ns: "ns1.sub.homelab.cldmv.net." }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "ns1.sub.homelab.cldmv.net.", type: 1, view: null, ttl: 86400, records: [{ address: "10.0.0.53" }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "*.labs.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.100" }], source: "manual" },
-	{ zone: "homelab.cldmv.net.", name: "deep.labs.homelab.cldmv.net.", type: 1, view: null, ttl: null, records: [{ address: "10.0.0.101" }], source: "manual" }
+	{ zone: "example.com.", name: "example.com.", type: 2, view: null, ttl: 86400, records: [{ target: "ns1.example.com." }, { target: "ns2.example.com." }], source: "manual" },
+	{ zone: "example.com.", name: "gw.example.com.", type: 1, view: null, ttl: null, records: [{ address: "192.0.2.1" }], source: "manual" },
+	{ zone: "example.com.", name: "app.example.com.", type: 1, view: "lan", ttl: 300, records: [{ address: "192.0.2.2" }], source: "manual", comment: "app box" },
+	{ zone: "example.com.", name: "app.example.com.", type: 1, view: null, ttl: null, records: [{ address: "198.51.100.9" }], source: "machines" },
+	{ zone: "example.com.", name: "sub.example.com.", type: 2, view: null, ttl: 86400, records: [{ target: "ns1.sub.example.com." }], source: "manual" },
+	{ zone: "example.com.", name: "ns1.sub.example.com.", type: 1, view: null, ttl: 86400, records: [{ address: "192.0.2.53" }], source: "manual" },
+	{ zone: "example.com.", name: "*.labs.example.com.", type: 1, view: null, ttl: null, records: [{ address: "203.0.113.100" }], source: "manual" },
+	{ zone: "example.com.", name: "deep.labs.example.com.", type: 1, view: null, ttl: null, records: [{ address: "203.0.113.101" }], source: "manual" }
 ];
 ```
 
@@ -96,17 +104,17 @@ Output — `snapshot.variants` is `{ all, lan }` (the tags the rrsets carry):
 
 ```
 variants.all.nodes                    (what a view with no tags here — tailnet, say — serves)
-"homelab.cldmv.net."                 apex: SOA (synthesized) + NS, ent:false delegation:false glue:false
-"gw.homelab.cldmv.net."              A ttl 3600 (defaultTtl — the rrset's ttl was null) [10.0.0.1]
-"app.homelab.cldmv.net."             A ttl 3600 [10.0.0.9] source "machines" — the view-null record
-"sub.homelab.cldmv.net."             NS, delegation:true — the zone cut
-"ns1.sub.homelab.cldmv.net."         node glue:true (below the cut); A carries no rrset-level glue flag, ttl 86400 [10.0.0.53]
-"*.labs.homelab.cldmv.net."          A ttl 3600 [10.0.0.100] — stored literally; matching is the server's job
-"labs.homelab.cldmv.net."            ent:true, rrsets:{} — empty non-terminal (deep.labs has records)
-"deep.labs.homelab.cldmv.net."       A ttl 3600 [10.0.0.101]
+"example.com."                       apex: SOA (synthesized) + NS, ent:false delegation:false glue:false
+"gw.example.com."                    A ttl 3600 (defaultTtl — the rrset's ttl was null) [192.0.2.1]
+"app.example.com."                   A ttl 3600 [198.51.100.9] source "machines" — the view-null record
+"sub.example.com."                   NS, delegation:true — the zone cut
+"ns1.sub.example.com."               node glue:true (below the cut); A carries no rrset-level glue flag, ttl 86400 [192.0.2.53]
+"*.labs.example.com."                A ttl 3600 [203.0.113.100] — stored literally; matching is the server's job
+"labs.example.com."                  ent:true, rrsets:{} — empty non-terminal (deep.labs has records)
+"deep.labs.example.com."             A ttl 3600 [203.0.113.101]
 
 variants.lan.nodes                   (the override: the lan-tagged record replaces the untagged one)
-"app.homelab.cldmv.net."             A ttl 300 [10.0.0.2] source "manual" comment "app box"
+"app.example.com."                   A ttl 300 [192.0.2.2] source "manual" comment "app box"
 …everything else as in all
 ```
 
@@ -180,6 +188,25 @@ RFC 1034 exclusivity, per variant, checked on the MERGED data — after the over
 
 **No DNSSEC exception.** The compiler sees only rrset values; RRSIG/NSEC/etc. come from the `dnssec` subsystem and are not inputs here. So the rule refuses a CNAME beside ANY other compiled rrset, with no type exception — and the compiler makes no claim about coexistence with types it cannot see. If DNSSEC records ever become compiler inputs, rule 3 gains the RFC 4035 carve-outs explicitly.
 
+## Private-address protection and the stripped copies (CLDMV/digby#64 §10.4)
+
+**`privateAddresses: "local" | "everyone"`** (the zone's setting, default `"local"`): with `"local"`, private A/AAAA records — and the private addresses in SVCB/HTTPS `ipv4hint`/`ipv6hint` — only go to LAN clients. When the zone holds at least one private address, every variant gets a **stripped copy** (`stripped[V]`, the same `{ nodes }` shape): private A/AAAA records removed — only the private records inside a mixed rrset — SVCB/HTTPS hints REWRITTEN not dropped (a private address out of the hint, an emptied hint param gone, and its key dropped from `mandatory` with `mandatory` itself dropped when nothing it names survives — a record the wire would refuse to encode), an owner left with no data dropped (it answers NXDOMAIN unless it has children, then it is an empty non-terminal), and the delegation, glue and empty-non-terminal derivation run again on the stripped content. CNAME, MX, SRV and NS targets are names, never rewritten. No private address, or `"everyone"`: `stripped` is null.
+
+Private means the record's wire bytes fall inside a `privateRanges` entry — the table the app pins as zones' `privateRanges` setting, matched by the masked-prefix byte compare over the wire codec's own A/AAAA parse. Families are matched as they are: an IPv4-mapped AAAA (`::ffff:192.0.2.5`) does NOT match a v4 range — put the mapped form in the table when mapped clients must count as private.
+
+## Zone visibility (CLDMV/digby#64 §10.5)
+
+The snapshot carries `visibility: { setting, effective: "all" | "private", reason, detail }`, derived on every compile — the locked settings (`LOCKED_PRIVATE` / `LOCKED_ALL`), or `auto` reading the address summary of the variants after the override (every A and AAAA, glue included, plus the SVCB/HTTPS hints; targets never followed):
+
+| reason | effective | detail |
+|---|---|---|
+| `AUTO_PROTECTION_OFF` | all | — (`privateAddresses` is `"everyone"`) |
+| `AUTO_NO_ADDRESSES` | all | — (no address records: names only) |
+| `AUTO_HAS_PUBLIC` | all | the first public address's owner and the record that carries it |
+| `AUTO_ALL_PRIVATE` | private | the count ("all 12 address records are private") |
+
+Forward and stub zones derive `auto` from where they send queries (`forward.to` / `secondary.primaries`, `host:port` and `[v6]:port` split before the match): all private makes the zone private, any public makes it visible. A secondary derives from its transferred content, like a primary. A non-LAN client sees a private zone as absent — the closest visible enclosing zone answers, otherwise REFUSED with no SOA; never an apex NXDOMAIN, which would carry the zone's SOA and be cached negatively (the server implements this). The compile pass logs each change of effective visibility with its reason against the in-memory previous snapshot (after a restart the first compile logs the current state as "initial"), and `check` and the zone list chip report the same derivation. The serial and the fingerprint cover `variants` only: the stripped copies and a `privateRanges` change bump nothing (§10.10).
+
 ## Serial
 
 The zone has ONE serial — its SOA's — bumped only when some variant's content changed. Content means the set of `(name, type, ttl, records)` tuples in the variant; comments do NOT count, and neither do the derived markers (delegation/glue/ENT), which are functions of the records. Comparison is over a canonical fingerprint (object keys sorted, bytes as byte sequences), so equal content is equal regardless of property order. A variant added or removed counts as a change. Unchanged content keeps the previous serial exactly — a recompile that changes nothing ships no bump.
@@ -205,8 +232,9 @@ A `forward` or `stub` zone compiles to its FORWARDING SHAPE, not a per-variant s
   kind: "forward",              // or "stub"
   disabled: false,
   fingerprint: "…",             // over the canonical shape, so a forwarder or filter change moves it without a serial bump
-  forward: { to: ["192.0.2.53:5353"] },   // a forward zone
-  views: ["lan", "tailnet"]     // the `forward.views` filter as given; null when it is empty or absent
+  forward: { to: ["192.0.2.53:5353"] },   // a forward zone; a stub zone carries `stub: { primaries: [...] }`
+  views: ["lan", "tailnet"],    // the `forward.views` filter as given; null when it is empty or absent
+  visibility: { … }             // the §10.5 report, derived from where the zone sends queries (see "Zone visibility")
 }
 ```
 
@@ -216,7 +244,7 @@ A stub zone carries `stub: { primaries: [...] }` instead of `forward`, and alway
 
 ## Disabled zones
 
-`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, variants: {} }` (the fingerprint the empty content's — the digest of the empty canonical string) — marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. A DISABLED forward or stub zone carries none of the serial side: `{ zone, kind, disabled: true, fingerprint, forward | stub, views }` — those kinds own no serial, disabled included (the r4 review's should-fix 1), and the pass writes their fingerprint only. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-variant content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
+`zone.disabled: true` compiles to `{ zone, kind, disabled: true, serial, fingerprint, defaultTtl, soa: null, variants: {}, stripped: null, privateAddresses, visibility }` — the same §10.9 surface as the enabled snapshot with no content (the fingerprint the empty content's — the digest of the empty canonical string), marked, not excluded, so the server's snapshot surface stays uniform and serves nothing from it. The visibility is still derived from the zone's content (a property of the zone, whatever `disabled` says — the derivation reads the content-blind variants, whose stored-string records the summary parses), and `privateAddresses` rides as the zone's setting; `stripped` is null, there is no content to strip. A DISABLED forward or stub zone carries none of the serial side: `{ zone, kind, disabled: true, fingerprint, forward | stub, views, visibility }` — those kinds own no serial, disabled included (the r4 review's should-fix 1), and the pass writes their fingerprint only. The zone value is still validated (a malformed zone is malformed either way), and so are its rrsets and the per-variant content rules (CNAME exclusivity on the merged data): only the COMPLETENESS rules — the apex SOA and NS — wait for the zone to be enabled, because a zone is built record by record and a disabled one may be half-built. The serial stands still at the previous snapshot's, or at the policy's base on first compile.
 
 ## Freezing
 
