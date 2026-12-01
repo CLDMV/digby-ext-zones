@@ -27,8 +27,10 @@
 import "../helpers/real-wire.mjs";
 
 import { describe, expect, it } from "vitest";
-import { compileZone } from "../../src/lib/compiler.mjs";
-import { TYPE } from "../../src/lib/codec.mjs";
+import { compileZone, visibilityOf } from "../../src/lib/compiler.mjs";
+import { checkZone } from "../../src/lib/check.mjs";
+import { TYPE, formatRdata, setWire } from "../../src/lib/codec.mjs";
+import { wire as realWire } from "../helpers/real-wire.mjs";
 
 
 /** The private-range fixture (§17.2): documentation ranges, one IPv4 and one IPv6. */
@@ -132,6 +134,80 @@ describe("visibility: where the addresses come from", () => {
 		expect(vis(base).effective).toBe("private");
 		expect(vis([...base, rr("open.example.com.", TYPE.A, [A("203.0.113.9")])]).effective).toBe("all");
 		expect(vis(base).effective).toBe("private");
+	});
+});
+
+describe("visibility: stored-string hints agree across the code paths (MF2)", () => {
+	// The stored form is strings (digby#61): the served compile parses before it summarises, and the disabled
+	// compile, the §10.6 leaf and `check` must agree with it — the editor's flip warning reads the same rows.
+	const zoneValue = { name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false, privateAddresses: "local", visibility: "auto" };
+
+	/** One stored row: the canonical presentation string the store holds. */
+	const row = (name, type, records, over = {}) => ({ zone: "example.com.", name, type, view: over.view ?? null, ttl: over.ttl ?? null, records, comment: null, source: "manual" });
+
+	/** The canonical HTTPS presentation strings, built through the codec's own formatter (never spelled by hand). */
+	const https = (address) => formatRdata(65, { priority: 1, target: "svc.example.com.", params: [{ key: 4, value: [address] }] });
+
+	/** A public hint beside a private A: the served compile sees both, and every other path must agree. */
+	const publicHintRows = [
+		row("example.com.", TYPE.NS, ["ns1.example.com."], { ttl: 86400 }),
+		row("www.example.com.", TYPE.A, ["192.0.2.5"], { ttl: 300 }),
+		row("svc.example.com.", 65, [https("203.0.113.5")], { ttl: 300 })
+	];
+
+	/** A private hint and nothing else: the served compile sees it, and so must every other path. */
+	const privateHintRows = [
+		row("example.com.", TYPE.NS, ["ns1.example.com."], { ttl: 86400 }),
+		row("svc.example.com.", 65, [https("192.0.2.5")], { ttl: 300 })
+	];
+
+	it("P2a — the §10.6 leaf agrees with the served compile on a public hint held as a stored string", () => {
+		const served = compileZone(zoneValue, publicHintRows, null, { now: 0, privateRanges: RANGES });
+		expect(served.visibility.effective).toBe("all");
+		expect(served.visibility.reason).toBe("AUTO_HAS_PUBLIC");
+		const leaf = visibilityOf(zoneValue, publicHintRows, RANGES);
+		expect(leaf.effective).toBe("all");
+		expect(leaf.reason).toBe("AUTO_HAS_PUBLIC");
+	});
+
+	it("P2c — the §10.6 leaf agrees with the served compile on a private-only hint held as a stored string", () => {
+		const served = compileZone(zoneValue, privateHintRows, null, { now: 0, privateRanges: RANGES });
+		expect(served.visibility.effective).toBe("private");
+		expect(served.visibility.reason).toBe("AUTO_ALL_PRIVATE");
+		const leaf = visibilityOf(zoneValue, privateHintRows, RANGES);
+		expect(leaf.effective).toBe("private");
+		expect(leaf.reason).toBe("AUTO_ALL_PRIVATE");
+	});
+
+	it("P2b — the disabled snapshot agrees with the enabled compile on stored-string hints", () => {
+		const enabled = compileZone(zoneValue, publicHintRows, null, { now: 0, privateRanges: RANGES });
+		const disabled = compileZone({ ...zoneValue, disabled: true }, publicHintRows, null, { now: 0, privateRanges: RANGES });
+		expect(enabled.visibility.effective).toBe("all");
+		expect(disabled.visibility.effective).toBe("all");
+		expect(disabled.visibility.reason).toBe("AUTO_HAS_PUBLIC");
+	});
+
+	it("P2d — check of the disabled zone agrees with the disabled snapshot on stored-string hints", () => {
+		const disabled = compileZone({ ...zoneValue, disabled: true }, publicHintRows, null, { now: 0, privateRanges: RANGES });
+		const checked = checkZone({ ...zoneValue, disabled: true }, publicHintRows, { privateRanges: RANGES });
+		expect(checked.visibility.effective).toBe(disabled.visibility.effective);
+		expect(checked.visibility.reason).toBe(disabled.visibility.reason);
+	});
+
+	it("a broken wire leaf is a fault the compile propagates — never a silent skip that leaks private addresses (MF1)", () => {
+		setWire({ ...realWire, rdata: { ...realWire.rdata, encode: () => { throw new TypeError("the encode leaf is broken"); } } });
+		try {
+			expect(() => compileZone(zoneValue, publicHintRows, null, { now: 0, privateRanges: RANGES })).toThrow(TypeError);
+		} finally {
+			setWire(realWire);
+		}
+	});
+
+	it("the AUTO_HAS_PUBLIC detail names the record that carries a hint address — SVCB/HTTPS, not the hint's family (nit)", () => {
+		const out = compileZone(zoneValue, privateHintRows.map((r) => (r.name === "svc.example.com." ? { ...r, records: [https("203.0.113.5")] } : r)), null, { now: 0, privateRanges: RANGES });
+		expect(out.visibility.effective).toBe("all");
+		expect(out.visibility.reason).toBe("AUTO_HAS_PUBLIC");
+		expect(out.visibility.detail).toContain("HTTPS");
 	});
 });
 

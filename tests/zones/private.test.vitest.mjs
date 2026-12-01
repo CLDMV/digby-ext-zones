@@ -20,11 +20,12 @@
  * Runs against the REAL wire: the matcher compares wire-encoded bytes, and the fake answers ASCII text.
  */
 
-import "../helpers/real-wire.mjs";
+import { wire as realWire } from "../helpers/real-wire.mjs";
 
-import { describe, expect, it } from "vitest";
-import { addressRecords, isPrivate, parsePrivateRanges, PRIVATE_RANGE_LIMIT } from "../../src/lib/private.mjs";
-import { TYPE } from "../../src/lib/codec.mjs";
+import { afterEach, describe, expect, it } from "vitest";
+import { addressRecords, isPrivate, parsePrivateRanges, PRIVATE_RANGE_LIMIT, recordBytes } from "../../src/lib/private.mjs";
+import { TYPE, setWire } from "../../src/lib/codec.mjs";
+import { fakeWire } from "../helpers/fake-wire.mjs";
 
 /** The private-range fixture (§17.2): documentation ranges, one IPv4 and one IPv6. */
 const RANGES = ["192.0.2.0/24", "2001:db8:1::/48"];
@@ -41,10 +42,13 @@ describe("parsePrivateRanges", () => {
 		expect(table[1].family).toBe(6);
 	});
 
-	it("a value that is not an array warns NOT_A_LIST and matches nothing", () => {
+	it("a value that is not an array warns NOT_A_LIST and NO_PRIVATE_RANGES, and matches nothing (SF5)", () => {
 		const { table, warnings } = parsePrivateRanges("192.0.2.0/24");
 		expect(table).toEqual([]);
-		expect(warnings).toEqual([{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: expect.any(String) }]);
+		expect(warnings).toEqual([
+			{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: expect.any(String) },
+			{ code: "NO_PRIVATE_RANGES", reason: "EMPTY", message: expect.any(String) }
+		]);
 	});
 
 	it("an entry that does not parse is skipped with BAD_PRIVATE_RANGE PARSE, naming its index", () => {
@@ -57,13 +61,23 @@ describe("parsePrivateRanges", () => {
 		}
 	});
 
-	it("entries past the limit are skipped with one BAD_PRIVATE_RANGE LIMIT", () => {
-		const entries = Array.from({ length: PRIVATE_RANGE_LIMIT + 1 }, (_, i) => `198.51.100.${i}/32`);
+	it("entries past the limit are skipped with one BAD_PRIVATE_RANGE LIMIT — distinct entries counted (nit)", () => {
+		// 257 DISTINCT usable entries: 256 from one documentation /24, the 257th from another.
+		const entries = Array.from({ length: PRIVATE_RANGE_LIMIT }, (_, i) => `203.0.113.${i}/32`);
+		entries.push("198.51.100.0/32");
 		const { table, warnings } = parsePrivateRanges(entries);
 		expect(table).toHaveLength(PRIVATE_RANGE_LIMIT);
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0].code).toBe("BAD_PRIVATE_RANGE");
 		expect(warnings[0].reason).toBe("LIMIT");
+	});
+
+	it("a 257th entry that duplicates an earlier one is not a LIMIT — the distinct count decides (nit)", () => {
+		const entries = Array.from({ length: PRIVATE_RANGE_LIMIT }, (_, i) => `203.0.113.${i}/32`);
+		entries.push("203.0.113.0/32"); // the same network at the same length: one distinct entry, already counted
+		const { table, warnings } = parsePrivateRanges(entries);
+		expect(table).toHaveLength(PRIVATE_RANGE_LIMIT);
+		expect(warnings).toEqual([]); // no LIMIT and no NO_PRIVATE_RANGES: the table is full and quiet
 	});
 
 	it("duplicates collapse — the same network at the same length is one entry", () => {
@@ -102,6 +116,23 @@ describe("isPrivate", () => {
 	});
 });
 
+describe("recordBytes fails closed (MF1)", () => {
+	afterEach(() => setWire(realWire));
+
+	it("a wire whose rdata.encode throws a TypeError is a fault the matcher propagates — never a silent skip", () => {
+		setWire({ ...realWire, rdata: { ...realWire.rdata, encode: () => { throw new TypeError("the encode leaf is broken"); } } });
+		expect(() => recordBytes(TYPE.A, { address: "192.0.2.5" })).toThrow(TypeError);
+		expect(() => parsePrivateRanges(["192.0.2.0/24"])).toThrow(TypeError);
+	});
+
+	it("a wire error stays the skip it is: an unparseable record answers null, a bad table entry is skipped with a warning", () => {
+		expect(recordBytes(TYPE.A, "not-an-address")).toBeNull();
+		const { table, warnings } = parsePrivateRanges(["192.0.2.0/24", "not-an-address"]);
+		expect(table).toHaveLength(1);
+		expect(warnings.map((w) => w.reason)).toEqual(["PARSE"]);
+	});
+});
+
 describe("addressRecords", () => {
 	const nodes = (rrsets) => ({ "example.com.": { ent: false, delegation: false, glue: false, rrsets } });
 
@@ -118,7 +149,7 @@ describe("addressRecords", () => {
 		const variants = {
 			all: {
 				nodes: nodes({
-					[TYPE.SVCB]: { ttl: 300, records: [SVCB(1, "svc.example.com.", [{ key: 4, value: ["192.0.2.5"] }, { key: 3, value: 53 }])] },
+					[TYPE.SVCB]: { ttl: 300, records: [SVCB(1, "svc.example.com.", [{ key: 3, value: 53 }, { key: 4, value: ["192.0.2.5"] }])] },
 					[TYPE.HTTPS]: { ttl: 300, records: [SVCB(1, "svc.example.com.", [{ key: 6, value: ["2001:db8:1::5"] }])] }
 				})
 			}

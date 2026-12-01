@@ -28,7 +28,7 @@ import "../helpers/real-wire.mjs";
 
 import { describe, expect, it } from "vitest";
 import { compileZone } from "../../src/lib/compiler.mjs";
-import { TYPE } from "../../src/lib/codec.mjs";
+import { TYPE, encodeRdataBytes } from "../../src/lib/codec.mjs";
 
 
 /** The private-range fixture (§17.2): documentation ranges, one IPv4 and one IPv6. */
@@ -121,6 +121,23 @@ describe("privateAddresses and the stripped copies (§10.4)", () => {
 		// re-derived glue marks the survivors below the cut.
 		expect(snap.stripped.all.nodes["ns1.sub.example.com."]).toBeUndefined();
 		expect(snap.stripped.all.nodes["sub.example.com."]).toMatchObject({ delegation: true });
+	});
+
+	it("a hint emptied by the strip is dropped from `mandatory` too — the record the server encodes stays valid (MF5)", () => {
+		const https = (params) => ({ priority: 1, target: "svc.example.com.", params });
+		const snap = compile([
+			rr("example.com.", TYPE.NS, [NS("ns1.example.com.")]),
+			// mandatory names ONLY ipv4hint: emptied by the strip, so mandatory goes with it.
+			rr("svc.example.com.", 65, [https([{ key: 0, value: [4] }, { key: 4, value: ["192.0.2.5"] }])]),
+			// mandatory names ipv4hint AND port: the port survives, so the key list keeps it.
+			rr("alpn.example.com.", 65, [https([{ key: 0, value: [3, 4] }, { key: 3, value: 53 }, { key: 4, value: ["192.0.2.5"] }])])
+		]);
+		const stripped = snap.stripped.all.nodes["svc.example.com."].rrsets[65].records[0];
+		expect(stripped.params).toEqual([]); // the emptied hint AND the mandatory that named it are both gone
+		expect(() => encodeRdataBytes(65, stripped)).not.toThrow();
+		const kept = snap.stripped.all.nodes["alpn.example.com."].rrsets[65].records[0];
+		expect(kept.params).toEqual([{ key: 0, value: [3] }, { key: 3, value: 53 }]);
+		expect(() => encodeRdataBytes(65, kept)).not.toThrow();
 	});
 
 	it("a tagged private address counts — the zone strips, and each tagged variant gets its stripped copy", () => {

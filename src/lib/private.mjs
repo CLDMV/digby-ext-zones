@@ -26,7 +26,7 @@
  * is skipped with `BAD_PRIVATE_RANGE`; an empty table matches nothing, and `NO_PRIVATE_RANGES` says so.
  */
 
-import { TYPE, encodeRdataBytes, parseRdata } from "./codec.mjs";
+import { TYPE, encodeRdataBytes, isWireError, parseRdata } from "./codec.mjs";
 
 /** The most entries a private table uses; past it one `BAD_PRIVATE_RANGE LIMIT` warning names the cap. */
 export const PRIVATE_RANGE_LIMIT = 256;
@@ -44,19 +44,19 @@ const SVC_IPV6HINT = 6;
 export function parsePrivateRanges(value) {
 	const warnings = [];
 	if (!Array.isArray(value)) {
+		// The setting resolves to null when nothing is stored and the app pins nothing (the schema default is the
+		// CALLER's to apply) — treated as empty, and the empty-table warning rides beside the shape one (§4.5).
 		return {
 			table: [],
-			warnings: [{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: "privateRanges is not a list of CIDR strings — treating it as empty" }]
+			warnings: [
+				{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: "privateRanges is not a list of CIDR strings — treating it as empty" },
+				{ code: "NO_PRIVATE_RANGES", reason: "EMPTY", message: "the private-range table is empty — no address counts as private, and LAN protection rests on views' internal flag alone" }
+			]
 		};
 	}
 	const table = [];
 	const seen = new Set();
-	let limited = false;
 	for (let i = 0; i < value.length; i++) {
-		if (table.length >= PRIVATE_RANGE_LIMIT) {
-			limited = true;
-			break;
-		}
 		const entry = parseRangeEntry(value[i]);
 		if (!entry.ok) {
 			warnings.push({ code: "BAD_PRIVATE_RANGE", reason: "PARSE", index: i, message: `privateRanges[${i}] (${JSON.stringify(value[i])}) is not a CIDR of an address the wire parses — skipped` });
@@ -67,7 +67,10 @@ export function parsePrivateRanges(value) {
 		seen.add(key);
 		table.push(entry);
 	}
-	if (limited) {
+	// The cap counts DISTINCT usable entries: a table padded with duplicates of the same network does not spend the
+	// budget, so the LIMIT warning fires only when more than PRIVATE_RANGE_LIMIT distinct networks arrive.
+	if (table.length > PRIVATE_RANGE_LIMIT) {
+		table.length = PRIVATE_RANGE_LIMIT;
 		warnings.push({ code: "BAD_PRIVATE_RANGE", reason: "LIMIT", index: PRIVATE_RANGE_LIMIT, message: `privateRanges carries more than ${PRIVATE_RANGE_LIMIT} usable entries — the rest are skipped` });
 	}
 	if (table.length === 0) {
@@ -106,21 +109,39 @@ function parseRangeEntry(entry) {
 }
 
 /**
+ * One address rdata parsed and encoded: a parsed value goes straight through, a stored presentation string is
+ * parsed first (the stored form is strings, digby#61) — and an SVCB/HTTPS record held as a string comes back as
+ * its parsed value, so the summary reads hints off stored rows and parsed rows alike (the Z2 r1 review's MF2).
+ * The ONE swallow in this module, pinned in tests/catch-sites.test.vitest.mjs: only a WIRE error is a skip (a bad
+ * table address, a stored record or hint the codec refuses — operator and store data, warned or skipped), because
+ * a record skip cannot happen on the served path (the served rows are already parsed, digby#61). Everything else —
+ * a TypeError from a broken wire leaf, WIRE_NOT_READY — is a fault and propagates: a fail-open catch here would
+ * silently serve private addresses and mark the zone visible.
+ * @param {number} type - the record's type (A or AAAA for the address itself; the SVCB/HTTPS record whose hint is being read)
+ * @param {unknown} value - the rdata value or canonical presentation string
+ * @returns {{ value: unknown, bytes: Uint8Array } | null} null only for a wire error
+ */
+function wireValue(type, value) {
+	try {
+		const parsed = typeof value === "string" ? parseRdata(type, value) : value;
+		return { value: parsed, bytes: encodeRdataBytes(type, parsed) };
+		// catch-exempt: the range-entry skip warns and a record skip cannot happen on the served path — a wire error (a bad table address, a stored record the codec refuses) is skipped, any other failure is a fault and propagates
+	} catch (err) {
+		if (!isWireError(err)) throw err;
+		return null;
+	}
+}
+
+/**
  * The wire bytes of one address rdata: a parsed value encodes directly, a stored presentation string is parsed
- * first (the stored form is strings, digby#61). A record the codec cannot parse answers null — the caller decides
- * whether that skips the record (the summary's and the table entry's skip sites) or refuses. The one swallow in
- * this module, pinned in tests/catch-sites.test.vitest.mjs.
+ * first (the stored form is strings, digby#61). Null only for a wire error — see {@link wireValue}.
  * @param {number} type - the record's type (A or AAAA for the address itself; the SVCB/HTTPS record whose hint is being read)
  * @param {unknown} value - the rdata value or canonical presentation string
  * @returns {Uint8Array|null}
  */
 export function recordBytes(type, value) {
-	try {
-		return encodeRdataBytes(type, typeof value === "string" ? parseRdata(type, value) : value);
-		// catch-exempt: the private-range and summary record skip — a table entry or a stored record the codec cannot parse is skipped with a warning, operator and store data the compile must not fault on
-	} catch {
-		return null;
-	}
+	const parsed = wireValue(type, value);
+	return parsed === null ? null : parsed.bytes;
 }
 
 /**
@@ -147,12 +168,15 @@ export function isPrivate(table, bytes) {
 
 /**
  * Every address the compiled variants serve: each A and AAAA record (glue included), plus the addresses in
- * SVCB/HTTPS `ipv4hint`/`ipv6hint`. Tolerant by design — a stored record the codec cannot parse (only data written
- * outside the validate leaf can put one there; the compile pass classifies it a refusal) is SKIPPED here, never
- * thrown, so the visibility derivation and the stripping decision cannot fault the pass. Each address is reported
- * once per (owner, type, address): the same record serving in several variants is the zone's content counted once.
+ * SVCB/HTTPS `ipv4hint`/`ipv6hint`. Records arrive as parsed values OR as the stored presentation strings (the
+ * disabled compile, the §10.6 leaf and the editor drafts hold strings — the served compile parses first), so each
+ * SVCB/HTTPS record is parsed here before its hints are read: every code path summarises the same addresses. A
+ * stored record the codec refuses (only data written outside the validate leaf can put one there; the compile pass
+ * classifies it a refusal) is SKIPPED here, never thrown, so the visibility derivation and the stripping decision
+ * cannot fault the pass. Each address is reported once per (owner, type, address); a hint address carries the
+ * record that holds it as `carrier`, so the visibility report names SVCB/HTTPS, not the hint's family.
  * @param {object} variants - the compiled variants (`{ [variant]: { nodes } }`)
- * @returns {Array<{ owner: string, type: number, address: string, bytes: Uint8Array }>}
+ * @returns {Array<{ owner: string, type: number, carrier?: number, address: string, bytes: Uint8Array }>}
  */
 export function addressRecords(variants) {
 	const out = [];
@@ -165,14 +189,17 @@ export function addressRecords(variants) {
 					for (const record of rrset?.records ?? []) {
 						const key = `${owner}|${type}|${describe(record)}`;
 						if (seen.has(key)) continue;
-						const bytes = recordBytes(type, record);
-						if (bytes === null) continue;
+						const parsed = wireValue(type, record);
+						if (parsed === null) continue;
 						seen.add(key);
-						out.push({ owner, type, address: addressText(record), bytes });
+						out.push({ owner, type, address: addressText(record), bytes: parsed.bytes });
 					}
 				} else if (type === TYPE.SVCB || type === TYPE.HTTPS) {
 					for (const record of rrset?.records ?? []) {
-						const params = record && typeof record === "object" && Array.isArray(record.params) ? record.params : [];
+						const parsed = wireValue(type, record);
+						if (parsed === null) continue;
+						const value = parsed.value;
+						const params = value && typeof value === "object" && Array.isArray(value.params) ? value.params : [];
 						for (const param of params) {
 							if (param?.key !== SVC_IPV4HINT && param?.key !== SVC_IPV6HINT) continue;
 							const hintType = param.key === SVC_IPV4HINT ? TYPE.A : TYPE.AAAA;
@@ -182,7 +209,7 @@ export function addressRecords(variants) {
 								const bytes = recordBytes(hintType, address);
 								if (bytes === null) continue;
 								seen.add(key);
-								out.push({ owner, type: hintType, address: addressText(address), bytes });
+								out.push({ owner, type: hintType, carrier: type, address: addressText(address), bytes });
 							}
 						}
 					}

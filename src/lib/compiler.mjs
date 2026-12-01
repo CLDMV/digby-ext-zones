@@ -264,7 +264,9 @@ export function deriveVisibility(zone, addresses, table) {
 	if (addresses.length === 0) return { setting, effective: "all", reason: "AUTO_NO_ADDRESSES", detail: null };
 	const firstPublic = addresses.find((a) => !isPrivate(table, a.bytes));
 	if (firstPublic) {
-		return { setting, effective: "all", reason: "AUTO_HAS_PUBLIC", detail: `first public address at "${firstPublic.owner}" (${typeToString(firstPublic.type)})` };
+		// A hint address names the record that carries it — SVCB/HTTPS — not the hint's own family (the Z2 r1 review's nit).
+		const carrier = firstPublic.carrier ?? firstPublic.type;
+		return { setting, effective: "all", reason: "AUTO_HAS_PUBLIC", detail: `first public address at "${firstPublic.owner}" (${typeToString(carrier)})` };
 	}
 	return { setting, effective: "private", reason: "AUTO_ALL_PRIVATE", detail: `all ${addresses.length} address records are private` };
 }
@@ -407,6 +409,7 @@ function stripNodes(nodes, table, zoneKey) {
 function stripHints(record, table) {
 	if (!record || typeof record !== "object" || !Array.isArray(record.params)) return record;
 	const params = [];
+	const droppedHints = new Set();
 	for (const param of record.params) {
 		if (param?.key !== 4 && param?.key !== 6) {
 			params.push(param);
@@ -418,6 +421,18 @@ function stripHints(record, table) {
 			return bytes === null || !isPrivate(table, bytes);
 		});
 		if (kept.length > 0) params.push({ ...param, value: kept });
+		else droppedHints.add(param.key);
+	}
+	// A hint the strip emptied must not stay named in `mandatory` (RFC 9460 §7.2: every key mandatory lists must be
+	// present): drop the key, and drop `mandatory` entirely when nothing it names survives — the record it leaves
+	// behind is one the wire refuses to encode, and the non-LAN answer would fail at serve time (the Z2 r1 review's MF5).
+	if (droppedHints.size > 0) {
+		const at = params.findIndex((param) => param?.key === 0);
+		if (at !== -1) {
+			const kept = (Array.isArray(params[at].value) ? params[at].value : []).filter((key) => !droppedHints.has(key));
+			if (kept.length > 0) params[at] = { ...params[at], value: kept };
+			else params.splice(at, 1);
+		}
 	}
 	return { ...record, params };
 }
