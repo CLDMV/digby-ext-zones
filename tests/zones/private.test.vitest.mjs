@@ -1,0 +1,144 @@
+/**
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: /tests/zones/private.test.vitest.mjs
+ *	@Date: 2026-12-01T00:00:00-08:00
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-01T00:00:00-08:00
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The private-address matcher's suite (CLDMV/digby#64 §10.4): `parsePrivateRanges` (the NOT_A_LIST,
+ * PARSE and LIMIT warnings, duplicate collapse, NO_PRIVATE_RANGES on an empty table), `isPrivate` (the
+ * masked-prefix byte compare over the wire codec's own A/AAAA parse), and `addressRecords` (every A and AAAA in the
+ * variants, glue included, plus the SVCB/HTTPS hints — strings and values alike, unparseable records skipped).
+ * Runs against the REAL wire: the matcher compares wire-encoded bytes, and the fake answers ASCII text.
+ */
+
+import "../helpers/real-wire.mjs";
+
+import { describe, expect, it } from "vitest";
+import { addressRecords, isPrivate, parsePrivateRanges, PRIVATE_RANGE_LIMIT } from "../../src/lib/private.mjs";
+import { TYPE } from "../../src/lib/codec.mjs";
+
+/** The private-range fixture (§17.2): documentation ranges, one IPv4 and one IPv6. */
+const RANGES = ["192.0.2.0/24", "2001:db8:1::/48"];
+
+const A = (address) => ({ address });
+const SVCB = (priority, target, params) => ({ priority, target, params });
+
+describe("parsePrivateRanges", () => {
+	it("parses the fixture into a table whose entries match their own network and not the neighbour's", () => {
+		const { table, warnings } = parsePrivateRanges(RANGES);
+		expect(warnings).toEqual([]);
+		expect(table).toHaveLength(2);
+		expect(table[0].family).toBe(4);
+		expect(table[1].family).toBe(6);
+	});
+
+	it("a value that is not an array warns NOT_A_LIST and matches nothing", () => {
+		const { table, warnings } = parsePrivateRanges("192.0.2.0/24");
+		expect(table).toEqual([]);
+		expect(warnings).toEqual([{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: expect.any(String) }]);
+	});
+
+	it("an entry that does not parse is skipped with BAD_PRIVATE_RANGE PARSE, naming its index", () => {
+		const { table, warnings } = parsePrivateRanges(["192.0.2.0/24", "not-an-address", "192.0.2.0/33", "192.0.2.0/x", 7]);
+		expect(table).toHaveLength(1);
+		expect(warnings.map((w) => w.index)).toEqual([1, 2, 3, 4]);
+		for (const w of warnings) {
+			expect(w.code).toBe("BAD_PRIVATE_RANGE");
+			expect(w.reason).toBe("PARSE");
+		}
+	});
+
+	it("entries past the limit are skipped with one BAD_PRIVATE_RANGE LIMIT", () => {
+		const entries = Array.from({ length: PRIVATE_RANGE_LIMIT + 1 }, (_, i) => `198.51.100.${i}/32`);
+		const { table, warnings } = parsePrivateRanges(entries);
+		expect(table).toHaveLength(PRIVATE_RANGE_LIMIT);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].code).toBe("BAD_PRIVATE_RANGE");
+		expect(warnings[0].reason).toBe("LIMIT");
+	});
+
+	it("duplicates collapse — the same network at the same length is one entry", () => {
+		const { table, warnings } = parsePrivateRanges(["192.0.2.0/24", "192.0.2.255/24", "192.0.2.0/24"]);
+		expect(warnings).toEqual([]);
+		expect(table).toHaveLength(1);
+	});
+
+	it("an empty table warns NO_PRIVATE_RANGES", () => {
+		const { table, warnings } = parsePrivateRanges([]);
+		expect(table).toEqual([]);
+		expect(warnings).toEqual([{ code: "NO_PRIVATE_RANGES", reason: "EMPTY", message: expect.any(String) }]);
+	});
+
+	it("a bare address means the full length", () => {
+		const { table } = parsePrivateRanges(["192.0.2.9"]);
+		expect(table[0].length).toBe(32);
+	});
+});
+
+describe("isPrivate", () => {
+	const { table } = parsePrivateRanges(RANGES);
+
+	it("matches the masked prefix: any address inside the /24, none outside it", () => {
+		expect(isPrivate(table, new Uint8Array([192, 0, 2, 0]))).toBe(true);
+		expect(isPrivate(table, new Uint8Array([192, 0, 2, 255]))).toBe(true);
+		expect(isPrivate(table, new Uint8Array([192, 0, 3, 1]))).toBe(false);
+		expect(isPrivate(table, new Uint8Array([203, 0, 113, 1]))).toBe(false);
+	});
+
+	it("matches the IPv6 range and keeps the families apart", () => {
+		// 2001:db8:1::5 encoded.
+		expect(isPrivate(table, new Uint8Array([0x20, 0x01, 0x0d, 0xb8, 0, 1, ...new Array(8).fill(0), 0, 5]))).toBe(true);
+		// 2001:db8:2::5 — outside the /48.
+		expect(isPrivate(table, new Uint8Array([0x20, 0x01, 0x0d, 0xb8, 0, 2, ...new Array(8).fill(0), 0, 5]))).toBe(false);
+	});
+});
+
+describe("addressRecords", () => {
+	const nodes = (rrsets) => ({ "example.com.": { ent: false, delegation: false, glue: false, rrsets } });
+
+	it("collects every A and AAAA in the variants, deduplicated across them", () => {
+		const variants = {
+			all: { nodes: { "www.example.com.": { ent: false, delegation: false, glue: false, rrsets: { [TYPE.A]: { ttl: 300, records: [A("192.0.2.5"), A("203.0.113.5")] } } } } },
+			lan: { nodes: { "www.example.com.": { ent: false, delegation: false, glue: false, rrsets: { [TYPE.A]: { ttl: 300, records: [A("192.0.2.5")] } } } } }
+		};
+		const out = addressRecords(variants);
+		expect(out.map((r) => `${r.owner}|${r.address}`)).toEqual(["www.example.com.|192.0.2.5", "www.example.com.|203.0.113.5"]);
+	});
+
+	it("collects the addresses in SVCB and HTTPS hints", () => {
+		const variants = {
+			all: {
+				nodes: nodes({
+					[TYPE.SVCB]: { ttl: 300, records: [SVCB(1, "svc.example.com.", [{ key: 4, value: ["192.0.2.5"] }, { key: 3, value: 53 }])] },
+					[TYPE.HTTPS]: { ttl: 300, records: [SVCB(1, "svc.example.com.", [{ key: 6, value: ["2001:db8:1::5"] }])] }
+				})
+			}
+		};
+		const out = addressRecords(variants);
+		expect(out.map((r) => r.address).sort()).toEqual(["192.0.2.5", "2001:db8:1::5"]);
+	});
+
+	it("accepts stored presentation strings beside parsed values", () => {
+		const variants = { all: { nodes: nodes({ [TYPE.A]: { ttl: 300, records: ["192.0.2.5", A("203.0.113.5")] } }) } };
+		expect(addressRecords(variants).map((r) => r.address)).toEqual(["192.0.2.5", "203.0.113.5"]);
+	});
+
+	it("skips a record the codec cannot parse — the compile classifies it, the summary must not fault", () => {
+		const variants = { all: { nodes: nodes({ [TYPE.A]: { ttl: 300, records: ["not-an-address", A("192.0.2.5")] } }) } };
+		expect(addressRecords(variants).map((r) => r.address)).toEqual(["192.0.2.5"]);
+	});
+
+	it("an empty variants map collects nothing", () => {
+		expect(addressRecords({})).toEqual([]);
+		expect(addressRecords(null)).toEqual([]);
+	});
+});

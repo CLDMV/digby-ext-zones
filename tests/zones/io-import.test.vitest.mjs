@@ -400,7 +400,8 @@ describe("the pre-check (R1)", () => {
 	it("a dryRun of a clean file returns an ok check and still writes nothing", async () => {
 		const store = fakeStore();
 		const out = await importZoneFile(BASE, { dryRun: true }, store);
-		expect(out.check).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [] });
+		// The check report now carries the private-range warnings (the setting defaults empty: NO_PRIVATE_RANGES) and the visibility report (§10.5, §15.2).
+		expect(out.check).toMatchObject({ zone: "example.com.", ok: true, errors: [], warnings: [expect.objectContaining({ code: "NO_PRIVATE_RANGES" })], visibility: { setting: "local", effective: "all", reason: "AUTO_HAS_PUBLIC" } });
 		expect(store.applied).toEqual([]);
 	});
 

@@ -56,8 +56,8 @@ export const SOURCE_OWNERS = Object.freeze({
 	acme: "@cldmv/digby-ext-public"
 });
 
-/** The zone record's field shape — a write is normalized to exactly these (the `serial` rule aside). `views` is gone (CLDMV/digby#64): a stored row that still carries it is dropped here, and loses the field on its next write. */
-const ZONE_SHAPE = Object.freeze(["name", "kind", "soa", "serialPolicy", "defaultTtl", "dnssec", "forward", "secondary", "disabled"]);
+/** The zone record's field shape — a write is normalized to exactly these (the `serial` rule aside). `views` is gone (CLDMV/digby#64): a stored row that still carries it is dropped here, and loses the field on its next write. `privateAddresses` and `visibility` are the Z2 settings (ZR-3/ZR-4). */
+const ZONE_SHAPE = Object.freeze(["name", "kind", "soa", "serialPolicy", "defaultTtl", "dnssec", "forward", "secondary", "disabled", "privateAddresses", "visibility"]);
 
 /** The rrset record's field shape — a write is normalized to exactly these (plus the derived `key` and `owner`). */
 const RRSET_SHAPE = Object.freeze(["zone", "name", "type", "view", "ttl", "records", "comment", "source", "key"]);
@@ -150,7 +150,9 @@ export function zoneValueOf(row) {
 		defaultTtl: row?.defaultTtl,
 		forward: row?.forward,
 		secondary: row?.secondary,
-		disabled: row?.disabled === true
+		disabled: row?.disabled === true,
+		privateAddresses: row?.privateAddresses ?? "local",
+		visibility: row?.visibility ?? "auto"
 	};
 }
 
@@ -219,6 +221,8 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	if (!current) {
 		out.kind ??= "primary";
 		out.disabled ??= false;
+		out.privateAddresses ??= "local";
+		out.visibility ??= "auto";
 		if (typeof out.name !== "string" || out.name.length === 0) {
 			refuse(ZoneErrorCode.BAD_ZONE, "a zone needs a name", { zone: out.name, field: "name" });
 		}

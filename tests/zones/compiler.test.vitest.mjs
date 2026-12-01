@@ -1001,10 +1001,10 @@ describe("rules by kind: stub and secondary (the Q4 decision)", () => {
 		const f = compileZone({ name: "f.example.", kind: "forward", forward: { to: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
 		expect(f.disabled).toBe(true);
 		expect(f.serial).toBeUndefined();
-		expect(Object.keys(f).sort()).toEqual(["disabled", "fingerprint", "forward", "kind", "views", "zone"]);
+		expect(Object.keys(f).sort()).toEqual(["disabled", "fingerprint", "forward", "kind", "views", "visibility", "zone"]);
 		const s = compileZone({ name: "s.example.", kind: "stub", secondary: { primaries: FORWARD_TO }, disabled: true }, [], null, { now: NOW });
 		expect(s.serial).toBeUndefined();
-		expect(Object.keys(s).sort()).toEqual(["disabled", "fingerprint", "kind", "stub", "views", "zone"]);
+		expect(Object.keys(s).sort()).toEqual(["disabled", "fingerprint", "kind", "stub", "views", "visibility", "zone"]);
 	});
 
 	it("a primary is unchanged: it still needs its soa and its apex NS", () => {

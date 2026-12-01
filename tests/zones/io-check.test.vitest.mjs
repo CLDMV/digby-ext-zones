@@ -31,6 +31,9 @@ import { TYPE } from "../../src/lib/codec.mjs";
 const SOA = { mname: "ns1.example.com.", rname: "hostmaster.example.com.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 const ZONE = { name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 3600 };
 
+/** The private-range fixture (§17.2) — a valid table keeps the range warnings out of the assertions that are not about them. */
+const RANGES = ["192.0.2.0/24", "2001:db8:1::/48"];
+
 /** One rrset value in the zone. */
 const rr = (name, type, records, over = {}) => ({ zone: "example.com.", name, type, view: null, ttl: 300, records, comment: null, source: "manual", ...over });
 
@@ -50,7 +53,7 @@ describe("the zone value is validated once, first", () => {
 
 describe("the owner groups", () => {
 	it("the apex group compiles with the completeness rules — a zone with no apex NS is an error", () => {
-		const out = checkZone(ZONE, []);
+		const out = checkZone(ZONE, [], { privateRanges: RANGES });
 		expect(out.ok).toBe(false);
 		expect(err(out, "APEX_NS_REQUIRED")).toHaveLength(1);
 		expect(out.warnings).toEqual([]);
@@ -63,7 +66,7 @@ describe("the owner groups", () => {
 			rr("www.example.com.", TYPE.A, [{ address: "192.0.2.10" }]),
 			rr("www.example.com.", TYPE.CNAME, [{ target: "api.example.com." }]),
 			rr("alias.example.com.", TYPE.CNAME, [{ target: "one.example.com." }, { target: "two.example.com." }])
-		]);
+		], { privateRanges: RANGES });
 		expect(out.ok).toBe(false);
 		expect(err(out, "CNAME_COEXISTENCE")).toHaveLength(1);
 		expect(err(out, "CNAME_MULTIPLE")).toHaveLength(1);
@@ -77,14 +80,14 @@ describe("the owner groups", () => {
 		expect(err(out, "APEX_NS_REQUIRED")).toHaveLength(1);
 	});
 
-	it("a forward zone checks only that the zone value validates (R9) — no rrsets, no warnings", () => {
-		const out = checkZone({ ...ZONE, kind: "forward", soa: undefined, forward: { to: ["192.0.2.253"] } }, [rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }])]);
-		expect(out).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [] });
+	it("a forward zone checks only that the zone value validates (R9) — no rrsets, no warnings, and its visibility derives from where it sends queries", () => {
+		const out = checkZone({ ...ZONE, kind: "forward", soa: undefined, forward: { to: ["192.0.2.253"] } }, [rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }])], { privateRanges: RANGES });
+		expect(out).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [], visibility: { setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 target addresses are private" } });
 	});
 
-	it("a stub zone checks only that the zone value validates", () => {
-		const out = checkZone({ ...ZONE, kind: "stub", soa: undefined, secondary: { primaries: ["192.0.2.253"] } }, []);
-		expect(out).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [] });
+	it("a stub zone checks only that the zone value validates — its visibility derives from its primaries", () => {
+		const out = checkZone({ ...ZONE, kind: "stub", soa: undefined, secondary: { primaries: ["192.0.2.253"] } }, [], { privateRanges: RANGES });
+		expect(out).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [], visibility: { setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 target addresses are private" } });
 	});
 });
 
@@ -222,7 +225,7 @@ describe("W4 — OVERRIDE_ACTIVE, computed from the rrset list (R9)", () => {
 			rr("ns1.example.com.", TYPE.A, [{ address: "192.0.2.1" }]),
 			rr("dyn.example.com.", TYPE.A, [{ address: "192.0.2.50" }], { source: "machines" }),
 			rr("dyn.example.com.", TYPE.A, [{ address: "192.0.2.51" }])
-		]);
+		], { privateRanges: RANGES });
 		expect(out.ok).toBe(true);
 		expect(warn(out, "OVERRIDE_ACTIVE")).toHaveLength(1);
 		expect(warn(out, "OVERRIDE_ACTIVE")[0]).toMatchObject({ owner: "dyn.example.com.", type: TYPE.A, view: null });
@@ -248,7 +251,7 @@ describe("the warnings wait for the errors (R9)", () => {
 			rr("example.com.", TYPE.NS, [{ target: "ns1.example.com." }]),
 			rr("www.example.com.", TYPE.A, [{ address: "192.0.2.10" }]),
 			rr("www.example.com.", TYPE.CNAME, [{ target: "nowhere.example.com." }])
-		]);
+		], { privateRanges: RANGES });
 		expect(out.ok).toBe(false);
 		expect(err(out, "CNAME_COEXISTENCE")).toHaveLength(1);
 		expect(out.warnings).toEqual([]);

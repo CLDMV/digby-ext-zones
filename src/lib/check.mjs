@@ -44,7 +44,8 @@
 
 import { TYPE, typeToString } from "./codec.mjs";
 import { ZoneError } from "./errors.mjs";
-import { IMPLICIT_VIEW, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
+import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
+import { parsePrivateRanges } from "./private.mjs";
 import { parseStoredRrset } from "./records.mjs";
 
 /**
@@ -56,9 +57,12 @@ import { parseStoredRrset } from "./records.mjs";
  * stored record that does not parse is COLLECTED as that group's error — reported, never thrown.
  * @param {object} zone - the zone value (see `zoneValueOf`)
  * @param {object[]} [rrsets] - the zone's rrset values or stored rows
- * @returns {{ zone: string|undefined, ok: boolean, errors: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, warnings: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }> }}
+ * @param {{ privateRanges?: string[] }} [options] - the raw `privateRanges` setting (the leaf reads it through its
+ *   own-settings read): the range warnings are the check's to report beside the zone's own, and the visibility
+ *   report derives from the same table
+ * @returns {{ zone: string|undefined, ok: boolean, errors: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, warnings: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, visibility?: { setting: string, effective: string, reason: string, detail: string|null } }}
  */
-export function checkZone(zone, rrsets) {
+export function checkZone(zone, rrsets, options = {}) {
 	const result = { zone: zone?.name, ok: true, errors: [], warnings: [] };
 	// The zone value first (R9): a failure there is the one error the report carries.
 	const value = collect(result, () => validateZone(zone));
@@ -66,8 +70,19 @@ export function checkZone(zone, rrsets) {
 		result.ok = false;
 		return result;
 	}
-	// A forward or stub zone carries no record content (the Q4 decision) — the zone value validating is the whole check.
-	if (zone.kind === "forward" || zone.kind === "stub") return result;
+	// THE PRIVATE-RANGE WARNINGS (§15.2, "pass, check"): the same parse the pass logs — an entry that does not parse
+	// is BAD_PRIVATE_RANGE, an empty table NO_PRIVATE_RANGES — reported beside the zone's own findings. They ride
+	// after the zone value's own verdict (a malformed zone reports that one error and stops), and the table is what
+	// the visibility report below derives from too.
+	const parsed = parsePrivateRanges(options.privateRanges ?? []);
+	for (const warning of parsed.warnings) {
+		result.warnings.push({ code: warning.code, ...(warning.index !== undefined ? { index: warning.index } : {}), reason: warning.reason, message: warning.message });
+	}
+	// A forward or stub zone carries no record content (the Q4 decision) — the zone value validating is the whole
+	// check; its visibility derives from where it sends queries (§10.5).
+	if (zone.kind === "forward" || zone.kind === "stub") {
+		return { ...result, visibility: forwardVisibility(zone, parsed.table) };
+	}
 
 	const zoneKey = foldKey(zone.name);
 	const checked = { ...zone, disabled: false }; // a disabled zone checks as if enabled (R9)
@@ -92,13 +107,17 @@ export function checkZone(zone, rrsets) {
 	// The warnings wait for the errors (R9) — and so does the full compile: with a refusal already collected, the
 	// compile would only repeat the first group's (it stops there), so the report is already complete.
 	if (result.errors.length === 0) {
-		const full = collect(result, () => compileZone(checked, parseGroup(Array.isArray(rrsets) ? rrsets : []), null, {}));
+			// The table rides the full compile: the visibility report derives from the same parse the warnings above came from.
+		const full = collect(result, () => compileZone(checked, parseGroup(Array.isArray(rrsets) ? rrsets : []), null, { privateTable: parsed.table }));
 		if (!full.ok) {
 			result.ok = false;
 			return result;
 		}
 		targetWarnings(result, zoneKey, full.value.variants);
 		overrideWarnings(result, checked, rrsets);
+		// THE VISIBILITY REPORT (§10.5 — "check and the zone list chip use the same report"): the full compile
+		// derived it from the same table the warnings above came from.
+		if (full.value.visibility) result.visibility = full.value.visibility;
 	}
 	return result;
 }

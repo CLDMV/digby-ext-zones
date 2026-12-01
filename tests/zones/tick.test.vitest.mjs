@@ -49,6 +49,44 @@ async function bootTick(tick, stub) {
 	stub.calls.length = 0;
 }
 
+describe("markAll (CLDMV/digby#64 §10.8): a privateRanges change marks every zone dirty", () => {
+	it("marks everything dirty and the next tick runs the FULL pass", async () => {
+		const { now, advance } = clock();
+		const stub = runStub(async () => []);
+		const tick = compileTick({ run: stub.run, readRow: async () => null, now });
+		await bootTick(tick, stub);
+		tick.markDirty({ type: "rrset", ids: ["r1"] }); // a narrow mark first
+		await new Promise((r) => setImmediate(r)); // the row read is async; the mark lands on its resolution
+		tick.markAll();
+		advance(250); // the markAll stamp opened a fresh debounce window; the quiet stretch, then the tick
+		await tick.tick();
+		expect(stub.calls).toEqual([undefined]); // the full pass — every zone, not the one the frame named
+		expect(tick.isDirty()).toBe(false);
+	});
+
+	it("a markAll while a retry backoff holds still marks everything — the next tick past the backoff compiles it", async () => {
+		const { now, advance } = clock();
+		let fail = true;
+		const stub = runStub(async () => {
+			if (fail) throw new Error("the store is not ready");
+			return [];
+		});
+		const tick = compileTick({ run: stub.run, readRow: async (_type, id) => ({ id, zone: "example." }), now });
+		fail = false; // the boot pass succeeds: no backoff armed when the change lands
+		await bootTick(tick, stub);
+		fail = true;
+		tick.markDirty({ type: "rrset", ids: ["r1"] });
+		await new Promise((r) => setImmediate(r));
+		advance(250);
+		await tick.tick(); // the pass rejects: everything dirty, the backoff holds the retry off
+		expect(stub.calls).toHaveLength(1);
+		tick.markAll(); // the settings change lands during the backoff
+		advance(5_000); // RETRY_MS: the next tick past the backoff retries
+		await tick.tick();
+		expect(stub.calls).toEqual([["example."], undefined]); // the retry is the full pass
+	});
+});
+
 describe("the tick compiles only the dirty zones (the r3 review's M7.6)", () => {
 	it("the change frames' zone keys drive the pass: an rrset frame marks its zone, by the folded key", async () => {
 		const { now, advance } = clock();

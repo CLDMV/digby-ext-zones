@@ -185,7 +185,8 @@ describe("the io round over the real host (digby#14)", () => {
 		expect(r.value.plan).toEqual({ zone: "create", create: 6, update: 0, remove: 0, unchanged: 0, sourced: 0 });
 		expect(r.value.check.errors).toHaveLength(1);
 		expect(r.value.check.errors[0]).toMatchObject({ code: "CNAME_COEXISTENCE", owner: "www.broken.example.org.", type: TYPE.CNAME });
-		expect(r.value.check.warnings).toEqual([]); // the warnings wait for the errors (R9)
+		// The range warnings ride beside the errors (§15.2); the content warnings wait for the errors (R9).
+		expect(r.value.check.warnings).toEqual([expect.objectContaining({ code: "NO_PRIVATE_RANGES" })]);
 		expect(await t.api.zones.get("broken.example.org.")).toBeNull();
 	});
 
@@ -246,7 +247,8 @@ describe("the io round over the real host (digby#14)", () => {
 	it("the check leaf: the replaced zone checks clean, and a missing zone answers null", async () => {
 		const clean = await act("zones.check", ["example.com."]);
 		expect(clean.ok).toBe(true);
-		expect(clean.value).toEqual({ zone: "example.com.", ok: true, errors: [], warnings: [] });
+		// The check report carries the range warnings (the setting defaults empty) and the visibility report (§10.5).
+		expect(clean.value).toMatchObject({ zone: "example.com.", ok: true, errors: [], warnings: [expect.objectContaining({ code: "NO_PRIVATE_RANGES" })], visibility: { setting: "local", effective: "all", reason: "AUTO_HAS_PUBLIC" } });
 		expect(await act("zones.check", ["ghost.example."])).toEqual({ ok: true, value: null });
 	});
 

@@ -134,8 +134,10 @@ describe("the persisted compile pass", () => {
 			{ zone: "incomplete.", ok: false, code: ZoneErrorCode.APEX_NS_REQUIRED, message: expect.any(String) }
 		]);
 		expect(s.applied).toHaveLength(1);
-		expect(lines).toHaveLength(1);
-		expect(lines[0]).toMatch(/incomplete\./);
+		// The visibility log rides beside the failure lines (§10.5): example.'s first compile logs its derivation as "initial".
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toMatch(/visibility/);
+		expect(lines[1]).toMatch(/incomplete\./);
 	});
 
 	it("RED — a serial write that does not land is reported ok:false and LOGGED, and the snapshot stands still (the r2 review's M1)", async () => {
@@ -148,8 +150,10 @@ describe("the persisted compile pass", () => {
 		const out = await compileAll({ query: s.query, apply: s.apply, options: { now: NOW }, snapshots: new Map(), log });
 		expect(out[0].ok).toBe(false);
 		expect(out[0].code).toBe(ZoneErrorCode.SERIAL_SERVER_WRITTEN);
-		expect(lines).toHaveLength(1);
-		expect(lines[0]).toMatch(/did not land/);
+		// The visibility log rode first (§10.5): the compile succeeded, the visibility derivation is the pass's first line.
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toMatch(/visibility/);
+		expect(lines[1]).toMatch(/did not land/);
 		// And the snapshot was NOT recorded ahead of the record (the r2 review's S6): nothing is in the state.
 	});
 

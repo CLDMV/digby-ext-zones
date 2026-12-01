@@ -25,9 +25,10 @@
 
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import { TYPE, formatName, isNameParseFailure, isWireError, parseName } from "./codec.mjs";
+import { TYPE, formatName, isNameParseFailure, isWireError, parseName, typeToString } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 import { parseStoredRrset } from "./records.mjs";
+import { addressRecords, isPrivate, parsePrivateRanges, recordBytes } from "./private.mjs";
 
 /** The rrset source values (#14). `manual` outranks the others inside one view. */
 export const SOURCES = Object.freeze(["manual", "machines", "transfer", "acme"]);
@@ -151,10 +152,14 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		// The per-variant content rules (the CNAME exclusivity per variant, on the merged data) run for a disabled zone
 		// too; only the COMPLETENESS rules — the apex SOA and the apex NS — wait for the zone to be enabled, because a
 		// zone is built record by record and a disabled one may be half-built. The compiled variants are thrown away:
-		// the disabled snapshot carries no content.
+		// the disabled snapshot carries no content — but the VISIBILITY derivation reads them first (§10.5): it is a
+		// property of the zone's content, whatever disabled says, and the summary parses the stored strings itself.
 		const standInSoa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
-		for (const view of variantNames) compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
-		return disabledSnapshot(zone, previous, now);
+		const blind = {};
+		for (const view of variantNames) blind[view] = compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
+		const table = resolveTable(options);
+		const visibility = zone.kind === "forward" || zone.kind === "stub" ? forwardVisibility(zone, table) : deriveVisibility(zone, addressRecords(blind), table);
+		return disabledSnapshot(zone, previous, now, { privateAddresses: zone.privateAddresses ?? "local", visibility });
 	}
 
 	// A FORWARD or STUB zone compiles to its FORWARDING SHAPE (the Q4 decision, reshaped by CLDMV/digby#64): no serial
@@ -168,7 +173,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
 			views: zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? [...zone.forward.views] : null
 		};
-		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(shape), ...shape });
+		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(shape), visibility: forwardVisibility(zone, resolveTable(options)), ...shape });
 	}
 
 	// An ENABLED secondary that has not been transferred (no SOA yet) is not served: the compile reports
@@ -200,6 +205,15 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	const variants = {};
 	for (const view of variantNames) variants[view] = compileView(zone, zoneKey, view, served, soa);
 
+	// THE PRIVATE TABLE, THE SUMMARY, THE VISIBILITY AND THE STRIPPED COPIES (CLDMV/digby#64 §10.4–§10.5): the
+	// summary walks the variants AFTER the override — what every variant actually serves — and the visibility and
+	// the stripped copies are derived from it. The serial and the fingerprint cover `variants` only (§10.10): the
+	// stripped copies and a privateRanges change alter what non-LAN clients receive WITHOUT a serial bump.
+	const table = resolveTable(options);
+	const addresses = addressRecords(variants);
+	const visibility = deriveVisibility(zone, addresses, table);
+	const stripped = stripVariants(zone, variants, addresses, table);
+
 	const serial = nextSerial(zone, variants, previous, now);
 
 	return deepFreeze({
@@ -210,11 +224,180 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		defaultTtl: ttlOf(zone),
 		soa,
 		variants,
+		stripped,
+		privateAddresses: zone.privateAddresses ?? "local",
+		visibility,
 		// The content fingerprint this compile computed (see zoneFingerprint): the persisted compile pass writes it
 		// beside the serial, and the next compile — a restart among them — compares against it, so an unchanged zone
 		// keeps its serial across boots (the r2 review's M5).
 		fingerprint: zoneFingerprint(variants)
 	});
+}
+
+/**
+ * The private matcher's table for one compile: the pass hands the parsed table whose warnings it logged;
+ * everything else (the published `compile` leaf, the tests) hands the raw `privateRanges` strings and the compile
+ * parses them itself — the warnings a direct caller does not see are the pass's to report (§10.8).
+ * @param {{ privateRanges?: string[], privateTable?: Array<object> }} options
+ * @returns {Array<{ family: 4|6, network: Uint8Array, mask: Uint8Array, length: number }>}
+ */
+function resolveTable(options) {
+	return options.privateTable ?? parsePrivateRanges(options.privateRanges ?? []).table;
+}
+
+/**
+ * The §10.5 visibility derivation for a content-bearing zone: the locked settings win, then `auto` reads the
+ * address summary — `AUTO_PROTECTION_OFF` when protection is off, `AUTO_NO_ADDRESSES` when the zone holds no
+ * address records, `AUTO_HAS_PUBLIC` when a public address is served (the detail names the first one's owner and
+ * type), `AUTO_ALL_PRIVATE` when every address is private (the detail the count). Targets are never followed.
+ * @param {object} zone
+ * @param {Array<{ owner: string, type: number, address: string, bytes: Uint8Array }>} addresses - the summary
+ * @param {Array<object>} table - the parsed private table
+ * @returns {{ setting: string, effective: "all"|"private", reason: string, detail: string|null }}
+ */
+export function deriveVisibility(zone, addresses, table) {
+	const setting = zone.privateAddresses ?? "local";
+	const locked = zone.visibility ?? "auto";
+	if (locked === "private") return { setting, effective: "private", reason: "LOCKED_PRIVATE", detail: null };
+	if (locked === "all") return { setting, effective: "all", reason: "LOCKED_ALL", detail: null };
+	if (setting === "everyone") return { setting, effective: "all", reason: "AUTO_PROTECTION_OFF", detail: null };
+	if (addresses.length === 0) return { setting, effective: "all", reason: "AUTO_NO_ADDRESSES", detail: null };
+	const firstPublic = addresses.find((a) => !isPrivate(table, a.bytes));
+	if (firstPublic) {
+		return { setting, effective: "all", reason: "AUTO_HAS_PUBLIC", detail: `first public address at "${firstPublic.owner}" (${typeToString(firstPublic.type)})` };
+	}
+	return { setting, effective: "private", reason: "AUTO_ALL_PRIVATE", detail: `all ${addresses.length} address records are private` };
+}
+
+/**
+ * The §10.5 visibility derivation for a forward or stub zone: `auto` reads where the zone sends queries —
+ * `forward.to` / `secondary.primaries` — with `host:port` and `[v6]:port` split before the match. All private
+ * makes the zone private, any public makes it visible; the locked settings and the protection switch as above.
+ * @param {object} zone
+ * @param {Array<object>} table - the parsed private table
+ * @returns {{ setting: string, effective: "all"|"private", reason: string, detail: string|null }}
+ */
+export function forwardVisibility(zone, table) {
+	const setting = zone.privateAddresses ?? "local";
+	const locked = zone.visibility ?? "auto";
+	if (locked === "private") return { setting, effective: "private", reason: "LOCKED_PRIVATE", detail: null };
+	if (locked === "all") return { setting, effective: "all", reason: "LOCKED_ALL", detail: null };
+	if (setting === "everyone") return { setting, effective: "all", reason: "AUTO_PROTECTION_OFF", detail: null };
+	const targets = zone.kind === "forward" ? zone.forward?.to ?? [] : zone.secondary?.primaries ?? [];
+	const bytes = targets
+		.map((target) => ({ target, host: forwarderHost(target) }))
+		.filter((t) => t.host !== null)
+		.map((t) => ({ ...t, bytes: recordBytes(t.host.includes(":") ? TYPE.AAAA : TYPE.A, t.host) }))
+		.filter((t) => t.bytes !== null);
+	if (bytes.length === 0) return { setting, effective: "all", reason: "AUTO_NO_ADDRESSES", detail: null };
+	const firstPublic = bytes.find((t) => !isPrivate(table, t.bytes));
+	if (firstPublic) {
+		return { setting, effective: "all", reason: "AUTO_HAS_PUBLIC", detail: `first public address "${firstPublic.target}"` };
+	}
+	return { setting, effective: "private", reason: "AUTO_ALL_PRIVATE", detail: `all ${bytes.length} target addresses are private` };
+}
+
+/**
+ * The host of a forwarder target, with `host:port` and `[v6]:port` split before the match (§10.5). A bare IPv6
+ * literal carries several colons and no port; a bare IPv4 none.
+ * @param {unknown} target
+ * @returns {string|null}
+ */
+function forwarderHost(target) {
+	if (typeof target !== "string" || target.length === 0) return null;
+	if (target.startsWith("[")) {
+		const close = target.indexOf("]");
+		return close === -1 ? null : target.slice(1, close);
+	}
+	const colon = target.lastIndexOf(":");
+	if (colon !== -1 && target.indexOf(":") === colon) return target.slice(0, colon); // one colon: host:port
+	return target;
+}
+
+/**
+ * The stripped copies (§10.4): when protection is on (`privateAddresses: "local"`) and the zone holds at least one
+ * private address, every variant gets a copy with the private A/AAAA records removed — only the private records
+ * inside a mixed rrset — SVCB/HTTPS hints rewritten (private addresses out of the hints, an emptied hint gone), an
+ * owner left with no data dropped (it answers NXDOMAIN unless it has children, then it is an empty non-terminal),
+ * and the delegation, glue and empty-non-terminal derivation run again on the stripped content. CNAME, MX, SRV and
+ * NS targets are names, never rewritten. No private address, or `"everyone"`: `stripped` is null.
+ * @param {object} zone
+ * @param {object} variants - the compiled variants
+ * @param {Array<{ owner: string, type: number, address: string, bytes: Uint8Array }>} addresses - the summary
+ * @param {Array<object>} table - the parsed private table
+ * @returns {{ [variant]: { nodes: object } } | null}
+ */
+function stripVariants(zone, variants, addresses, table) {
+	if ((zone.privateAddresses ?? "local") !== "local") return null;
+	if (!addresses.some((a) => isPrivate(table, a.bytes))) return null;
+	const stripped = {};
+	for (const [name, variant] of Object.entries(variants)) stripped[name] = { nodes: stripNodes(variant.nodes, table, zoneKeyOf(zone)) };
+	return deepFreeze(stripped);
+}
+
+/** The folded key of a zone whose value the compiler already validated — the name parses. */
+function zoneKeyOf(zone) {
+	return foldKey(zone.name);
+}
+
+/**
+ * Strip one variant's nodes and re-derive the structure.
+ * @param {object} nodes - the variant's compiled nodes (frozen)
+ * @param {Array<object>} table
+ * @param {string} zoneKey
+ * @returns {object}
+ */
+function stripNodes(nodes, table, zoneKey) {
+	const stripped = {};
+	for (const [key, node] of Object.entries(nodes)) {
+		const rrsets = {};
+		for (const [typeText, rrset] of Object.entries(node.rrsets)) {
+			const type = Number(typeText);
+			if (type === TYPE.A || type === TYPE.AAAA) {
+				const kept = rrset.records.filter((record) => {
+					const bytes = recordBytes(type, record);
+					return bytes === null || !isPrivate(table, bytes);
+				});
+				if (kept.length > 0) rrsets[typeText] = { ...rrset, records: kept };
+			} else if (type === TYPE.SVCB || type === TYPE.HTTPS) {
+				rrsets[typeText] = { ...rrset, records: rrset.records.map((record) => stripHints(record, table)) };
+			} else {
+				rrsets[typeText] = rrset;
+			}
+		}
+		// An owner left with no data is dropped: it answers NXDOMAIN unless it has children, and the empty
+		// non-terminal walk below restores it as an ENT when they do.
+		if (Object.keys(rrsets).length > 0) stripped[key] = { ent: false, delegation: false, glue: false, rrsets };
+	}
+	markCutsAndGlue(stripped, zoneKey);
+	markEmptyNonTerminals(stripped, zoneKey);
+	return deepFreeze(stripped);
+}
+
+/**
+ * Strip the private addresses out of one SVCB/HTTPS record's hints: each `ipv4hint`/`ipv6hint` param keeps only its
+ * public addresses, and a hint left empty is removed — the record itself stays (it is an alias with params, not an
+ * address holder).
+ * @param {object} record - the parsed SVCB/HTTPS rdata value
+ * @param {Array<object>} table
+ * @returns {object}
+ */
+function stripHints(record, table) {
+	if (!record || typeof record !== "object" || !Array.isArray(record.params)) return record;
+	const params = [];
+	for (const param of record.params) {
+		if (param?.key !== 4 && param?.key !== 6) {
+			params.push(param);
+			continue;
+		}
+		const hintType = param.key === 4 ? TYPE.A : TYPE.AAAA;
+		const kept = (Array.isArray(param.value) ? param.value : []).filter((address) => {
+			const bytes = recordBytes(hintType, address);
+			return bytes === null || !isPrivate(table, bytes);
+		});
+		if (kept.length > 0) params.push({ ...param, value: kept });
+	}
+	return { ...record, params };
 }
 
 /** @param {object} zone @returns {number} */
@@ -246,6 +429,15 @@ export function validateZone(zone) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone name "${zone.name}" does not parse as an absolute name`, { zone: zone.name, field: "name", cause: err });
 	}
 	if (!ZONE_KINDS.includes(zone.kind)) refuse(ZoneErrorCode.BAD_ZONE, `zone kind ${JSON.stringify(zone.kind)} is not one of ${ZONE_KINDS.join(", ")}`, { zone: zone.name, field: "kind" });
+	// ZR-3 and ZR-4 (CLDMV/digby#64): the private-address and visibility settings, validated whatever `disabled`
+	// says — a malformed setting is malformed either way. The defaults ("local" and "auto") are the record create's
+	// normalization; a stored row without them reads as the defaults (zoneValueOf).
+	if (zone.privateAddresses !== undefined && zone.privateAddresses !== null && zone.privateAddresses !== "local" && zone.privateAddresses !== "everyone") {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone.privateAddresses ${JSON.stringify(zone.privateAddresses)} is neither "local" nor "everyone"`, { zone: zone.name, field: "privateAddresses" });
+	}
+	if (zone.visibility !== undefined && zone.visibility !== null && zone.visibility !== "auto" && zone.visibility !== "all" && zone.visibility !== "private") {
+		refuse(ZoneErrorCode.BAD_ZONE, `zone.visibility ${JSON.stringify(zone.visibility)} is not one of "auto", "all", "private"`, { zone: zone.name, field: "visibility" });
+	}
 	// `zone.views` is gone (CLDMV/digby#64): every zone exists in every view, and a stored row that still carries the
 	// field is IGNORED — the record model's normalization drops it on the row's next write, and this validator never
 	// reads it. `forward.views` is the only per-view list a zone carries, ruled by ZR-2 in checkForwardShape below.
@@ -659,6 +851,31 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	}
 
 	// 6. Zone cuts: a non-apex name with an NS rrset. Its A/AAAA are glue; everything strictly below a cut is glue-only.
+	markCutsAndGlue(nodes, zoneKey);
+
+	// 7. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
+	//    DISABLED zone's content check relaxes.
+	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS]) {
+		refuse(ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS });
+	}
+
+	// 8. Empty non-terminals: a name with no records of its own but with descendants that have them EXISTS (the server
+	//    answers empty NOERROR there). Added for every ancestor of a record-owning name, up to but excluding the apex —
+	//    and never at or below a zone cut, where the child zone owns the name space.
+	markEmptyNonTerminals(nodes, zoneKey);
+
+	return { nodes: deepFreeze(nodes) };
+}
+
+/**
+ * Zone cuts (compile step 6, shared with the stripped copies' re-derivation, CLDMV/digby#64 §10.4): a non-apex name
+ * with an NS rrset is a delegation — its A/AAAA are glue at the cut name, everything strictly below a cut is
+ * glue-only territory, and nothing here creates nodes.
+ * @param {object} nodes - the compiled nodes (mutated in place)
+ * @param {string} zoneKey
+ * @returns {void}
+ */
+function markCutsAndGlue(nodes, zoneKey) {
 	const cutKeys = [];
 	for (const [key, node] of Object.entries(nodes)) {
 		if (key !== zoneKey && node.rrsets[TYPE.NS]) {
@@ -671,16 +888,19 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 		if (!node.delegation) continue;
 		for (const type of glueTypes()) if (node.rrsets[type]) node.rrsets[type].glue = true;
 	}
+}
 
-	// 7. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
-	//    DISABLED zone's content check relaxes.
-	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS]) {
-		refuse(ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS });
-	}
-
-	// 8. Empty non-terminals: a name with no records of its own but with descendants that have them EXISTS (the server
-	//    answers empty NOERROR there). Added for every ancestor of a record-owning name, up to but excluding the apex —
-	//    and never at or below a zone cut, where the child zone owns the name space.
+/**
+ * Empty non-terminals (compile step 8, shared with the stripped copies' re-derivation, CLDMV/digby#64 §10.4): a name
+ * with no records of its own but with descendants that have them EXISTS — added for every ancestor of a
+ * record-owning name, up to but excluding the apex, and never at or below a zone cut, where the child zone owns the
+ * name space.
+ * @param {object} nodes - the compiled nodes (mutated in place)
+ * @param {string} zoneKey
+ * @returns {void}
+ */
+function markEmptyNonTerminals(nodes, zoneKey) {
+	const cutKeys = Object.keys(nodes).filter((k) => k !== zoneKey && nodes[k].delegation === true);
 	const recordKeys = Object.keys(nodes).filter((k) => k !== zoneKey && Object.keys(nodes[k].rrsets).length > 0);
 	for (const key of recordKeys) {
 		for (let parent = parentOf(key); parent && parent !== zoneKey; parent = parentOf(parent)) {
@@ -689,8 +909,6 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 			nodes[parent] = { ent: true, delegation: false, glue: false, rrsets: {} };
 		}
 	}
-
-	return { nodes: deepFreeze(nodes) };
 }
 
 /**
@@ -929,7 +1147,7 @@ function canon(v) {
  * @param {Date} now
  * @returns {object}
  */
-function disabledSnapshot(zone, previous, now) {
+function disabledSnapshot(zone, previous, now, extras = {}) {
 	// A forward or stub zone owns NO serial (the Q4 decision — the r4 review's should-fix 1): its disabled snapshot
 	// carries none either, whatever the record's stored serial says, so the pass writes its fingerprint only and the
 	// snapshot keeps the forwarding shape's surface (no serial, no soa, no defaultTtl) — the §10.7 entry, marked
@@ -939,7 +1157,7 @@ function disabledSnapshot(zone, previous, now) {
 			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
 			views: zone.kind === "forward" && Array.isArray(zone.forward.views) && zone.forward.views.length > 0 ? [...zone.forward.views] : null
 		};
-		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: true, fingerprint: zoneFingerprint(shape), ...shape });
+		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: true, fingerprint: zoneFingerprint(shape), visibility: extras.visibility ?? null, ...shape });
 	}
 	const prev = previous && typeof previous.serial === "number" ? previous.serial : null;
 	const serial = prev ?? baseSerial(zone.serialPolicy ?? "date", now);
@@ -951,6 +1169,9 @@ function disabledSnapshot(zone, previous, now) {
 		defaultTtl: ttlOf(zone),
 		soa: null,
 		variants: {},
+		stripped: null,
+		privateAddresses: extras.privateAddresses ?? null,
+		visibility: extras.visibility ?? null,
 		fingerprint: zoneFingerprint({})
 	});
 }

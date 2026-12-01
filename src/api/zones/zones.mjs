@@ -163,6 +163,14 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 					});
 			}
 		},
+		// The privateRanges change's entry point (§10.8): every zone dirty, the debounce window stamped like any
+		// mark — the next quiet tick runs the FULL pass, whatever the change announcements named.
+		markAll() {
+			const t = now();
+			if (dirty.firstMark === null) dirty.firstMark = t;
+			dirty.lastMark = t;
+			dirty.all = true;
+		},
 		isDirty: () => dirty.all || dirty.zones.size > 0
 	};
 }
@@ -247,6 +255,10 @@ export function activate(context) {
 	const recordsGet = self.host.records.get;
 	const schedulerEvery = self.host.scheduler.every;
 	const schedulerOnce = self.host.scheduler.once;
+	// THE SETTINGS READER (CLDMV/digby#64 §10.8): the pass reads `privateRanges` through
+	// `context.storage.settings.get` captured HERE — the jobs run with no verified caller, where
+	// `self.host.settings.get` would throw. The `run` closure below carries it into every pass.
+	const settingsGet = context.storage.settings.get;
 	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones,
 	// whose rows the pass reads by the stored folded `zone` field through the keyed read (the r4 review's M11) —
 	// never a full read of the rrset table per tick.
@@ -255,6 +267,7 @@ export function activate(context) {
 			query: (type) => recordsQuery(type),
 			find: (type, filter) => recordsFind(type, filter),
 			apply: (mutation) => recordsApply(mutation),
+			readSetting: (name) => settingsGet(name),
 			...(zones ? { zones } : {})
 		});
 	// The tick body: one pass when something changed — only the zones the announcements named — nothing otherwise; a
@@ -264,6 +277,17 @@ export function activate(context) {
 		run,
 		readRow: (type, id) => recordsGet(type, id)
 	});
+
+	// THE OWN-SETTINGS SUBSCRIPTION (§10.8): a `privateRanges` change marks every zone dirty on the compile tick, so a
+	// new table recompiles and re-derives visibility and the stripped copies without a record write. The subscription
+	// is on the SLOTHLET bus (`self.slothlet.event`), which carries the host's `settings:changed:<owner>` emits; a
+	// package's own settings event is allowed to it without a manifest `subscribes` entry. `self` is in-call-only —
+	// both surfaces are captured at activate.
+	const settingsOwner = self.host.settings.owner();
+	const settingsOff = self.slothlet.event.on(`settings:changed:${settingsOwner}`, ({ key }) => {
+		if (key === "privateRanges") tickState.markAll();
+	});
+	if (typeof settingsOff === "function") _offs.push(settingsOff);
 	_changedJob = schedulerEvery(QUIET_MS, tickState.tick, { name: CHANGED_JOB });
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });
 	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
