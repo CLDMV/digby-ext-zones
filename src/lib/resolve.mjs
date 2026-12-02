@@ -141,9 +141,9 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		const zoneName = zoneRow?.name;
 		const referenced = referencesOf(zoneRow, rrsetRows, view);
 		const tagged = rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === view);
+		const zoneChoices = choicesByZone.get(zoneName) ?? [];
 		const given = Object.hasOwn(resolutions, zoneName);
 		const entry = given ? parseResolution(view, resolutions[zoneName]) : null;
-		choicesByZone.delete(zoneName); // the zone is processed: its choices are matched, re-asked, refused or ignored
 		if (given && entry === null) {
 			// A malformed entry: the zone is planned with no action and the refusal reported (thrown on the real run).
 			// The zone's rrsets count is its TAGGED count, not zero (the z1b r2 review's nit).
@@ -163,6 +163,9 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			continue;
 		}
 
+		// The zone is FULLY planned here: its choices are consumed (matched, re-asked, refused or ignored). A
+		// skipped, missing or malformed-entry zone's choices stay in the map and are reported in `ignored`.
+		choicesByZone.delete(zoneName);
 		const moving = tagged;
 		total += moving.length;
 		const action = entry.action;
@@ -195,7 +198,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 
 		// Apply the given choices to the conflicts (§11.4): rowVersions must still match; a mismatched choice is
 		// unresolved and re-asked flagged `changed`; a choice for a conflict that is gone is reported in `ignored`.
-		const givenChoices = choicesByZone.get(zoneName) ?? [];
+		const givenChoices = zoneChoices;
 		const applied = new Map(); // moved.id → { choice, existingRow, movedRow }
 		for (const givenChoice of givenChoices) {
 			const conflict = conflictsHere.find((c) => foldKey(c.owner) === foldKey(givenChoice.owner) && c.type === givenChoice.type && c.source === givenChoice.source);
@@ -339,6 +342,7 @@ function retagOf(row, to) {
  * ttl takes the zone default, not the higher value). Two nulls stay null: both inherit. */
 function minTtl(a, b, zoneRow) {
 	const inherit = zoneRow?.defaultTtl ?? null;
+	if (typeof a !== "number" && typeof b !== "number") return null; // both inherit: the merge stays inheriting
 	const ea = typeof a === "number" ? a : inherit;
 	const eb = typeof b === "number" ? b : inherit;
 	if (ea === null) return eb;
