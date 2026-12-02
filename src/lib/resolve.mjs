@@ -18,7 +18,7 @@ import { foldKey, IMPLICIT_VIEW } from "./compiler.mjs";
 const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const isViewName = (name) => typeof name === "string" && VIEW_NAME.test(name);
 import { zoneValueOf, previewZone } from "./records.mjs";
-import { ZoneErrorCode } from "./errors.mjs";
+import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 // The builder's refusals go out as ANSWERS (an action that says no ran correctly — reverted with the reason, never
 // parked): the same shape the record leaves and the resolve leaf answer with, browser-safe.
 import { answer } from "@cldmv/rummage/answer";
@@ -99,10 +99,11 @@ export function listAfter(list, view, action, to) {
 
 /**
  * Build the plan (§11.3). Nothing is thrown for a zone's own refusal — the dry run reports everything; the caller
- * throws on the real run. RS-2's malformed entries become the zone's refusals with `action: null`. RS-5 throws in
- * BOTH modes: the cap is about the caller's request, not the data, and there is no per-zone slot for it.
+ * throws on the real run — in RS TABLE order across all zones (RS-1's missing first, then RS-2/RS-3's
+ * BAD_RESOLUTION, then RS-5, then RS-6's previews). RS-2's malformed entries become the zone's refusals with
+ * `action: null`; the RS-5 cap and a malformed choice are PLAN refusals (no zone slot carries them).
  * @param {{ view: string, resolutions: object, conflicts: object[], zones: object[], rrsets: object[] }} input
- * @returns {{ zones: object[], missing: string[], skipped: string[], ignored: object[] }}
+ * @returns {{ zones: object[], missing: string[], skipped: string[], ignored: object[], refusals: object[] }}
  */
 export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrsets }) {
 	const zoneRows = Array.isArray(zones) ? zones : [];
@@ -117,15 +118,20 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 	const missing = [];
 	const skipped = [];
 	const ignored = [];
+	const planRefusals = [];
 	const planZones = [];
 	let total = 0;
 
-	// The choices by zone: keyed by foldKey(owner)|type|source for the match, in given order.
+	// The choices by zone: keyed by foldKey(owner)|type|source for the match, in given order. A zone's entry is
+	// consumed when the zone is processed; whatever is left after the loop belongs to skipped, missing or
+	// unplanned zones and is reported in `ignored` (§11.4 — the z1b r2 review's should-fix 6).
 	const choicesByZone = new Map();
 	for (const raw of conflicts) {
 		const choice = parseChoice(raw);
 		if (!choice) {
-			throw answer(ZoneErrorCode.BAD_RESOLUTION, "every conflict choice is { zone, owner, type, source, choice, existing, moved }", { field: "conflicts" });
+			// RS-3's malformed shape is a PLAN refusal: the dry run reports it, the real run throws it.
+			planRefusals.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: "every conflict choice is { zone, owner, type, source, choice, existing, moved }" });
+			continue;
 		}
 		if (!choicesByZone.has(choice.zone)) choicesByZone.set(choice.zone, []);
 		choicesByZone.get(choice.zone).push(choice);
@@ -134,11 +140,14 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 	for (const zoneRow of zoneRows) {
 		const zoneName = zoneRow?.name;
 		const referenced = referencesOf(zoneRow, rrsetRows, view);
+		const tagged = rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === view);
 		const given = Object.hasOwn(resolutions, zoneName);
 		const entry = given ? parseResolution(view, resolutions[zoneName]) : null;
+		choicesByZone.delete(zoneName); // the zone is processed: its choices are matched, re-asked, refused or ignored
 		if (given && entry === null) {
 			// A malformed entry: the zone is planned with no action and the refusal reported (thrown on the real run).
-			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: 0, forward: null, conflicts: [], refusals: [{ code: ZoneErrorCode.BAD_RESOLUTION, message: `the resolution for zone "${zoneName}" is neither { replace: <view name> } nor { drop: true }` }], writes: [], zoneWrite: null });
+			// The zone's rrsets count is its TAGGED count, not zero (the z1b r2 review's nit).
+			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: null, conflicts: [], refusals: [{ code: ZoneErrorCode.BAD_RESOLUTION, message: `the resolution for zone "${zoneName}" is neither { replace: <view name> } nor { drop: true }` }], writes: [], zoneWrite: null });
 			continue;
 		}
 		if (!referenced) {
@@ -146,14 +155,19 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			continue;
 		}
 		if (!given) {
-			missing.push(zoneName); // RS-1
+			// RS-1: the zone references the view with no entry. It is reported in `missing` AND planned with
+			// `action: null` — the §11.3 shape's zones entry (kind, rrsets, forward) so the dialog has something
+			// to show for every zone (the z1b r2 review's should-fix 1).
+			missing.push(zoneName);
+			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: null, conflicts: [], refusals: [], writes: [], zoneWrite: null });
 			continue;
 		}
 
-		const moving = rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === view);
+		const moving = tagged;
 		total += moving.length;
 		const action = entry.action;
 		const to = action === "replace" ? entry.to : null;
+		const refusals = []; // the zone's refusals: RS-3's out-of-choices choice, and RS-6's preview (reported here, thrown on the real run)
 
 		// The conflicts (§11.4): a moving rrset whose (owner, type, source) already exists tagged `to` in the same
 		// zone. An untagged rrset there is not a conflict — the override (§10.3) is the intended result.
@@ -195,7 +209,10 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 				continue;
 			}
 			if (!conflict.choices.includes(givenChoice.choice)) {
-				throw answer(ZoneErrorCode.BAD_RESOLUTION, `a ${givenChoice.choice} choice is not among the conflict's choices (${conflict.choices.join(", ")})`, { field: "conflicts", owner: conflict.owner });
+				// RS-3: a choice outside the conflict's own choices is the zone's refusal (reported on the dry run,
+				// thrown on the real run in table order) — the conflict itself stays unresolved and is re-asked.
+				refusalsHere.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: `a ${givenChoice.choice} choice is not among the conflict's choices (${conflict.choices.join(", ")})`, owner: conflict.owner });
+				continue;
 			}
 			applied.set(conflict.moved.id, { choice: givenChoice.choice, conflict, existingRow: conflict.existingRow, movedRow: conflict.movedRow });
 		}
@@ -209,14 +226,19 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		for (const appliedRow of applied.values()) {
 			const { choice, conflict } = appliedRow;
 			if (choice === "overwrite") {
-				writes.push({ op: "delete", id: conflict.existing.id, ifRevision: conflict.existing.rowVersion, owner: conflict.owner, type: conflict.type });
+				// The head (the existing row's delete) is a SINGLE apply before the batch (§11.5 with transactions
+				// off: a stale head throws before its tail or the moves run, so nothing is half-deleted).
+				writes.push({ op: "delete", id: conflict.existing.id, ifRevision: conflict.existing.rowVersion, owner: conflict.owner, type: conflict.type, single: true });
 				writes.push(retagOf(conflict.moved, to));
 			} else if (choice === "keep") {
 				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.rowVersion, owner: conflict.owner, type: conflict.type });
 			} else {
 				const records = [...new Set([...(conflict.existing.records ?? []), ...(conflict.moved.records ?? [])])];
-				const ttl = minTtl(conflict.existing.ttl, conflict.moved.ttl);
-				writes.push({ op: "update", id: conflict.existing.id, fields: { records, ttl, comment: appliedRow.existingRow.comment ?? null }, ifRevision: conflict.existing.rowVersion, owner: conflict.owner, type: conflict.type });
+				const ttl = minTtl(conflict.existing.ttl, conflict.moved.ttl, zoneRow);
+				// The merge's update is the pair's head: single, for the same reason — a stale update must throw
+				// before the delete of the moved row runs (with transactions off a batch item's failure does not
+				// stop the batch, and a deleted moved row loses its records for good).
+				writes.push({ op: "update", id: conflict.existing.id, fields: { records, ttl, comment: appliedRow.existingRow.comment ?? null }, ifRevision: conflict.existing.rowVersion, owner: conflict.owner, type: conflict.type, single: true });
 				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.rowVersion, owner: conflict.owner, type: conflict.type });
 			}
 		}
@@ -244,11 +266,15 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		// swapped. A zone with UNRESOLVED conflicts has no decided post-state: the preview waits for the choices
 		// (the real run re-plans with them; the dry run reports the conflicts instead). The preview's refusal is
 		// the zone's refusal, with its owner when the compiler named one.
-		const refusals = [];
 		if (unresolved.length === 0) try {
+			// The rows the choices DELETE leave the post state: the moved row on keep and merge, and the EXISTING
+			// row on overwrite (the z1b r2 review's must-fix 1 — without it the compiler joins the two rows and
+			// every CNAME overwrite is refused CNAME_MULTIPLE).
+			const overwriteExisting = new Set([...applied.values()].filter((a) => a.choice === "overwrite").map((a) => a.existingRow.id));
 			const postRows = rrsetRows
 				.filter((row) => row?.zone === zoneRow.key)
 				.map((row) => {
+					if (overwriteExisting.has(row.id)) return null; // the existing row is deleted by the overwrite
 					if (row.view !== view) return row;
 					const appliedChoice = applied.get(row.id);
 					if (appliedChoice?.choice === "keep") return null; // the moved row is deleted
@@ -263,16 +289,17 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 				const idx = postRows.findIndex((row) => row.id === appliedRow.conflict.existing.id);
 				if (idx >= 0) {
 					const records = [...new Set([...(appliedRow.conflict.existing.records ?? []), ...(appliedRow.conflict.moved.records ?? [])])];
-					postRows[idx] = { ...postRows[idx], records, ttl: minTtl(appliedRow.conflict.existing.ttl, appliedRow.conflict.moved.ttl) };
+					postRows[idx] = { ...postRows[idx], records, ttl: minTtl(appliedRow.conflict.existing.ttl, appliedRow.conflict.moved.ttl, zoneRow) };
 				}
 			}
 			const zoneValue = { ...zoneValueOf(zoneRow) };
 			if (namesView && zoneValue.kind === "forward") zoneValue.forward = { ...zoneValue.forward, views: forward.after };
 			if (namesView && zoneValue.kind === "stub") zoneValue.secondary = { ...zoneValue.secondary, views: forward.after };
 			previewZone(zoneValue, postRows.map((row) => ({ zone: row.zone, name: row.name, type: row.type, view: row.view ?? null, ttl: row.ttl ?? null, records: row.records, comment: row.comment ?? null, source: row.source ?? "manual" })));
-		// catch-exempt: the plan's RS-6 preview (§11.3) — a post-state refusal is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues
+		// catch-exempt: the plan's RS-6 preview (§11.3) — a post-state refusal is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Fail-closed: anything that is not a ZoneError is a code fault and propagates.
 		} catch (err) {
-			refusals.push({ code: err?.code ?? "BAD_ZONE", message: err?.message ?? String(err), ...(err?.owner ? { owner: err.owner } : {}) });
+			if (!(err instanceof ZoneError)) throw err;
+			refusals.push({ code: err.code, message: err.message, ...(err.owner ? { owner: err.owner } : {}) });
 		}
 
 		planZones.push({
@@ -290,10 +317,16 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 	}
 
 	if (total > RESOLVE_RRSET_LIMIT) {
-		throw answer(ZoneErrorCode.RESOLVE_TOO_LARGE, `the plan moves or deletes ${total} rrsets, above the ${RESOLVE_RRSET_LIMIT} cap (RS-5)`, { field: "resolutions" });
+		// RS-5 is a PLAN refusal: the dry run reports it (the §11.3 shape's `refusals`), the real run throws it
+		// in table order (the z1b r2 review's should-fix 2).
+		planRefusals.push({ code: ZoneErrorCode.RESOLVE_TOO_LARGE, message: `the plan moves or deletes ${total} rrsets, above the ${RESOLVE_RRSET_LIMIT} cap (RS-5)` });
 	}
 
-	return { zones: planZones, missing, skipped, ignored };
+	// The choices left in the map belong to zones that were never processed — skipped, missing or unplanned —
+	// and are reported in `ignored` (§11.4).
+	for (const rest of choicesByZone.values()) ignored.push(...rest);
+
+	return { zones: planZones, missing, skipped, ignored, refusals: planRefusals };
 }
 
 /** The retag write: update by id, so history is kept (§11.3). */
@@ -301,9 +334,14 @@ function retagOf(row, to) {
 	return { op: "update", id: row.id, fields: { view: to }, ifRevision: row.rowVersion, owner: row.name, type: row.type };
 }
 
-/** The lower of two TTLs (a merge takes the lower; null is no value and yields the other). */
-function minTtl(a, b) {
-	if (typeof a !== "number") return b ?? null;
-	if (typeof b !== "number") return a;
-	return Math.min(a, b);
+/** The lower of two EFFECTIVE TTLs: a null ttl inherits the zone's defaultTtl, so the comparison is between the
+ * ttls the rows will actually serve (the z1b r2 review's should-fix 5 — a null existing ttl against a 7200 moved
+ * ttl takes the zone default, not the higher value). Two nulls stay null: both inherit. */
+function minTtl(a, b, zoneRow) {
+	const inherit = zoneRow?.defaultTtl ?? null;
+	const ea = typeof a === "number" ? a : inherit;
+	const eb = typeof b === "number" ? b : inherit;
+	if (ea === null) return eb;
+	if (eb === null) return ea;
+	return Math.min(ea, eb);
 }

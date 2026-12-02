@@ -78,11 +78,13 @@ describe("view.resolve — the dry-run plan (§11.3)", () => {
 		expect(plan.missing).toEqual([]);
 		expect(plan.skipped).toEqual([]);
 		const primary = plan.zones.find((z) => z.zone === "replace.example.");
-		expect(primary).toMatchObject({ kind: "primary", action: "replace", to: "alpha2", rrsets: 1, forward: null, refusals: [] });
-		expect(primary.writes).toEqual([{ op: "update", fields: { view: "alpha2" }, owner: "www.replace.example.", type: A, id: expect.any(String), ifRevision: expect.any(Number) }]);
+		expect(primary).toMatchObject({ kind: "primary", action: "replace", to: "alpha2", rrsets: 1, forward: null, refusals: [], conflicts: [] });
+		// The internals are stripped (the z1b r2 review's should-fix 7): the plan carries the §11.3 surface only.
+		expect(primary).not.toHaveProperty("writes");
+		expect(primary).not.toHaveProperty("zoneWrite");
 		const forward = plan.zones.find((z) => z.zone === "fw.example.net.");
 		expect(forward.forward).toEqual({ before: ["alpha", "office"], after: ["alpha2", "office"] });
-		expect(forward.zoneWrite.fields.forward.views).toEqual(["alpha2", "office"]);
+		expect(forward).not.toHaveProperty("zoneWrite");
 		// The dry run wrote nothing: the row still carries the old tag (the forward zone carries no rrsets).
 		expect((await rows("rrset")).filter((row) => row.view === "alpha")).toHaveLength(1);
 	});
@@ -92,14 +94,18 @@ describe("view.resolve — the real run (§11.5)", () => {
 	it("a replace retags by id (history kept) and swaps the list, de-duplicated", async () => {
 		await primaryWithTag("real.example.", "beta");
 		await zone({ name: "fwr.example.net.", kind: "forward", forward: { to: ["192.0.2.53:5353"], views: ["beta", "office"] } });
+		// THE ID-KEPT assertion (§11.3): the retag is an update BY ID — capture the id and createdAt BEFORE the
+		// call, then prove they survive (the z1b r2 review's should-fix 8: the old test read `before` afterwards).
+		const before = (await rows("rrset")).find((row) => row.zone === "real.example." && row.name === "www.real.example.");
 		const out = await t.api.zones.view.resolve({ view: "beta", resolutions: { "real.example.": { replace: "office" }, "fwr.example.net.": { replace: "office" } } });
 		expect(out.status).toBe("resolved");
-		const before = (await rows("rrset")).find((row) => row.zone === "real.example." && row.name === "www.real.example.");
-		// THE ID-KEPT assertion (§11.3): the retag is an update BY ID — the row's id and created_at survive, history
-		// is kept, never a delete-plus-create.
-		const moved = before;
+		const moved = (await rows("rrset")).find((row) => row.id === before.id);
+		expect(moved).toBeTruthy();
 		expect(moved.view).toBe("office"); // the tag moved
-		expect(moved.createdAt).toBeTypeOf("number");
+		expect(moved.createdAt).toBe(before.createdAt); // the same row: created_at survives
+		expect(moved.rowVersion).toBe(before.rowVersion + 1); // one update, not a delete-plus-create
+		const versions = t.storage.raw.prepare(`SELECT COUNT(*) AS n FROM store__versions WHERE record_id = ?`).get(before.id);
+		expect(versions.n).toBeGreaterThanOrEqual(2); // history is kept
 		const fw = (await rows("zone")).find((row) => row.name === "fwr.example.net.");
 		expect(fw.forward.views).toEqual(["office"]); // de-duplicated: lan's slot became office, office was already listed
 	});
@@ -154,10 +160,13 @@ describe("view.resolve — the RS rules", () => {
 		}
 	});
 
-	it("RS-5: a plan over the 2,000 cap throws RESOLVE_TOO_LARGE (the plan builder's cap)", () => {
+	it("RS-5: a plan over the 2,000 cap is a plan refusal on the dry run; the real run throws it", async () => {
 		const zoneRow = { id: "z", key: "big.example.", name: "big.example.", kind: "primary", rowVersion: 1 };
 		const rrsets = Array.from({ length: RESOLVE_RRSET_LIMIT + 1 }, (_, i) => ({ id: `r${i}`, zone: "big.example.", name: `h${i}.big.example.`, type: A, view: "lan", ttl: null, records: ["192.0.2.1"], comment: null, source: "manual", rowVersion: 1 }));
-		expect(() => buildPlan({ view: "lan", resolutions: { "big.example.": { replace: "lan2" } }, zones: [zoneRow], rrsets })).toThrowError(expect.objectContaining({ code: "RESOLVE_TOO_LARGE" }));
+		// The dry run REPORTS (§11.3: the dry run never throws a plan refusal); the real run throws it first in
+		// the RS table order (the z1b r2 review's should-fix 2).
+		const plan = buildPlan({ view: "lan", resolutions: { "big.example.": { replace: "lan2" } }, zones: [zoneRow], rrsets });
+		expect(plan.refusals).toEqual([expect.objectContaining({ code: ZoneErrorCode.RESOLVE_TOO_LARGE })]);
 	});
 
 	it("RS-6: a post-state refusal is reported on the dry run and thrown, naming the zones, on the real run", async () => {
@@ -182,6 +191,9 @@ describe("view.resolve — the RS rules", () => {
 		expect(out.conflicts[0]).toMatchObject({ zone: "cf.example.", owner: "www.cf.example.", type: A, source: "manual", choices: ["overwrite", "keep", "merge"] });
 		expect(out.conflicts[0].moved).toMatchObject({ records: ["192.0.2.5"] });
 		expect(out.conflicts[0].existing).toMatchObject({ records: ["192.0.2.6"] });
+		// The internals are stripped (the z1b r2 review's should-fix 7): the caller sees the §11.4 shape only.
+		expect(out.conflicts[0]).not.toHaveProperty("movedRow");
+		expect(out.conflicts[0]).not.toHaveProperty("existingRow");
 		// Nothing was written.
 		expect((await rows("rrset")).filter((row) => row.zone === "cf.example." && row.view === "iota")).toHaveLength(1);
 		await expect(t.api.zones.view.resolve({ view: "iota", resolutions: { "cf.example.": { replace: "iota2" } }, strict: true })).rejects.toMatchObject({ code: "VIEW_CONFLICT" });
@@ -245,6 +257,9 @@ describe("view.resolve — the RS rules", () => {
 		expect(after).toHaveLength(1); // the existing row is gone; the moved one landed
 		expect(after[0].view).toBe("xi2");
 		expect(after[0].records).toEqual(["192.0.2.5"]);
+		// The resolved answer's zones carry no internals either.
+		expect(out.zones[0]).not.toHaveProperty("writes");
+		expect(out.zones[0]).not.toHaveProperty("zoneWrite");
 	});
 });
 
