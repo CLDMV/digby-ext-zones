@@ -72,6 +72,7 @@ export const ZoneErrorCode = Object.freeze({
 	// The view.resolve preflight (CLDMV/digby#15 §11.3)
 	BAD_RESOLUTION: "BAD_RESOLUTION", // a resolutions entry that is not exactly { replace: <name ≠ view> } or { drop: true }, or a malformed or merge-incapable conflict choice (RS-2, RS-3)
 	RESOLVE_TOO_LARGE: "RESOLVE_TOO_LARGE", // the plan moves or deletes more than the 2,000-rrset cap (RS-5)
+	RESOLUTION_MISSING: "RESOLUTION_MISSING", // a zone references the view but the caller gave it no entry (RS-1, the real run's first refusal)
 	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict` — the data changed after the preflight read (RS-8)
 	VIEW_CONFLICT: "VIEW_CONFLICT", // strict mode: unresolved conflicts answer the refusal with the list (RS-7)
 	// Wiring
