@@ -217,18 +217,17 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		expect(owner).toBeTypeOf("string");
 		const now = Date.now();
 		const insert = t.storage.raw.prepare(`INSERT INTO store__records (owner, id, record_type, scope_id, data, created_at, updated_at, updated_by, origin, device_id, row_version, deleted_at, schema_version) VALUES (?, ?, 'rrset', NULL, ?, ?, ?, NULL, NULL, NULL, 1, NULL, 0)`);
-		const tx = t.storage.raw.transaction(() => {
-			for (const zone of zones) {
-				for (let i = 0; i < 4999; i++) {
-					const tagged = i < 200;
-					const id = UUID.TB().toString();
-					const name = tagged ? `mv${i}.${zone}` : `fill${i}.${zone}`;
-					const data = JSON.stringify({ zone, name, type: A, view: tagged ? "pj" : null, ttl: null, records: [{ address: `192.0.2.${(i % 250) + 1}` }], comment: null, source: "manual" });
-					insert.run(owner, id, data, now, now);
-				}
+		// 49,990 straight inserts (no transaction wrapper — t.storage.raw is the store's facade, not the raw
+		// better-sqlite3 handle); the seeding is outside the measured window either way.
+		for (const zone of zones) {
+			for (let i = 0; i < 4999; i++) {
+				const tagged = i < 200;
+				const id = UUID.TB().toString();
+				const name = tagged ? `mv${i}.${zone}` : `fill${i}.${zone}`;
+				const data = JSON.stringify({ zone, name, type: A, view: tagged ? "pj" : null, ttl: null, records: [{ address: `192.0.2.${(i % 250) + 1}` }], comment: null, source: "manual" });
+				insert.run(owner, id, data, now, now);
 			}
-		});
-		tx();
+		}
 		const seeded = (await rows("rrset")).filter((row) => zones.includes(row.zone));
 		expect(seeded).toHaveLength(10 * 5000);
 		const resolutions = Object.fromEntries(zones.map((zone) => [zone, { replace: "pj2" }]));

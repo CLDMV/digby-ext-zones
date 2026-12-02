@@ -12,7 +12,20 @@
  * RFC names and documentation ranges only.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import "../helpers/real-wire.mjs"; // the real wire FIRST: foldKey parses names through the codec's seam
+
+// The fail-closed probe: the preview is wrapped so a test can fault it like a code fault would (a TypeError).
+vi.mock("../../src/lib/records.mjs", async (importOriginal) => {
+	const m = await importOriginal();
+	return {
+		...m,
+		previewZone: (...args) => {
+			if (globalThis.__failPreview) throw new TypeError("the preview faulted");
+			return m.previewZone(...args);
+		}
+	};
+});
 import { buildPlan, RESOLVE_RRSET_LIMIT } from "../../src/lib/resolve.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 
@@ -97,9 +110,15 @@ describe("the resolve plan builder (§11.3–§11.4, the z1b r2 review)", () => 
 	});
 
 	it("the RS-6 preview catch is fail-closed — a non-ZoneError fault propagates, never becomes a refusal", () => {
-		const corrupt = { id: "c1", zone: "u.example.", name: 42, type: A, view: null, ttl: null, records: ["192.0.2.9"], comment: null, source: "manual", rowVersion: 1 };
-		// A corrupt untagged row reaches the preview's zone value fold: a TypeError there is a code fault.
-		expect(() => buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, zones: [zoneRow], rrsets: [ns, moved, corrupt] })).toThrow(TypeError);
+		// Every input-shape fault the preview can raise is itself a ZoneError (previewZone guards the shapes), so
+		// the fail-closed rule is proven by faulting the preview like a code fault would (a TypeError): the catch
+		// must rethrow it, never fold it into the zone's refusals.
+		globalThis.__failPreview = true;
+		try {
+			expect(() => buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, zones: [zoneRow], rrsets: [ns, moved] })).toThrow(TypeError);
+		} finally {
+			globalThis.__failPreview = false;
+		}
 	});
 
 	it("a ZoneError from the preview still reports as the zone's refusal", () => {
