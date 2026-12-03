@@ -129,6 +129,26 @@ describe("the resolve plan builder (§11.3–§11.4, the z1b r2 review)", () => 
 		expect(plan.zones[0].refusals[0].owner).toBe("www.u.example.");
 	});
 
+	it("a no-entry forward/stub zone's plan carries its list before and after (unchanged) — the §11.3 shape", () => {
+		// §11.3: `forward` is "a forward or stub zone's view list before and after (M6); null when it doesn't name
+		// the view" — a forward/stub zone is referenced only through its list, so a planned one always names the
+		// view; with no entry the plan touches nothing and after is the unchanged list. (The reading is flagged
+		// as under design review in the round's report.)
+		const stubRow = { id: "s1", key: "stub.example.net.", name: "stub.example.net.", kind: "stub", rowVersion: 1, secondary: { primaries: ["192.0.2.54:5353"], views: ["lan", "office"] } };
+		const plan = buildPlan({ view: "lan", resolutions: {}, zones: [zoneRow, stubRow], rrsets: [ns, moved, { ...moved, zone: "stub.example.net.", name: "www.stub.example.net.", id: "m9" }] });
+		const entry = plan.zones.find((z) => z.zone === "stub.example.net.");
+		expect(entry).toMatchObject({ kind: "stub", action: null, rrsets: 1 });
+		expect(entry.forward).toEqual({ before: ["lan", "office"], after: ["lan", "office"] });
+	});
+
+	it("a malformed-entry forward zone's plan carries its unchanged list too", () => {
+		const fwRow = { id: "f1", key: "fw.example.net.", name: "fw.example.net.", kind: "forward", rowVersion: 1, forward: { to: ["192.0.2.53:5353"], views: ["lan", "office"] } };
+		const plan = buildPlan({ view: "lan", resolutions: { "fw.example.net.": { replace: "lan" } }, zones: [zoneRow, fwRow], rrsets: [ns, moved] });
+		const entry = plan.zones.find((z) => z.zone === "fw.example.net.");
+		expect(entry.refusals[0].code).toBe(ZoneErrorCode.BAD_RESOLUTION);
+		expect(entry.forward).toEqual({ before: ["lan", "office"], after: ["lan", "office"] });
+	});
+
 	it("the plan's exposed shape carries no internals (writes, zoneWrite, movedRow, existingRow) after the leaf strips them", () => {
 		// The builder itself carries them (the leaf applies them); the LEAF strips at the boundary — this pin is
 		// the composed suites' (compose-resolve). Here: the builder's conflict rows keep the working shape.
@@ -142,7 +162,6 @@ describe("the resolve plan builder (§11.3–§11.4, the z1b r2 review)", () => 
 		const existing = { id: "e1", zone: "u.example.", name: "www.u.example.", type: CNAME, view: "lan2", ttl: null, records: ["one.example."], comment: null, source: "manual", rowVersion: 1 };
 		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, zones: [zoneRow], rrsets: [ns, moved, existing] });
 		const refusal = plan.zones[0].refusals[0];
-		expect(refusal).toBeInstanceOf(Object);
 		expect(typeof refusal.message).toBe("string");
 		expect(refusal.owner).toBe("www.u.example.");
 	});

@@ -246,6 +246,36 @@ describe("view.resolve — the RS rules", () => {
 		expect(gone.ignored).toHaveLength(1); // the conflict no longer exists
 	});
 
+	it("a PLAN-level refusal (a malformed choice) outranks a zone preview refusal in RS table order, with fields.plan", async () => {
+		// Zone one carries an RS-6 preview refusal (the moved A beside an existing CNAME on the target view — a
+		// DIFFERENT type, so not a conflict: the preview runs); the caller also submits a MALFORMED choice —
+		// RS-3's plan refusal. The real run throws the plan refusal first (BAD_RESOLUTION outranks the preview
+		// refusal in the RS table order) and fields.plan names it beside the zone's own code.
+		await primaryWithTag("plz.example.", "rho", "192.0.2.5");
+		await rr("plz.example.", "www.plz.example.", CNAME, "rho2", [{ target: "elsewhere.example." }]);
+		const dry = await t.api.zones.view.resolve({ view: "rho", resolutions: { "plz.example.": { replace: "rho2" } }, conflicts: [{ zone: "plz.example.", owner: "www.plz.example." }], dryRun: true });
+		expect(dry.refusals).toEqual([expect.objectContaining({ code: "BAD_RESOLUTION" })]); // the plan-level report
+		expect(dry.zones[0].refusals).toEqual([expect.objectContaining({ code: "CNAME_COEXISTENCE" })]); // the preview still ran
+		const err = await t.api.zones.view.resolve({ view: "rho", resolutions: { "plz.example.": { replace: "rho2" } }, conflicts: [{ zone: "plz.example.", owner: "www.plz.example." }] }).catch((e) => e);
+		expect(err?.code).toBe("BAD_RESOLUTION");
+		expect(err?.fields?.plan).toBe("BAD_RESOLUTION");
+		expect(err?.fields?.["plz.example."]).toBe("CNAME_COEXISTENCE");
+		// Nothing was written.
+		expect((await rows("rrset")).filter((row) => row.zone === "plz.example." && row.view === "rho")).toHaveLength(1);
+	});
+
+	it("RS-3: an out-of-choices choice is the zone's refusal, reported on the dry run and thrown on the real run", async () => {
+		await primaryWithTag("ooc.example.", "sigma", "192.0.2.5");
+		await rr("ooc.example.", "www.ooc.example.", A, "sigma2", [{ address: "192.0.2.6" }]);
+		const first = await t.api.zones.view.resolve({ view: "sigma", resolutions: { "ooc.example.": { replace: "sigma2" } } });
+		const bad = { zone: first.conflicts[0].zone, owner: first.conflicts[0].owner, type: first.conflicts[0].type, source: first.conflicts[0].source, choice: "merge", existing: first.conflicts[0].existing.rowVersion, moved: first.conflicts[0].moved.rowVersion };
+		const dry = await t.api.zones.view.resolve({ view: "sigma", resolutions: { "ooc.example.": { replace: "sigma2" } }, conflicts: [bad], dryRun: true });
+		expect(dry.zones[0].refusals).toEqual([expect.objectContaining({ code: "BAD_RESOLUTION", owner: first.conflicts[0].owner })]); // the conflict is reported, not silently re-asked
+		const err = await t.api.zones.view.resolve({ view: "sigma", resolutions: { "ooc.example.": { replace: "sigma2" } }, conflicts: [bad] }).catch((e) => e);
+		expect(err?.code).toBe("BAD_RESOLUTION");
+		expect(err?.fields?.owner).toBe(first.conflicts[0].owner);
+	});
+
 	it("RS-7: the choices write — overwrite deletes the existing, keep deletes the moved, merge unions with the lower ttl", async () => {
 		await primaryWithTag("ow.example.", "xi", "192.0.2.5");
 		await rr("ow.example.", "www.ow.example.", A, "xi2", [{ address: "192.0.2.6" }]);
