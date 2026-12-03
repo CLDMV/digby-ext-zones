@@ -159,9 +159,9 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		const first = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" } } });
 		globalThis.__z1bPlans = [];
 		const out = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
+		const plan = globalThis.__z1bPlans.at(-1); // the plan is captured during the resolve — read it BEFORE clearing
 		globalThis.__z1bPlans = null;
 		expect(out.status).toBe("resolved");
-		const plan = globalThis.__z1bPlans.at(-1);
 		const zonePlan = plan.zones.find((z) => z.zone === "wo.example.");
 		// The order: the overwrite's delete (the choice's head, single), then the retags (the moved row and the
 		// plain move), then the zone write.
