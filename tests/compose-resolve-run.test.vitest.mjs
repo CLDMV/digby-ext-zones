@@ -156,22 +156,30 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		await rr("wo.example.", "www.wo.example.", A, "pg", [{ address: "192.0.2.5" }]);
 		await rr("wo.example.", "www.wo.example.", A, "pg2", [{ address: "192.0.2.6" }]);
 		await rr("wo.example.", "b.wo.example.", A, "pg", [{ address: "192.0.2.8" }]);
-		const first = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" } } });
+		// A forward zone joins the plan so the ZONE write exists too (a primary zone carries no view list, so its
+		// plan has no zoneWrite — M6: the list lives on forward and stub zones).
+		await t.api.zones.record.set({ name: "fww.example.net.", kind: "forward", forward: { to: ["192.0.2.53:5353"], views: ["pg", "office"] } });
+		const first = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" }, "fww.example.net.": { replace: "office" } } });
 		globalThis.__z1bPlans = [];
-		const out = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
+		const out = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" }, "fww.example.net.": { replace: "office" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
 		const plan = globalThis.__z1bPlans.at(-1); // the plan is captured during the resolve — read it BEFORE clearing
 		globalThis.__z1bPlans = null;
 		expect(out.status).toBe("resolved");
 		const zonePlan = plan.zones.find((z) => z.zone === "wo.example.");
 		// The order: the overwrite's delete (the choice's head, single), then the retags (the moved row and the
-		// plain move), then the zone write.
+		// plain move) — the choice heads precede every tail and move.
 		expect(zonePlan.writes[0]).toMatchObject({ op: "delete", single: true });
 		expect(zonePlan.writes.slice(1).every((w) => !w.single)).toBe(true);
 		expect(zonePlan.writes[1].op).toBe("update"); // the moved row's retag
-		expect(zonePlan.zoneWrite).toMatchObject({ recordType: "zone", op: "update" });
+		// The forward zone's plan: no rrset writes, the zone write last with its own ifRevision.
+		const fwPlan = plan.zones.find((z) => z.zone === "fww.example.net.");
+		expect(fwPlan.writes).toEqual([]);
+		expect(fwPlan.zoneWrite).toMatchObject({ recordType: "zone", op: "update" });
 		// Every write carries a numeric ifRevision from the preflight read.
-		for (const w of zonePlan.writes) expect(w.ifRevision).toBeTypeOf("number");
-		expect(zonePlan.zoneWrite.ifRevision).toBeTypeOf("number");
+		for (const z of plan.zones) {
+			for (const w of z.writes) expect(w.ifRevision).toBeTypeOf("number");
+			if (z.zoneWrite) expect(z.zoneWrite.ifRevision).toBeTypeOf("number");
+		}
 	});
 
 	it("chunking: a zone of 450 tagged rrsets replaces and then drops (batches of at most 200)", async () => {
