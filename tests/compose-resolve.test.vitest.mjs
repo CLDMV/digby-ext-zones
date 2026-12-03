@@ -265,9 +265,13 @@ describe("view.resolve — the RS rules", () => {
 	});
 
 	it("RS-3: an out-of-choices choice is the zone's refusal, reported on the dry run and thrown on the real run", async () => {
-		await primaryWithTag("ooc.example.", "sigma", "192.0.2.5");
-		await rr("ooc.example.", "www.ooc.example.", A, "sigma2", [{ address: "192.0.2.6" }]);
+		// A CNAME conflict's choices are overwrite and keep only: a merge choice is OUT of choices (RS-3) —
+		// the conflict is refused (not silently re-asked), reported on the dry run and thrown on the real run.
+		await primaryWithTag("ooc.example.", null);
+		await rr("ooc.example.", "www.ooc.example.", CNAME, "sigma2", [{ target: "elsewhere.example." }]);
+		await rr("ooc.example.", "www.ooc.example.", CNAME, "sigma", [{ target: "other.example." }]);
 		const first = await t.api.zones.view.resolve({ view: "sigma", resolutions: { "ooc.example.": { replace: "sigma2" } } });
+		expect(first.conflicts[0].choices).toEqual(["overwrite", "keep"]);
 		const bad = { zone: first.conflicts[0].zone, owner: first.conflicts[0].owner, type: first.conflicts[0].type, source: first.conflicts[0].source, choice: "merge", existing: first.conflicts[0].existing.rowVersion, moved: first.conflicts[0].moved.rowVersion };
 		const dry = await t.api.zones.view.resolve({ view: "sigma", resolutions: { "ooc.example.": { replace: "sigma2" } }, conflicts: [bad], dryRun: true });
 		expect(dry.zones[0].refusals).toEqual([expect.objectContaining({ code: "BAD_RESOLUTION", owner: first.conflicts[0].owner })]); // the conflict is reported, not silently re-asked
