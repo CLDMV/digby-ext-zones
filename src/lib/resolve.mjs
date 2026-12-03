@@ -214,7 +214,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			if (!conflict.choices.includes(givenChoice.choice)) {
 				// RS-3: a choice outside the conflict's own choices is the zone's refusal (reported on the dry run,
 				// thrown on the real run in table order) — the conflict itself stays unresolved and is re-asked.
-				refusalsHere.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: `a ${givenChoice.choice} choice is not among the conflict's choices (${conflict.choices.join(", ")})`, owner: conflict.owner });
+				refusals.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: `a ${givenChoice.choice} choice is not among the conflict's choices (${conflict.choices.join(", ")})`, owner: conflict.owner });
 				continue;
 			}
 			applied.set(conflict.moved.id, { choice: givenChoice.choice, conflict, existingRow: conflict.existingRow, movedRow: conflict.movedRow });

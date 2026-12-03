@@ -124,13 +124,17 @@ describe("view.resolve — transactions off: a partial run and its re-run (§11.
 		const left = (await rows("rrset")).filter((row) => row.zone === "mg.example." && row.view).map((row) => `${row.view}:${row.records.sort().join(",")}`);
 		expect(left).toEqual(expect.arrayContaining([expect.stringContaining("192.0.2.5")]));
 		expect(left.some((s) => s.startsWith("qc2:"))).toBe(true);
-		// A re-run that submits the same choice re-asks it (the existing's rowVersion moved) — the §11.5 recovery.
+		// The stale update never landed, so nothing changed: a re-run with the same choice matches and finishes
+		// (the design's `changed: true` re-ask is the partial merge whose UPDATE landed — §11.5).
 		const again = await t.api.zones.view.resolve({ view: "qc", resolutions: { "mg.example.": { replace: "qc2" } }, conflicts: [choiceOf(first.conflicts[0], "merge")] });
-		expect(again.status).toBe("conflicts");
-		expect(again.conflicts[0].changed).toBe(true);
+		expect(again.status).toBe("resolved");
+		const after = (await rows("rrset")).filter((row) => row.zone === "mg.example." && row.name === "www.mg.example.");
+		expect(after).toHaveLength(1);
+		expect(after[0].view).toBe("qc2");
+		expect(after[0].records.sort()).toEqual(["192.0.2.5", "192.0.2.6"]);
 	});
 
-	it("a partial keep (the conflict's delete stale, a move landed) converges on re-run with the same choices", async () => {
+	it("a partial keep (the conflict's delete landed, the move stale) converges on re-run", async () => {
 		await primary("kp.example.");
 		await rr("kp.example.", "www.kp.example.", A, "qd", [{ address: "192.0.2.5" }]);
 		await rr("kp.example.", "b.kp.example.", A, "qd", [{ address: "192.0.2.7" }]);
@@ -139,16 +143,22 @@ describe("view.resolve — transactions off: a partial run and its re-run (§11.
 		globalThis.__z1bOut = (plan) => {
 			for (const z of plan.zones) {
 				if (z.zone !== "kp.example.") continue;
-				const del = z.writes.find((w) => w.op === "delete" && w.id === first.conflicts[0].moved.id);
-				if (del) del.ifRevision = del.ifRevision + 3; // the keep's delete goes stale
+				const retag = z.writes.find((w) => w.op === "update");
+				if (retag) retag.ifRevision = retag.ifRevision + 3; // the move goes stale (a delete does not CAS —
+				// it lands as a tombstone regardless, so the partial state is: the conflict's moved row gone)
 			}
 			return plan;
 		};
 		const err = await t.api.zones.view.resolve({ view: "qd", resolutions: { "kp.example.": { replace: "qd2" } }, conflicts: [choiceOf(first.conflicts[0], "keep")] }).catch((e) => e);
 		globalThis.__z1bOut = null;
 		expect(err?.code).toBe("RESOLVE_STALE");
-		// The move (b's retag) landed; the conflict's rowVersions are unchanged, so a re-run with the same choices
-		// re-applies the keep and finishes.
+		const mid = (await rows("rrset")).filter((row) => row.zone === "kp.example." && row.view);
+		// The keep's delete landed (the conflict's moved row is gone — a delete does not CAS), so the tagged rows
+		// are the kept existing at qd2 and b still at qd: the move did not land.
+		expect(mid).toHaveLength(2);
+		expect(mid.map((row) => `${row.name}:${row.view}`).sort()).toEqual(["b.kp.example.:qd", "www.kp.example.:qd2"]);
+		// A re-run with the same choices: the conflict is gone (the moved row was deleted), b's move re-plans and
+		// finishes — the design's "after a partial keep, the retry finds the moved row gone and the conflict gone".
 		const again = await t.api.zones.view.resolve({ view: "qd", resolutions: { "kp.example.": { replace: "qd2" } }, conflicts: [choiceOf(first.conflicts[0], "keep")] });
 		expect(again.status).toBe("resolved");
 		const after = (await rows("rrset")).filter((row) => row.zone === "kp.example." && row.view);

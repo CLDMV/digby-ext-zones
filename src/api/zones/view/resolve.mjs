@@ -146,14 +146,15 @@ function assertBatch(res, chunk) {
 }
 
 /**
- * Assert a SINGLE apply (a choice's head, the zone update) landed: the store answered `applied`. A `review` or a
+ * Assert a SINGLE apply (a choice's head, the zone update) landed: the store answered one of the LANDED statuses —
+ * `applied` for an update, `tombstoned` for a delete, `noop` when the row was already gone. A `review` or a
  * `conflict` means the data changed after the preflight read — the leaf's catch turns it into RESOLVE_STALE (the
  * z1b r2 review's should-fix 10: the zone write's result is checked like a batch's, not trusted).
  * @param {object|null} res - the apply outcome
  * @param {object} item - the write that was applied
  */
 function assertLanded(res, item) {
-	if (!res || res.status !== "applied") {
+	if (!res || !["applied", "tombstoned", "noop"].includes(res.status)) {
 		throw answer(ZoneErrorCode.RESOLVE_STALE, `a write did not land (${res?.status ?? "no result"}) — re-run the dry run and review again`, { cause: res ?? item });
 	}
 }
