@@ -78,6 +78,16 @@ export function viewListOf(zoneRow) {
 	return null;
 }
 
+/** §11.3's `forward` for a zone whose list the plan does not touch: "a forward or stub zone's view list before
+ * and after (M6); null when it doesn't name the view" — a forward or stub zone is referenced ONLY through its
+ * list, so a planned one always names the view: before and after are the unchanged list (nothing planned changes
+ * it). A primary zone has no list and stays null. (The "it" is read as the LIST; the shape is under design review
+ * for this reading — flagged in the z1b r2 round's report.) */
+function unchangedForwardOf(zoneRow) {
+	const list = viewListOf(zoneRow);
+	return Array.isArray(list) ? { before: [...list], after: [...list] } : null;
+}
+
 /** Does the zone reference `view`: an rrset tagged with it, or a list entry? (`*` is not a name.) */
 function referencesOf(zoneRow, rrsetRows, view) {
 	if (rrsetRows.some((row) => row?.zone === zoneRow.key && row?.view === view)) return true;
@@ -147,7 +157,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		if (given && entry === null) {
 			// A malformed entry: the zone is planned with no action and the refusal reported (thrown on the real run).
 			// The zone's rrsets count is its TAGGED count, not zero (the z1b r2 review's nit).
-			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: null, conflicts: [], refusals: [{ code: ZoneErrorCode.BAD_RESOLUTION, message: `the resolution for zone "${zoneName}" is neither { replace: <view name> } nor { drop: true }` }], writes: [], zoneWrite: null });
+			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: unchangedForwardOf(zoneRow), conflicts: [], refusals: [{ code: ZoneErrorCode.BAD_RESOLUTION, message: `the resolution for zone "${zoneName}" is neither { replace: <view name> } nor { drop: true }` }], writes: [], zoneWrite: null });
 			continue;
 		}
 		if (!referenced) {
@@ -159,7 +169,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			// `action: null` — the §11.3 shape's zones entry (kind, rrsets, forward) so the dialog has something
 			// to show for every zone (the z1b r2 review's should-fix 1).
 			missing.push(zoneName);
-			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: null, conflicts: [], refusals: [], writes: [], zoneWrite: null });
+			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: unchangedForwardOf(zoneRow), conflicts: [], refusals: [], writes: [], zoneWrite: null });
 			continue;
 		}
 
