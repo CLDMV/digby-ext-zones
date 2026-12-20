@@ -1,12 +1,13 @@
 /**
+ *
  *	@Project: @cldmv/digby-ext-zones
- *	@Filename: /tests/compose-no-wire.test.vitest.mjs
- *	@Date: 2026-11-28T00:00:00-08:00
+ *	@Filename: tests/compose-no-wire.test.vitest.mjs
+ *	@Date: 2026-11-28T02:23:11-08:00 (1795861391)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T00:00:00-08:00
+ *	@Last modified time: 2026-12-20T15:09:50-08:00 (1797808190)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *

@@ -1,12 +1,13 @@
 /**
+ *
  *	@Project: @cldmv/digby-ext-zones
- *	@Filename: /tests/helpers/fake-wire.mjs
- *	@Date: 2026-11-25T00:00:00-08:00
+ *	@Filename: tests/helpers/fake-wire.mjs
+ *	@Date: 2026-11-25T14:19:51-08:00 (1795645191)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-25T00:00:00-08:00
+ *	@Last modified time: 2026-12-20T15:09:51-08:00 (1797808191)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *

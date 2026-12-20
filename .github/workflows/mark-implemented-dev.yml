@@ -1,15 +1,16 @@
 #
 #	@Project: @cldmv/digby-ext-zones
-#	@Filename: /.github/workflows/mark-implemented-dev.yml
+#	@Filename: .github/workflows/mark-implemented-dev.yml
 #	@Date: 2026-12-06T18:57:25-08:00 (1796612245)
 #	@Author: Nate Corcoran <CLDMV>
 #	@Email: <Shinrai@users.noreply.github.com>
 #	-----
 #	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
-#	@Last modified time: 2026-12-06T18:57:25-08:00 (1796612245)
+#	@Last modified time: 2026-12-20T15:09:43-08:00 (1797808183)
 #	-----
 #	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
+
 # Individual repo: .github/workflows/mark-implemented-dev.yml
 #
 # Dev-trunk repos only: moves every open issue a push to `dev` resolves to
@@ -23,6 +24,7 @@
 # range excludes everything already on the default branch or on `next`, so
 # promoting dev → next never re-marks, and an issue already at
 # `status: implemented` (or verified) is never downgraded.
+
 name: 🏷️ Mark Implemented on Dev
 
 on:

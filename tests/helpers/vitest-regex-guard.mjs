@@ -1,12 +1,13 @@
 /**
+ *
  *	@Project: @cldmv/digby-ext-zones
- *	@Filename: /tests/helpers/vitest-regex-guard.mjs
- *	@Date: 2026-11-30T00:00:00-08:00
+ *	@Filename: tests/helpers/vitest-regex-guard.mjs
+ *	@Date: 2026-11-30T08:05:53-08:00 (1796054753)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-30T00:00:00-08:00
+ *	@Last modified time: 2026-12-20T15:09:51-08:00 (1797808191)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *

@@ -1,12 +1,13 @@
 /**
+ *
  *	@Project: @cldmv/digby-ext-zones
- *	@Filename: /src/lib/private.mjs
- *	@Date: 2026-12-01T00:00:00-08:00
+ *	@Filename: src/lib/private.mjs
+ *	@Date: 2026-12-01T02:19:06-08:00 (1796120346)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-01T00:00:00-08:00
+ *	@Last modified time: 2026-12-20T15:09:48-08:00 (1797808188)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *

@@ -27,11 +27,14 @@
 		"coverage": "node tests/run-vitest.mjs --coverage-quiet",
 		"ci:coverage": "npm run coverage",
 		"generate": "rummage generate",
-		"generate:check": "rummage check"
+		"generate:check": "rummage check",
+		"fix:headers": "fix-headers --config .configs/fix-headers.json"
 	},
 	"dependencies": { "@cldmv/digby-ext-wire": "workspace:*" },
 	"peerDependencies": { "@cldmv/rummage": "^0.1.0" },
 	"devDependencies": {
+		"@cldmv/configs": "^1.8.0",
+		"@cldmv/fix-headers": "^2.7.1",
 		"@cldmv/rummage": "workspace:*",
 		"@cldmv/rummage-ext-store-driver-sqlite": "workspace:*",
 		"@cldmv/vitest-runner": "^2.2.2",
