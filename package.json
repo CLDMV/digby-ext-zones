@@ -34,7 +34,7 @@
 	"peerDependencies": { "@cldmv/rummage": "^0.1.0" },
 	"devDependencies": {
 		"@cldmv/configs": "^1.8.0",
-		"@cldmv/fix-headers": "^2.7.1",
+		"@cldmv/fix-headers": "^2.8.0",
 		"@cldmv/rummage": "workspace:*",
 		"@cldmv/rummage-ext-store-driver-sqlite": "workspace:*",
 		"@cldmv/vitest-runner": "^2.2.3",
