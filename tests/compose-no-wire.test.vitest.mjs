@@ -53,5 +53,6 @@ describe("a host composed WITHOUT wire fails activate's mount-time check (CLDMV/
 		} finally {
 			rmSync(fixture, { recursive: true, force: true });
 		}
-	});
+		// The full rummage host boot runs 19–40 s on a quiet runner and longer under load; the 30 s config cap is too tight here (CLDMV/digby#67).
+	}, 180_000);
 });
