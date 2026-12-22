@@ -84,7 +84,7 @@ const EXAMPLE_RRSETS = [
 	rr("www.example.com.", TYPE.A, [{ address: "192.0.2.1" }, { address: "192.0.2.11" }], { ttl: 300 }),
 	rr("example.com.", TYPE.MX, [
 		{ preference: 10, exchange: "mail.example.com." },
-		{ preference: 20, exchange: "mail.cldmv.net." }
+		{ preference: 20, exchange: "mail.example.com." }
 	]),
 	rr("mail.example.com.", TYPE.A, [{ address: "192.0.2.25" }], { comment: "the mail host" }),
 	rr("mail.example.com.", TYPE.TXT, [{ strings: [enc("v=spf1 mx -all")] }]),
@@ -96,18 +96,18 @@ const EXAMPLE_RRSETS = [
 	rr("ns1.lab.example.com.", TYPE.A, [{ address: "192.0.2.20" }]),
 	rr("*.dev.example.com.", TYPE.A, [{ address: "192.0.2.40" }]),
 	rr("10.2.0.192.in-addr.arpa.", TYPE.PTR, [{ target: "ns1.example.com." }]),
-	rr("10.11.168.192.in-addr.arpa.", TYPE.PTR, [{ target: "mail.cldmv.net." }])
+	rr("10.11.0.10.in-addr.arpa.", TYPE.PTR, [{ target: "mail.example.com." }])
 ];
 
 const QUACK_ZONE = {
-	name: "quack.shellback.net.",
+	name: "quack.example.net.",
 	kind: "primary",
-	soa: { mname: "ns.quack.shellback.net.", rname: "hostmaster.quack.shellback.net.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 300 },
+	soa: { mname: "ns.quack.example.net.", rname: "hostmaster.quack.example.net.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 300 },
 	defaultTtl: 300
 };
 
 const QUACK_RRSETS = [
-	rr("quack.shellback.net.", TYPE.NS, [{ target: "ns.quack.shellback.net." }], { zone: "quack.shellback.net.", ttl: 300 })
+	rr("quack.example.net.", TYPE.NS, [{ target: "ns.quack.example.net." }], { zone: "quack.example.net.", ttl: 300 })
 ];
 
 /**
@@ -190,7 +190,7 @@ describe("exportZone → parseZoneFile round-trips", () => {
 		expect(back.rrsets).toEqual(EXAMPLE_RRSETS);
 	});
 
-	it("reproduces the empty quack.shellback.net (SOA and NS only)", () => {
+	it("reproduces the empty quack.example.net (SOA and NS only)", () => {
 		const back = parseZoneFile(exportZone(QUACK_ZONE, QUACK_RRSETS));
 		expect(back.zone).toEqual(QUACK_ZONE);
 		expect(back.rrsets).toEqual(QUACK_RRSETS);
@@ -236,9 +236,9 @@ describe("minimal-faithful forms", () => {
 		const text = exportZone(QUACK_ZONE, QUACK_RRSETS);
 		expect(text.includes("$TTL")).toBe(false);
 		const lines = text.split("\n");
-		expect(lines[0]).toBe("$ORIGIN quack.shellback.net.");
-		expect(lines[1]).toBe("@ 300 SOA ns.quack.shellback.net. hostmaster.quack.shellback.net. 1 7200 900 1209600 300");
-		expect(lines[2]).toBe("@ NS ns.quack.shellback.net.");
+		expect(lines[0]).toBe("$ORIGIN quack.example.net.");
+		expect(lines[1]).toBe("@ 300 SOA ns.quack.example.net. hostmaster.quack.example.net. 1 7200 900 1209600 300");
+		expect(lines[2]).toBe("@ NS ns.quack.example.net.");
 		const back = parseZoneFile(text);
 		expect(back.zone).toEqual(QUACK_ZONE);
 		expect(back.rrsets).toEqual(QUACK_RRSETS);

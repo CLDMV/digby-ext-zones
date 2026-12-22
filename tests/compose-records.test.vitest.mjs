@@ -365,8 +365,8 @@ describe("the zone/rrset store over the composed host (CLDMV/digby#55)", () => {
 	});
 	it("the slice-1 forward zones compile to forwarding snapshots, served as kind forward (the Q4 decision)", async () => {
 		await t.api.zones.record.set({ name: "localdomain.", kind: "forward", forward: { to: ["10.0.0.1"] } });
-		await t.api.zones.record.set({ name: "tail935f4f.ts.net.", kind: "forward", forward: { to: ["100.100.100.100"] } });
-		for (const name of ["localdomain.", "tail935f4f.ts.net."]) {
+		await t.api.zones.record.set({ name: "example.ts.net.", kind: "forward", forward: { to: ["100.100.100.100"] } });
+		for (const name of ["localdomain.", "example.ts.net."]) {
 			const zone = await t.api.zones.get(name);
 			expect(zone.kind).toBe("forward");
 			const snap = await t.api.zones.compile({ name, kind: "forward", forward: zone.forward }, [], null, {});

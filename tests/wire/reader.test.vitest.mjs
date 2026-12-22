@@ -185,47 +185,47 @@ describe("grouping into rrsets", () => {
 	});
 });
 
-describe("the homelab.cldmv.net fixture", () => {
+describe("the lan.example.com fixture", () => {
 	const HOMELAB = [
-		"$ORIGIN homelab.cldmv.net.",
+		"$ORIGIN lan.example.com.",
 		"$TTL 3600",
-		"@ IN SOA ns1 admin.cldmv.net. (",
+		"@ IN SOA ns1 admin.example.com. (",
 		"    2026112201 ; serial",
 		"    7200       ; refresh",
 		"    900        ; retry",
 		"    1209600    ; expire",
 		"    86400 )    ; minimum",
 		"    IN NS ns1              ; the primary",
-		"    IN NS ns2.cldmv.net.",
-		"ns1  A   192.168.10.2",
-		"ns2  A   192.168.10.3",
-		"@     A   192.168.10.1",
+		"    IN NS ns2.example.com.",
+		"ns1  A   10.0.10.2",
+		"ns2  A   10.0.10.3",
+		"@     A   10.0.10.1",
 		"\t    AAAA fd00:10::1",
-		"www   300 A 192.168.10.1",
-		"www   300 A 192.168.10.11",
+		"www   300 A 10.0.10.1",
+		"www   300 A 10.0.10.11",
 		"@     MX 10 mail",
-		"@     MX 20 mail.cldmv.net.",
-		"mail  A 192.168.10.25 ; the mail host",
+		"@     MX 20 mail.example.com.",
+		"mail  A 10.0.10.25 ; the mail host",
 		"mail  TXT \"v=spf1 mx -all\"",
-		"_dmarc TXT \"v=DMARC1\\; p=none\" \"rua=mailto:dmarc@cldmv.net\"",
-		"gw    30m A 192.168.10.254",
-		"router\\.point A 192.168.10.9",
+		"_dmarc TXT \"v=DMARC1\\; p=none\" \"rua=mailto:dmarc@example.com\"",
+		"gw    30m A 10.0.10.254",
+		"router\\.point A 10.0.10.9",
 		"helper CNAME www",
 		"lab   NS  ns1.lab",
-		"ns1.lab A 192.168.10.20",
-		"*.dev A   192.168.10.40",
-		"10.10.168.192.in-addr.arpa. PTR ns1",
-		"10.11.168.192.in-addr.arpa. PTR mail.cldmv.net.",
+		"ns1.lab A 10.0.10.20",
+		"*.dev A   10.0.10.40",
+		"10.10.0.10.in-addr.arpa. PTR ns1",
+		"10.11.0.10.in-addr.arpa. PTR mail.example.com.",
 	].join("\n");
 
 	it("parses the zone value", () => {
 		const { zone } = parseZoneFile(HOMELAB);
 		expect(zone).toEqual({
-			name: "homelab.cldmv.net.",
+			name: "lan.example.com.",
 			kind: "primary",
 			soa: {
-				mname: "ns1.homelab.cldmv.net.",
-				rname: "admin.cldmv.net.",
+				mname: "ns1.lan.example.com.",
+				rname: "admin.example.com.",
 				serial: 2026112201,
 				refresh: 7200,
 				retry: 900,
@@ -240,48 +240,48 @@ describe("the homelab.cldmv.net fixture", () => {
 		const { rrsets } = parseZoneFile(HOMELAB);
 		expect(rrsets).toEqual([
 			{
-				zone: "homelab.cldmv.net.",
-				name: "homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "lan.example.com.",
 				type: TYPE.NS,
 				view: null,
 				ttl: 3600,
-				records: [{ target: "ns1.homelab.cldmv.net." }, { target: "ns2.cldmv.net." }],
+				records: [{ target: "ns1.lan.example.com." }, { target: "ns2.example.com." }],
 				comment: "the primary",
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "ns1.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "ns1.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.2" }],
+				records: [{ address: "10.0.10.2" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "ns2.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "ns2.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.3" }],
+				records: [{ address: "10.0.10.3" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.1" }],
+				records: [{ address: "10.0.10.1" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "lan.example.com.",
 				type: TYPE.AAAA,
 				view: null,
 				ttl: 3600,
@@ -290,41 +290,41 @@ describe("the homelab.cldmv.net fixture", () => {
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "www.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "www.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 300,
-				records: [{ address: "192.168.10.1" }, { address: "192.168.10.11" }],
+				records: [{ address: "10.0.10.1" }, { address: "10.0.10.11" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "lan.example.com.",
 				type: TYPE.MX,
 				view: null,
 				ttl: 3600,
 				records: [
-					{ preference: 10, exchange: "mail.homelab.cldmv.net." },
-					{ preference: 20, exchange: "mail.cldmv.net." }
+					{ preference: 10, exchange: "mail.lan.example.com." },
+					{ preference: 20, exchange: "mail.example.com." }
 				],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "mail.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "mail.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.25" }],
+				records: [{ address: "10.0.10.25" }],
 				comment: "the mail host",
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "mail.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "mail.lan.example.com.",
 				type: TYPE.TXT,
 				view: null,
 				ttl: 3600,
@@ -333,92 +333,92 @@ describe("the homelab.cldmv.net fixture", () => {
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "_dmarc.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "_dmarc.lan.example.com.",
 				type: TYPE.TXT,
 				view: null,
 				ttl: 3600,
-				records: [{ strings: [enc("v=DMARC1; p=none"), enc("rua=mailto:dmarc@cldmv.net")] }],
+				records: [{ strings: [enc("v=DMARC1; p=none"), enc("rua=mailto:dmarc@example.com")] }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "gw.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "gw.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 1800, // 30m
-				records: [{ address: "192.168.10.254" }],
+				records: [{ address: "10.0.10.254" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "router\\.point.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "router\\.point.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.9" }],
+				records: [{ address: "10.0.10.9" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "helper.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "helper.lan.example.com.",
 				type: TYPE.CNAME,
 				view: null,
 				ttl: 3600,
-				records: [{ target: "www.homelab.cldmv.net." }],
+				records: [{ target: "www.lan.example.com." }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "lab.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "lab.lan.example.com.",
 				type: TYPE.NS,
 				view: null,
 				ttl: 3600,
-				records: [{ target: "ns1.lab.homelab.cldmv.net." }],
+				records: [{ target: "ns1.lab.lan.example.com." }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "ns1.lab.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "ns1.lab.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.20" }],
+				records: [{ address: "10.0.10.20" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "*.dev.homelab.cldmv.net.",
+				zone: "lan.example.com.",
+				name: "*.dev.lan.example.com.",
 				type: TYPE.A,
 				view: null,
 				ttl: 3600,
-				records: [{ address: "192.168.10.40" }],
+				records: [{ address: "10.0.10.40" }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "10.10.168.192.in-addr.arpa.",
+				zone: "lan.example.com.",
+				name: "10.10.0.10.in-addr.arpa.",
 				type: TYPE.PTR,
 				view: null,
 				ttl: 3600,
-				records: [{ target: "ns1.homelab.cldmv.net." }],
+				records: [{ target: "ns1.lan.example.com." }],
 				comment: null,
 				source: "manual"
 			},
 			{
-				zone: "homelab.cldmv.net.",
-				name: "10.11.168.192.in-addr.arpa.",
+				zone: "lan.example.com.",
+				name: "10.11.0.10.in-addr.arpa.",
 				type: TYPE.PTR,
 				view: null,
 				ttl: 3600,
-				records: [{ target: "mail.cldmv.net." }],
+				records: [{ target: "mail.example.com." }],
 				comment: null,
 				source: "manual"
 			}
@@ -426,22 +426,22 @@ describe("the homelab.cldmv.net fixture", () => {
 	});
 });
 
-describe("the quack.shellback.net fixture", () => {
+describe("the quack.example.net fixture", () => {
 	const QUACK = [
-		"$ORIGIN quack.shellback.net.",
+		"$ORIGIN quack.example.net.",
 		"$TTL 300",
-		"@ SOA ns.quack.shellback.net. hostmaster.quack.shellback.net. 1 7200 900 1209600 300",
-		"@ NS ns.quack.shellback.net."
+		"@ SOA ns.quack.example.net. hostmaster.quack.example.net. 1 7200 900 1209600 300",
+		"@ NS ns.quack.example.net."
 	].join("\n");
 
 	it("parses the empty zone: SOA and NS only", () => {
 		const { zone, rrsets } = parseZoneFile(QUACK);
 		expect(zone).toEqual({
-			name: "quack.shellback.net.",
+			name: "quack.example.net.",
 			kind: "primary",
 			soa: {
-				mname: "ns.quack.shellback.net.",
-				rname: "hostmaster.quack.shellback.net.",
+				mname: "ns.quack.example.net.",
+				rname: "hostmaster.quack.example.net.",
 				serial: 1,
 				refresh: 7200,
 				retry: 900,
@@ -452,12 +452,12 @@ describe("the quack.shellback.net fixture", () => {
 		});
 		expect(rrsets).toEqual([
 			{
-				zone: "quack.shellback.net.",
-				name: "quack.shellback.net.",
+				zone: "quack.example.net.",
+				name: "quack.example.net.",
 				type: TYPE.NS,
 				view: null,
 				ttl: 300,
-				records: [{ target: "ns.quack.shellback.net." }],
+				records: [{ target: "ns.quack.example.net." }],
 				comment: null,
 				source: "manual"
 			}
