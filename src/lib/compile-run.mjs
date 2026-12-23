@@ -318,15 +318,6 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 					break;
 				}
 				const snap = compileZone(value, mine, previous, { ...options, privateTable });
-				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
-				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
-				// (the in-memory previous is gone; the persisted stub carries none).
-				if (snap.visibility) {
-					const before = previous && typeof previous === "object" ? (previous.visibility?.effective ?? null) : null;
-					if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
-					else if (before !== snap.visibility.effective)
-						log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
-				}
 				// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled
 				// zone's content is the empty one). A snapshot that carries no serial changes only by its fingerprint,
 				// and its write carries none either — the pass never writes a serial for one.
@@ -360,6 +351,15 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 							{ zone: zone.name }
 						);
 					}
+				}
+				// THE VISIBILITY LOG (§10.5), after the write has landed (a conflict restart repeats the compile, and the line must not be written twice): each change of effective visibility, with its reason, against the in-memory
+				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
+				// (the in-memory previous is gone; the persisted stub carries none).
+				if (snap.visibility) {
+					const before = previous && typeof previous === "object" ? (previous.visibility?.effective ?? null) : null;
+					if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
+					else if (before !== snap.visibility.effective)
+						log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
 				}
 				// The snapshot is recorded only after the write succeeded (the r2 review's S6): a serial write that did not
 				// land must not leave a snapshot ahead of the record.
@@ -473,6 +473,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	let tombstoned = 0;
 	let sweepRefused = 0;
 	let sweepFaulted = 0;
+	let sweepConflicted = 0;
 	for (const rr of orphans) {
 		try {
 			// The tombstone carries the revision and the row as this pass read them (CLDMV/digby#84), the way the serial write
@@ -491,7 +492,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		} catch (err) {
 			if (isConflict(err)) {
 				// The conflict restart again: the repeated handler sweeps again.
-				sweepFaulted++;
+				sweepConflicted++;
 				results.push({ zone: rr.zone, ok: false, fault: true, conflict: true, error: err, message: err?.message ?? String(err) });
 				continue;
 			}
@@ -513,7 +514,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	}
 	// The log says what actually happened (the r5 review's N2): only the tombstones that LANDED are counted as
 	// tombstoned; refusals and faults are named, not quietly folded into the count.
-	if (orphans.length > 0) {
+	if (orphans.length - sweepConflicted > 0) {
 		const parts = [`${tombstoned} orphaned rrset record${tombstoned === 1 ? "" : "s"} tombstoned`];
 		if (sweepRefused > 0) parts.push(`${sweepRefused} refused`);
 		if (sweepFaulted > 0) parts.push(`${sweepFaulted} faulted`);
