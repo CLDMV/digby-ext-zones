@@ -82,7 +82,8 @@ function store(zones, rrsets) {
 		zoneReads: 0,
 		failSecondZoneRead: false,
 		query: async (type) => {
-			if (type === "zone" && ++s.zoneReads === 2 && s.failSecondZoneRead) throw new Error("the store is down");
+			if (type === "zone" && ++s.zoneReads === 2 && s.failSecondZoneRead)
+				throw s.failSecondZoneRead === true ? new Error("the store is down") : s.failSecondZoneRead;
 			return (type === "zone" ? s.zones : s.rrsets).map((row) => ({ ...row }));
 		},
 		apply: async (mutation) => {
@@ -237,6 +238,27 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 			() => undefined
 		);
 		expect(heldNow()).toHaveLength(1);
+	});
+
+	it("DUE pass: the second zone read refused after a conflict (wrapped) is a conflict: no line, the hold stays; the ordinary pass logs it as on dev", async () => {
+		const wrapped = () =>
+			Object.assign(new Error("Failed query: select"), {
+				cause: Object.assign(new Error("the action read data that changed before its first write; it restarts"), {
+					code: "action-conflict"
+				})
+			});
+		for (const due of [true, false]) {
+			clearSnapshots();
+			const s = store([], []);
+			s.failSecondZoneRead = wrapped();
+			hold(1, Z);
+			const lines = [];
+			const results = await pass(s, { due, log: (line) => lines.push(line) });
+			expect(results).toEqual([expect.objectContaining({ ok: false, fault: true })]);
+			expect(isConflict(results[0].error)).toBe(true);
+			expect(lines.filter((line) => /could not read the zone list again/.test(line))).toHaveLength(due ? 0 : 1);
+			expect(heldNow()).toHaveLength(1);
+		}
 	});
 
 	it("DUE pass: a conflict restart at the zone's write is no fault: reported as a conflict, no line, no marks, the hold stays", async () => {
