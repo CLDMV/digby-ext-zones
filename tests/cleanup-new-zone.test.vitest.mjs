@@ -51,7 +51,7 @@ const zoneRow = (id, name, over = {}) => ({ id, rowVersion: 1, name, kind: "prim
 const rrsetRow = (id, zone, name, type, records) => ({ id, rowVersion: 1, zone, name, type, view: null, ttl: null, records, comment: null, source: "manual" });
 /** The stored rows of a zone with an apex NS and one host, the way the store holds them (presentation strings). */
 const rowsOf = (zone, prefix) => [
-	rrsetRow(`${prefix}1`, zone, zone, NS, [`ns1.${zone}`]),
+	rrsetRow(`${prefix}1`, zone, zone, NS, ["ns1.example.net."]),
 	rrsetRow(`${prefix}2`, zone, `gw.${zone}`, A, ["10.0.10.5"])
 ];
 
@@ -61,7 +61,7 @@ const rowsOf = (zone, prefix) => [
  * hands out the rows as they are when the read is made, so a save made during the hold shows only in later reads.
  */
 function gatedStore({ zones = [], rrsets = [] } = {}) {
-	const s = { zones, rrsets, reads: [], applied: [], deleted: [], gate: null };
+	const s = { zones, rrsets, reads: [], applied: [], deleted: [], lines: [], gate: null, failZoneRead: 0, zoneReads: 0 };
 	const pause = async (point) => {
 		const g = s.gate;
 		if (!g || g.point !== point || g.used) return;
@@ -73,7 +73,11 @@ function gatedStore({ zones = [], rrsets = [] } = {}) {
 	s.query = async (type) => {
 		s.reads.push(`query ${type}`);
 		const rows = (type === "zone" ? s.zones : s.rrsets).map((r) => ({ ...r }));
-		if (type === "zone") await pause("zone");
+		if (type === "zone") {
+			// The nth zone read (counted from 1) fails when the test asks for it.
+			if (++s.zoneReads === s.failZoneRead) throw new Error("the zone store is unavailable");
+			await pause("zone");
+		}
 		return rows;
 	};
 	s.find = async (type, filter) => {
@@ -86,8 +90,14 @@ function gatedStore({ zones = [], rrsets = [] } = {}) {
 		return [];
 	};
 	s.apply = async (mutation) => {
+		if (mutation.recordType === "rrset" && mutation.op === "delete") await pause("delete");
 		s.applied.push(mutation);
 		if (mutation.recordType === "rrset" && mutation.op === "delete") {
+			const row = s.rrsets.find((r) => r.id === mutation.id);
+			// The store's own answer for a write based on a revision the record has left (rummage's `conflict` answer).
+			if (row && Number.isInteger(mutation.ifRevision) && row.rowVersion !== mutation.ifRevision) {
+				throw Object.assign(new Error("This record changed after the change was made"), { answer: true, code: "conflict" });
+			}
 			s.deleted.push(mutation.id);
 			s.rrsets = s.rrsets.filter((r) => r.id !== mutation.id);
 			return { status: "tombstoned", record: null };
@@ -106,7 +116,7 @@ function gatedStore({ zones = [], rrsets = [] } = {}) {
 }
 
 const passOver = (s, extra = {}) =>
-	compileAll({ query: s.query, find: s.find, apply: s.apply, readSetting: s.readSetting, options: { now: NOW }, snapshots: new Map(), log: () => {}, ...extra });
+	compileAll({ query: s.query, find: s.find, apply: s.apply, readSetting: s.readSetting, options: { now: NOW }, snapshots: new Map(), log: (line) => s.lines.push(line), ...extra });
 
 /**
  * Hold a pass at `point`, save the new zone with its records, check the setup, let the pass go on and answer its
@@ -118,17 +128,22 @@ const passOver = (s, extra = {}) =>
 async function saveWhileHeld(s, point, extra = {}) {
 	const gate = s.hold(point);
 	const run = passOver(s, extra);
-	// The pass is held, not finished: the gate was reached before the pass ended.
-	expect(await Promise.race([gate.reached.promise.then(() => "held"), run.then(() => "finished", () => "failed")])).toBe("held");
-	// It is held at the named read: the reads made so far are exactly the ones before it, the records read has not started.
-	expect(s.reads).toEqual(point === "zone" ? ["query zone"] : ["query zone", "setting privateRanges"]);
-	// The save, finished before the pass goes on.
-	s.zones.push(zoneRow("zn", NEW));
-	s.rrsets.push(...rowsOf(NEW, "n"));
-	// The records exist at this moment, nothing has been deleted, and the pass is still waiting.
-	expect(s.idsOf(NEW)).toEqual(["n1", "n2"]);
-	expect(s.deleted).toEqual([]);
-	gate.go.resolve();
+	try {
+		// The pass is held, not finished: the gate was reached before the pass ended.
+		expect(await Promise.race([gate.reached.promise.then(() => "held"), run.then(() => "finished", () => "failed")])).toBe("held");
+		// It is held at the named read: the reads made so far are exactly the ones before it, the records read has not started.
+		expect(s.reads).toEqual(point === "zone" ? ["query zone"] : ["query zone", "setting privateRanges"]);
+		// The save, finished before the pass goes on.
+		s.zones.push(zoneRow("zn", NEW));
+		s.rrsets.push(...rowsOf(NEW, "n"));
+		// The records exist at this moment, nothing has been deleted, and the pass is still waiting.
+		expect(s.idsOf(NEW)).toEqual(["n1", "n2"]);
+		expect(s.deleted).toEqual([]);
+		gate.go.resolve();
+	} finally {
+		// A failing check above must not leave the pass held: the queue is shared by every row of the file.
+		gate.go.resolve();
+	}
 	return run;
 }
 
@@ -148,9 +163,9 @@ describe("part 1 — the pass over a store with a gate (CLDMV/digby#84)", () => 
 		it(`RED — a pass that covers only the new zone (zones: [it]), held after ${after}: its records stay`, async () => {
 			const s = fresh();
 			await saveWhileHeld(s, point, { zones: [NEW] });
-			// The keyed read ran for the zone the pass was asked for.
-			expect(s.reads.at(-1)).toBe(`find rrset ${NEW}`);
 			expect({ kept: s.idsOf(NEW), deleted: s.deleted }).toEqual({ kept: ["n1", "n2"], deleted: [] });
+			// The keyed read ran for the zone the pass was asked for.
+			expect(s.reads).toContain(`find rrset ${NEW}`);
 		});
 	}
 
@@ -184,6 +199,159 @@ describe("part 1 — the pass over a store with a gate (CLDMV/digby#84)", () => 
 	});
 });
 
+/**
+ * Hold a pass at `point`, check that it is held there (the reads made so far are `reads`), run `during`, let the pass go
+ * on and answer its result.
+ */
+async function heldPass(s, point, reads, during, extra = {}) {
+	const gate = s.hold(point);
+	const run = passOver(s, extra);
+	try {
+		expect(await Promise.race([gate.reached.promise.then(() => "held"), run.then(() => "finished", () => "failed")])).toBe("held");
+		// The reads made when the pass is held; a read after them (the second zone read, when a pass has one) is not checked here.
+		expect(s.reads.slice(0, reads.length)).toEqual(reads);
+		await during();
+	} finally {
+		// A failing check above must not leave the pass held: the queue is shared by every row of the file.
+		gate.go.resolve();
+	}
+	return run;
+}
+const SETTING = "setting privateRanges";
+
+describe("part 1b — the clean-up reads the zone list again (CLDMV/digby#84)", () => {
+	const withLeftovers = () => gatedStore({ zones: [zoneRow("zo", OLD)], rrsets: [...rowsOf(OLD, "o"), ...rowsOf(GONE, "g")] });
+	const save = (s) => {
+		s.zones.push(zoneRow("zn", NEW));
+		s.rrsets.push(...rowsOf(NEW, "n"));
+		// The save finished: the records exist and nothing has been deleted yet.
+		expect(s.idsOf(NEW)).toEqual(["n1", "n2"]);
+		expect(s.deleted).toEqual([]);
+	};
+	const zoneReads = (s) => s.reads.filter((r) => r === "query zone").length;
+	const FULL = ["query zone", SETTING, "query rrset"];
+
+	it("a pass with nothing to clean up reads the zone list once", async () => {
+		const s = gatedStore({ zones: [zoneRow("zo", OLD)], rrsets: rowsOf(OLD, "o") });
+		await passOver(s);
+		expect(s.reads).toEqual(["query zone", SETTING, "query rrset"]);
+	});
+
+	it("RED — with left-overs the zone list is read again, and the second read starts after the records read", async () => {
+		const s = withLeftovers();
+		await passOver(s);
+		expect(s.reads).toEqual(["query zone", SETTING, "query rrset", "query zone"]);
+		expect(s.deleted.sort()).toEqual(["g1", "g2"]);
+	});
+
+	it("the zone saved with its records between the second zone read and the first delete: everything stays, the left-overs go", async () => {
+		const s = withLeftovers();
+		await heldPass(s, "delete", FULL, () => save(s));
+		expect({ kept: s.idsOf(NEW), left: s.idsOf(GONE), deleted: s.deleted.sort() }).toEqual({ kept: ["n1", "n2"], left: [], deleted: ["g1", "g2"] });
+	});
+
+	it("RED — a pass that covers the new zone and the removed one, held before the records read: the removed zone's records go, the new zone's stay", async () => {
+		const s = withLeftovers();
+		const out = await heldPass(s, "setting", ["query zone", SETTING], () => save(s), { zones: [NEW, GONE] });
+		// The keyed reads come first, the second zone read after them.
+		expect(s.reads.at(-1)).toBe("query zone");
+		expect(s.reads.filter((r) => r.startsWith("find rrset")).sort()).toEqual([`find rrset ${GONE}`, `find rrset ${NEW}`]);
+		expect(zoneReads(s)).toBe(2);
+		expect({ kept: s.idsOf(NEW), left: s.idsOf(GONE), deleted: s.deleted.sort() }).toEqual({ kept: ["n1", "n2"], left: [], deleted: ["g1", "g2"] });
+		expect(out.filter((r) => r.ok === false)).toEqual([]);
+	});
+
+	it("RED — the second zone read fails: nothing is deleted, the pass goes on, the zone is reported as a fault, and the next pass removes the left-overs", async () => {
+		const s = withLeftovers();
+		s.failZoneRead = 2;
+		const out = await passOver(s);
+		expect(s.deleted).toEqual([]);
+		expect(s.idsOf(GONE)).toEqual(["g1", "g2"]);
+		// The rest of the pass went on: the stored zone compiled.
+		expect(out.find((r) => r.zone === OLD)).toMatchObject({ ok: true });
+		// Reported like a store error of the sweep: a fault for the zone, which the tick keeps dirty.
+		expect(out.filter((r) => r.zone === GONE)).toEqual([expect.objectContaining({ ok: false, fault: true, message: "the zone store is unavailable" })]);
+		expect(s.lines.join("\n")).toMatch(/could not read the zone list again/);
+		// The next pass (the store is back) removes them.
+		await passOver(s);
+		expect({ left: s.idsOf(GONE), deleted: s.deleted.sort() }).toEqual({ left: [], deleted: ["g1", "g2"] });
+	});
+
+	it("RED — the second zone read fails after a zone was saved while the pass was held: nothing of either is deleted", async () => {
+		const s = withLeftovers();
+		s.failZoneRead = 2;
+		const out = await heldPass(s, "zone", ["query zone"], () => save(s));
+		expect({ kept: s.idsOf(NEW), left: s.idsOf(GONE), deleted: s.deleted }).toEqual({ kept: ["n1", "n2"], left: ["g1", "g2"], deleted: [] });
+		// Every zone that was up for the clean-up is reported, the new one included: it is retried too.
+		expect(out.filter((r) => r.fault).map((r) => r.zone).sort()).toEqual([GONE, NEW]);
+	});
+
+	it("RED — a pass that covers only some zones: the second zone read fails, nothing is deleted, the zone is reported as a fault", async () => {
+		const s = withLeftovers();
+		s.failZoneRead = 2;
+		const out = await passOver(s, { zones: [GONE] });
+		expect({ left: s.idsOf(GONE), deleted: s.deleted }).toEqual({ left: ["g1", "g2"], deleted: [] });
+		expect(out).toEqual([expect.objectContaining({ zone: GONE, ok: false, fault: true })]);
+	});
+
+	it("RED — a left-over record changed between the read and its delete is not deleted by this pass (conflict), the next pass looks at it again", async () => {
+		const s = withLeftovers();
+		const out = await heldPass(s, "delete", FULL, () => {
+			const row = s.rrsets.find((r) => r.id === "g1");
+			row.rowVersion = 2;
+			row.records = ["10.0.10.9"];
+		});
+		expect({ left: s.idsOf(GONE), deleted: s.deleted }).toEqual({ left: ["g1"], deleted: ["g2"] });
+		expect(out.filter((r) => r.zone === GONE)).toEqual([expect.objectContaining({ ok: false, fault: true })]);
+		// The delete carried the revision it read.
+		expect(s.applied.find((m) => m.id === "g1")).toMatchObject({ op: "delete", ifRevision: 1 });
+		await passOver(s);
+		expect({ left: s.idsOf(GONE), deleted: s.deleted.sort() }).toEqual({ left: [], deleted: ["g1", "g2"] });
+	});
+
+	it("a zone deleted between the reads: its records stay in this pass (its zone was in the list) and go in the next one", async () => {
+		const s = gatedStore({ zones: [zoneRow("zo", OLD), zoneRow("zg", GONE)], rrsets: [...rowsOf(OLD, "o"), ...rowsOf(GONE, "g")] });
+		await heldPass(s, "zone", ["query zone"], () => {
+			s.zones = s.zones.filter((z) => z.id !== "zg");
+		});
+		expect({ left: s.idsOf(GONE), deleted: s.deleted }).toEqual({ left: ["g1", "g2"], deleted: [] });
+		await passOver(s);
+		expect({ left: s.idsOf(GONE), deleted: s.deleted.sort() }).toEqual({ left: [], deleted: ["g1", "g2"] });
+	});
+
+	/** A snapshot store with the sweep's two hooks (`names`, `forget`), holding a snapshot for each name. */
+	const snapshotStore = (names) => {
+		const map = new Map(names.map((name) => [name, { serial: 1 }]));
+		return { map, get: (name) => map.get(name) ?? null, set: (name, snap) => map.set(name, snap), names: () => [...map.keys()], forget: (name) => map.delete(name) };
+	};
+
+	it("RED — a zone saved while the pass is held keeps the snapshot it has: it is stored by the time the snapshots are swept", async () => {
+		const s = withLeftovers();
+		const snapshots = snapshotStore([NEW]);
+		await heldPass(s, "zone", ["query zone"], () => save(s), { snapshots });
+		expect(snapshots.map.has(NEW)).toBe(true);
+	});
+
+	it("RED — the second zone read fails: a removed zone's snapshot stays, and goes in the next pass", async () => {
+		const s = withLeftovers();
+		const snapshots = snapshotStore([GONE]);
+		s.failZoneRead = 2;
+		await passOver(s, { snapshots });
+		expect(snapshots.map.has(GONE)).toBe(true);
+		await passOver(s, { snapshots });
+		expect({ snapshot: snapshots.map.has(GONE), deleted: s.deleted.sort() }).toEqual({ snapshot: false, deleted: ["g1", "g2"] });
+	});
+
+	it("RED — after the held pass the next pass brings the new zone out with all its records", async () => {
+		const s = withLeftovers();
+		await heldPass(s, "zone", ["query zone"], () => save(s));
+		// The held pass did not compile it (not in its list); the next one does — its save marked the zone dirty, the tick asks for it.
+		const next = await passOver(s, { zones: [NEW] });
+		expect(next).toEqual([expect.objectContaining({ zone: NEW, ok: true, changed: true })]);
+		expect({ kept: s.idsOf(NEW), serial: Number.isInteger(s.zones.find((z) => z.id === "zn").serial) }).toEqual({ kept: ["n1", "n2"], serial: true });
+	});
+});
+
 const req = createRequire(import.meta.url);
 const storeDir = path.join(path.dirname(req.resolve("@cldmv/rummage/package.json")), "packages", "rummage-ext-store");
 
@@ -199,7 +367,7 @@ afterAll(() => t?.close());
 /** A zone with its apex NS and one host, saved through the package's own leaves (the real record rules run). */
 async function saveZone(name) {
 	expect((await t.api.zones.record.set({ name, kind: "primary", soa: SOA, defaultTtl: 3600 })).status).toBe("applied");
-	expect((await t.api.zones.record.set({ zone: name, name, type: NS, records: [{ target: `ns1.${name}` }] })).status).toBe("applied");
+	expect((await t.api.zones.record.set({ zone: name, name, type: NS, records: [{ target: "ns1.example.net." }] })).status).toBe("applied");
 	expect((await t.api.zones.record.set({ zone: name, name: `gw.${name}`, type: A, records: [{ address: "10.0.10.5" }] })).status).toBe("applied");
 }
 /** The zone's stored rrsets as "name/type", sorted; null when the zone is not stored. */
@@ -212,7 +380,7 @@ const both = (name) => [`${name}/${NS}`, `gw.${name}/${A}`].sort();
 /**
  * Run `self.zones.recompile()` (a full pass on the real store), hold it once at the repository — right after the
  * `query` of the zone list resolved ("after zone"), or right before the `query` of the records starts ("before
- * rrset") — and call `during` while it is held. The store is the real one: the hold only delays what the pass sees.
+ * rrset"), or right before the first tombstone is written (`applyMutation` of a delete) — and call `during` while it is held. The store is the real one: the hold only delays what the pass sees.
  */
 async function recompileHeld(point, during) {
 	const token = {};
@@ -223,7 +391,7 @@ async function recompileHeld(point, during) {
 				const member = Reflect.get(target, key, target);
 				if (typeof member !== "function") return member;
 				return (...args) => {
-					const mine = !state.used && key === "query" && underTest.getStore() === token && args[0] === point.type;
+					const mine = !state.used && key === (point.method ?? "query") && underTest.getStore() === token && (point.when ? point.when(args) : args[0] === point.type);
 					if (!mine) return member.apply(target, args);
 					state.used = true;
 					if (point.before) {
@@ -281,6 +449,58 @@ describe("part 2 — a real recompile on the composed host and the real store (C
 		await t.api.zones.recompile();
 		expect((await t.api.zones.record.set({ name, kind: "primary", soa: SOA })).status).toBe("applied");
 		expect(await stored(name)).toEqual([]);
+	});
+
+	/** Fire the tick by name once its quiet window has passed, and wait for the zone's serial: the pass persisted it. */
+	const compileNow = async (name) => {
+		await new Promise((resolve) => setTimeout(resolve, 350));
+		await t.scheduler.run("digby-ext-zones.compile.changed");
+		for (let at = 0; at < 100; at++) {
+			if (Number.isInteger((await t.api.zones.get(name))?.serial)) return;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		throw new Error(`the compile pass did not persist a serial for ${name} in 5 s`);
+	};
+	const firstDelete = { method: "applyMutation", before: true, when: ([m]) => m?.op === "delete" && m?.recordType === "rrset" };
+
+	it("the zone saved with its records between the second zone read and the first delete: everything stays, the left-overs go", async () => {
+		const gone = "leftover.example.com.";
+		const name = "between.example.com.";
+		await saveZone(gone);
+		await t.api.zones.record.remove({ id: (await t.api.zones.get(gone)).id, type: "zone" });
+		const out = await recompileHeld(firstDelete, async () => {
+			await saveZone(name);
+			expect(await stored(name)).toEqual(both(name));
+		});
+		expect(out.error).toBeUndefined();
+		expect(await stored(name)).toEqual(both(name));
+		// The left-overs went: the re-create of the removed zone is accepted.
+		expect((await t.api.zones.record.set({ name: gone, kind: "primary", soa: SOA })).status).toBe("applied");
+		expect(await stored(gone)).toEqual([]);
+	});
+
+	it("RED — after the held pass the next pass compiles the new zone and brings it out with all its records", async () => {
+		const name = "next.example.com.";
+		const out = await recompileHeld({ type: "zone" }, () => saveZone(name));
+		expect(out.error).toBeUndefined();
+		// The held pass did not compile it (it was not in its list), and its records stand.
+		expect((await t.api.zones.get(name)).serial).toBeUndefined();
+		expect(await stored(name)).toEqual(both(name));
+		// The save marked the zone dirty; the tick's next pass compiles it and writes its serial.
+		await compileNow(name);
+		expect(await stored(name)).toEqual(both(name));
+	});
+
+	it("a zone removed between the reads: its records stay in this pass, the re-create is refused as it is today, and the next pass sweeps them", async () => {
+		const name = "dropped.example.com.";
+		await saveZone(name);
+		const out = await recompileHeld({ type: "zone" }, async () => {
+			await t.api.zones.record.remove({ id: (await t.api.zones.get(name)).id, type: "zone" });
+		});
+		expect(out.error).toBeUndefined();
+		await expect(t.api.zones.record.set({ name, kind: "primary", soa: SOA })).rejects.toMatchObject({ code: "ZONE_HAS_ORPHANS" });
+		await t.api.zones.recompile();
+		expect((await t.api.zones.record.set({ name, kind: "primary", soa: SOA })).status).toBe("applied");
 	});
 
 	it("CONTROL — a zone saved before the pass keeps its records", async () => {
