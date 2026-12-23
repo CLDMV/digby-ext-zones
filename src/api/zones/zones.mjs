@@ -83,7 +83,7 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
  * zones and changes nobody else's back-off. A due zone that still has a committed hold no pass has settled, because its pass had a
  * fault or rejected, is due again 5 s later.
  *
- * @param {{ run(zones?: string[]): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number, pending?(zone: string): boolean }} deps - `run`
+ * @param {{ run(zones?: string[], opts?: { due?: boolean }): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number, pending?(zone: string): boolean }} deps - `run`
  *   is the pass (its argument the dirty zones, absent for all); `readRow` reads the changed record (`records.get`, the
  *   tombstone included); `log` the failure line (default console.warn); `now` the clock (tests pin it); `pending` whether a
  *   zone (folded) has a committed hold no pass has settled (default: the lib state's)
@@ -124,6 +124,7 @@ export function compileTick({
 			: Array.isArray(outcome.value) && outcome.value.some((r) => r?.conflict === true || isConflict(r?.error));
 	/** The pass of the due zones, or null when none is ready; its promise answers `true` when the pass met a conflict restart. It touches neither the dirty zones nor the back-off, and a conflict puts everything back. */
 	const runDue = () => {
+		if (dueAt.size === 0) return null;
 		const t = now();
 		const ready = [...dueAt].filter(([, at]) => at <= t).map(([zone]) => zone);
 		if (ready.length === 0) return null;
