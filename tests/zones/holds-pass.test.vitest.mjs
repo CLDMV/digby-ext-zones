@@ -26,6 +26,7 @@ import { compileAll, enqueue, isConflict } from "../../src/lib/compile-run.mjs";
 import { TYPE } from "../../src/lib/codec.mjs";
 import { compileTick } from "../../src/api/zones/zones.mjs";
 import { foldKey } from "../../src/lib/compiler.mjs";
+import { createHolds } from "../../src/lib/holds.mjs";
 import { buildContainer, createPush } from "../../src/lib/push.mjs";
 import {
 	clearSnapshots,
@@ -421,7 +422,7 @@ describe("settled in the push (section 4.7, step 8; rows 9.25, 9.30)", () => {
 		expect(holdsKept()).toEqual([]);
 	});
 
-	it("a hold settled after the container was built is not named in that push and is not dropped by it", async () => {
+	it("a hold settled after the container was built is not named in that push, is not dropped by it, and is named by the next one", async () => {
 		hold(1, Z);
 		const sent = [];
 		const push = createPush({
@@ -429,9 +430,8 @@ describe("settled in the push (section 4.7, step 8; rows 9.25, 9.30)", () => {
 				sent.push(container.settled);
 				settleHolds([1]); // a pass settles the hold while the push is under way
 			},
-			container: () => buildContainer({ activation: "a", version: 1 }),
+			container: () => buildContainer({ activation: "a", version: sent.length + 1 }),
 			complete: () => true,
-			changes: () => 1,
 			enqueue: (job) => enqueue(job),
 			now: () => 0,
 			log: () => {}
@@ -441,6 +441,91 @@ describe("settled in the push (section 4.7, step 8; rows 9.25, 9.30)", () => {
 		await new Promise((resolve) => setImmediate(resolve));
 		expect(sent).toEqual([[]]);
 		expect(settledHolds()).toEqual([1]);
+		// The real change counter: the settle after the container was built is a change the first push didn't carry, so the next run sends again.
+		push.run();
+		await expect.poll(() => sent.length).toBe(2);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(sent).toEqual([[], [1]]);
+		expect(settledHolds()).toEqual([]);
+		expect(holdsKept()).toEqual([]);
+	});
+});
+
+describe("holds that outlive their save's activation or its unclear answer (section 4.7, steps 1, 5 to 8)", () => {
+	/** The holds of one activation over stand-ins for the server's leaves and the host's callbacks. */
+	const holdsOf = ({ hold = async () => {}, release = async () => {} } = {}) => {
+		const s = { commits: [], rollbacks: [], due: [], logs: [] };
+		s.made = createHolds({
+			activation: "act-1",
+			hold,
+			release,
+			afterCommit: (fn) => (s.commits.push(fn), true),
+			onRollback: (fn) => (s.rollbacks.push(fn), true),
+			due: (name) => s.due.push(name),
+			readSetting: async () => [],
+			now: () => 0,
+			log: (message) => s.logs.push(message)
+		});
+		/** The save that turns the zone private, as the zone leaf's `validate` hands it over. */
+		s.save = () => s.made.zoneWrite({ mutation: { op: "update" }, current: zone("z1", Z), fields: { visibility: "private" } });
+		return s;
+	};
+	/** The first pass and push of an activation after the commit: the pass settles the hold, the accepted push ends it. */
+	const passAndPush = async () => {
+		await pass(good());
+		const settled = settledHolds();
+		const sent = [];
+		const push = createPush({
+			push: async (container) => void sent.push(container.settled),
+			container: () => buildContainer({ activation: "act-2", version: 1 }),
+			complete: () => true,
+			enqueue: (job) => enqueue(job),
+			now: () => 0,
+			log: () => {}
+		});
+		push.run();
+		await expect.poll(() => sent.length).toBe(1);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(sent).toEqual([settled]);
+		expect(settled).toHaveLength(1);
+		expect(holdsKept()).toEqual([]);
+	};
+	const down = async () => {
+		throw Object.assign(new Error("the server went away"), { code: "DOWN" });
+	};
+
+	it("a save that validated before stop() and commits after it: its hold stays, its zone is due, and the first pass and push of the next activation end it", async () => {
+		const s = holdsOf();
+		await s.save();
+		s.made.stop();
+		s.commits[0]();
+		expect(s.due).toEqual(["example.com."]);
+		expect(heldNow()).toHaveLength(1);
+		await passAndPush();
+	});
+
+	it("an unclear answer to the hold and a release that fails as well: the hold counts as committed, its zone is due, and a pass and a push end it", async () => {
+		const s = holdsOf({
+			hold: down,
+			release: async () => {
+				throw new Error("server away");
+			}
+		});
+		await expect(s.save()).rejects.toMatchObject({ code: "DOWN" });
+		await s.rollbacks[0]();
+		expect(s.logs.join("\n")).toMatch(/server away/);
+		expect(s.due).toEqual(["example.com."]);
+		expect(heldNow()).toHaveLength(1);
+		await passAndPush();
+	});
+
+	it("an unclear answer to the hold and a caller that catches the refusal while its action commits: the hold counts as committed, its zone is due, and a pass and a push end it", async () => {
+		const s = holdsOf({ hold: down });
+		await expect(s.save()).rejects.toMatchObject({ code: "DOWN" });
+		s.commits[0]();
+		expect(s.due).toEqual(["example.com."]);
+		expect(heldNow()).toHaveLength(1);
+		await passAndPush();
 	});
 });
 

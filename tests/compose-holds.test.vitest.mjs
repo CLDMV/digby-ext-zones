@@ -24,6 +24,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { activeHolds } from "../src/lib/holds.mjs";
 import { heldNow } from "../src/lib/state.mjs";
 import { ADMIN, OK, REFUSED, SERVFAIL, SOA, serverDir, startHost, uuid } from "./helpers/holds-host.mjs";
 
@@ -283,6 +284,36 @@ describe("a zone the server doesn't have, and an activation in between (rows 9.2
 		await h.untilEnded(Y, [[www(Y), OLD]]);
 	}, 240_000);
 
+	it("9.28 zones switched off: the holds object stays in place and refuses a save that needs a hold, with nothing asked of the server; on again, activated and pushed, the same save is held", async () => {
+		const Y = "s28c.example.com.";
+		await h.makeZone(Y);
+		const id = zonesId();
+		expect((await h.t.setEnabled(id, false)).ok).toBe(true);
+		// The host can't drive a save into the time between deactivate and the unmount (nothing hooks it): the leaves are still mounted
+		// for a moment, and this is what they find there, through the same object they ask.
+		const stopped = activeHolds();
+		expect(stopped).not.toBe(null);
+		const asked = h.opens(Y).length;
+		const current = { name: Y, kind: "primary", visibility: "auto" };
+		await expect(stopped.zoneWrite({ mutation: { op: "update" }, current, fields: { visibility: "private" } })).rejects.toMatchObject({
+			code: "NOT_READY"
+		});
+		await expect(
+			stopped.zoneWrite({ mutation: { op: "create" }, current: null, fields: { name: "s28d.example.com.", kind: "primary" } })
+		).rejects.toMatchObject({
+			code: "NOT_READY"
+		});
+		expect(h.opens(Y)).toHaveLength(asked);
+		expect(activeHolds()).toBe(stopped);
+		expect((await h.t.setEnabled(id, true)).ok).toBe(true);
+		const before = h.pushes.length;
+		await h.until(() => activeHolds() !== stopped, true, { timeout: 30_000, interval: 100 });
+		await h.nextPush(before);
+		await h.applyAs(visibilityOn(h.ids[Y], "private"));
+		expect(h.heldOf(Y)).toBe("outside");
+		await h.untilEnded(Y, [[www(Y), OLD]]);
+	}, 240_000);
+
 	it("9.27 digby's rummage.config.mjs has actions.transactions on", () => {
 		const text = readFileSync(path.resolve(path.dirname(serverDir), "digby", "src", "rummage.config.mjs"), "utf8");
 		expect(text).toMatch(/actions:\s*\{[^}]*transactions:\s*true/);
@@ -499,7 +530,7 @@ describe("the conflict restart, a save the store refuses, a push whose answer is
 		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
 	}, 180_000);
 
-	it("9.24 the server takes a push and its answer is lost, then the save lands: outside never gets the old address, and the push after the next pass ends the hold", async () => {
+	it("9.25 the server takes a push and its answer is lost, then the save lands: outside never gets the old address, and the push after the next pass ends the hold", async () => {
 		const Z = "s24d.example.com.";
 		await h.makeZone(Z);
 		const served = () => h.hasAddress(h.ask("outside", www(Z)), "203.0.113.22");

@@ -35,7 +35,7 @@ import { setWire } from "../../lib/codec.mjs";
 import { foldKey } from "../../lib/compiler.mjs";
 import { randomUUID } from "node:crypto";
 import { compileAll, enqueue, isConflict } from "../../lib/compile-run.mjs";
-import { createHolds, setHolds } from "../../lib/holds.mjs";
+import { createHolds, setHolds, stopHolds } from "../../lib/holds.mjs";
 import { buildContainer, createPush } from "../../lib/push.mjs";
 import { clearSnapshots, pendingHold } from "../../lib/state.mjs";
 
@@ -500,9 +500,10 @@ export function deactivate() {
 	// A push that is queued when zones is switched off must not go out afterwards.
 	_push?.stop();
 	_push = null;
-	// The leaves ask for no holds once zones is off. The holds that are open stay on the server on purpose: releasing them would send the old
+	// Once zones is off the leaves refuse every save that needs a hold (`NOT_READY`) until the next activation: a privacy save in the
+	// time between this and the unmount (or between the mount and the next activate) would otherwise go through with no hold. The holds that are open stay on the server on purpose: releasing them would send the old
 	// version back out for the names a privacy save held. Until zones is switched on again, clients outside the LAN get SERVFAIL for those
 	// names (everyone gets it for a hold made for everyone), and the rest of the last pushed set is served as it was. The first full push of
 	// the next activation ends them (design 4.7, step 8); there is nothing more to do here.
-	setHolds(null);
+	stopHolds();
 }

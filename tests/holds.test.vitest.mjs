@@ -26,7 +26,7 @@ import { createHolds } from "../src/lib/holds.mjs";
 import { foldKey } from "../src/lib/compiler.mjs";
 import { rrsetOwnerOf, zoneValueOf } from "../src/lib/records.mjs";
 import { compileZone, visibilityDetail } from "../src/lib/compiler.mjs";
-import { activeHolds, setHolds } from "../src/lib/holds.mjs";
+import { activeHolds, setHolds, stopHolds } from "../src/lib/holds.mjs";
 import { clearSnapshots, heldNow, holdsKept, pendingHold, settledHolds } from "../src/lib/state.mjs";
 
 const SOA = { mname: "ns1.example.com.", rname: "host.example.com.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
@@ -175,6 +175,58 @@ describe("a zone write: what counts and for whom (rows 9.26, 9.37)", () => {
 			});
 			expect(holdsKept()).toEqual([]);
 		}
+	});
+});
+
+describe("a stopped activation (zones switched off, or on and not activated yet)", () => {
+	const REFUSAL = { code: "NOT_READY", message: "Digby is still starting. Try again in a few seconds." };
+
+	it("after stop() a visibility change, a creation and a record that turns the zone private are each refused NOT_READY with nothing asked of the server; an ordinary save passes", async () => {
+		const s = setup({ rows: [] });
+		s.holds_.stop();
+		for (const attempt of [
+			() => s.zoneWrite(zoneRow(), { visibility: "private" }),
+			() => s.zoneWrite(zoneRow(), { privateAddresses: "everyone" }),
+			() => s.zoneWrite(null, { name: ZONE, kind: "primary", soa: SOA, defaultTtl: 3600 }),
+			() => s.recordWrite({ fields: { zone: foldKey(ZONE), name: "a.example.com.", type: 1, records: [{ address: "10.0.10.3" }] } })
+		])
+			await expect(attempt()).rejects.toMatchObject(REFUSAL);
+		expect([s.holds, s.releases, s.commits, s.rollbacks, s.due]).toEqual([[], [], [], [], []]);
+		expect(holdsKept()).toEqual([]);
+		await s.zoneWrite(zoneRow(), { defaultTtl: 60 });
+		await s.recordWrite({ fields: { zone: foldKey(ZONE), name: "b.example.com.", type: 1, records: [{ address: "203.0.113.4" }] } });
+		expect(s.holds).toEqual([]);
+	});
+
+	it("stopHolds() stops the object setHolds put in place and leaves it there: it refuses until the next activation sets a new one, which asks again", async () => {
+		const first = setup();
+		setHolds(first.holds_);
+		stopHolds();
+		expect(activeHolds()).toBe(first.holds_);
+		await expect(
+			activeHolds().zoneWrite({ mutation: { op: "update" }, current: zoneRow(), fields: { visibility: "private" } })
+		).rejects.toMatchObject(REFUSAL);
+		const second = setup();
+		setHolds(second.holds_);
+		await second.zoneWrite(zoneRow(), { visibility: "private" });
+		expect(second.holds).toHaveLength(1);
+		expect(first.holds).toEqual([]);
+		setHolds(null);
+		expect(() => stopHolds()).not.toThrow();
+	});
+
+	it("a refused hold whose save commits anyway: the number is not remembered as a refusal any more", async () => {
+		const s = setup({
+			hold: async () => {
+				throw Object.assign(new Error("no"), { code: "BAD_HOLD" });
+			}
+		});
+		await expect(s.zoneWrite(zoneRow(), { visibility: "private" })).rejects.toMatchObject({ code: "NOT_READY" });
+		s.commits[0]();
+		expect(s.due).toEqual([]);
+		// Had the number stayed a refusal's, this rollback would release nothing; now it asks the server, which answers for a number it doesn't know.
+		await s.rollbacks[0]();
+		expect(s.releases).toHaveLength(1);
 	});
 });
 

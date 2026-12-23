@@ -51,6 +51,14 @@ export function setHolds(holds) {
 }
 
 /**
+ * `deactivate`: the holds in place stop, and refuse every save that needs a hold until the next `activate` sets a new object.
+ * @returns {void}
+ */
+export function stopHolds() {
+	active?.stop();
+}
+
+/**
  * What the `validate` leaves ask for holds, or null when nothing was captured (a unit test of the leaves, a host without the server).
  * @returns {ReturnType<typeof createHolds>|null}
  */
@@ -107,7 +115,7 @@ async function changeOf(before, after, readSetting) {
  * @param {(name: string) => Promise<unknown>} deps.readSetting - the captured own-settings read
  * @param {() => number} [deps.now] - a monotonic clock, in milliseconds (default `performance.now`)
  * @param {(message: string) => void} [deps.log] - the sink for the lines about a failed release and a save without a transaction
- * @returns {{ zoneWrite(args: object): Promise<void>, recordWrite(args: object): Promise<void>, expire(): void, addresses: ReturnType<typeof createAddresses> }}
+ * @returns {{ zoneWrite(args: object): Promise<void>, recordWrite(args: object): Promise<void>, expire(): void, stop(): void, addresses: ReturnType<typeof createAddresses> }}
  */
 export function createHolds({
 	activation,
@@ -122,8 +130,12 @@ export function createHolds({
 }) {
 	const addresses = createAddresses({ readSetting });
 
+	/** Set by `stop`: this activation is over, and no save that needs a hold passes. */
+	let stopped = false;
+
 	/** Step 5: the save committed. The hold counts as committed, and its zone is compiled by the next job. */
 	function commit(number) {
+		notTaken.delete(number); // a caller that caught the refusal and committed anyway: the number is not a refusal's any more
 		const zone = commitHold(number);
 		if (zone !== null) due(zone);
 	}
@@ -153,6 +165,8 @@ export function createHolds({
 	 * @returns {Promise<void>}
 	 */
 	async function place({ zone, everyone, field, needed }) {
+		// Stopped (zones is being switched off, or on again and not activated yet): refused first of all, before anything is registered or asked.
+		if (stopped) throw answer("NOT_READY", "Digby is still starting. Try again in a few seconds.");
 		const number = nextHoldNumber();
 		const committing = afterCommit(() => commit(number));
 		const rollingBack = onRollback(() => undo(number));
@@ -168,17 +182,32 @@ export function createHolds({
 		try {
 			await hold({ zone, activation, number, everyone });
 		} catch (err) {
-			// The refusal always goes on: the save is refused and the hold is forgotten, since the server marked nothing.
-			// Only the server's own refusals say it took nothing: after any other failure it may have taken the hold, and the
-			// rollback of the refused save releases it.
-			forgetHold(number);
-			if (err?.code === "BAD_HOLD" || err?.code === "HOLD_ENDED") notTaken.add(number);
+			// The refusal always goes on: the save is refused. Only the server's own refusals say it took nothing: the hold is forgotten
+			// and the rollback of the save has nothing to release. After any other failure the server may have taken the hold, so the entry
+			// stays: the rollback releases it (a release that works forgets it, one that fails commits it), a commit of the save makes it
+			// committed and its zone due, and after 15 minutes `expire` counts it as committed.
+			if (err?.code === "BAD_HOLD" || err?.code === "HOLD_ENDED") {
+				forgetHold(number);
+				notTaken.add(number);
+			}
 			throw refused(err);
 		}
 	}
 
 	return {
 		addresses,
+
+		/**
+		 * This activation is over (`deactivate`): from now on a save that needs a hold, or creates a zone, is refused `NOT_READY`, with nothing
+		 * asked of the server. The object stays in place until the next `activate` puts a new one there, so the old version can't go on being
+		 * served for a zone that turned private while zones was being switched off or on. `null` (nothing captured) stays "accept": no fresh
+		 * copy of the leaves can meet the older server with nothing remembered, since rummage fixes the extension set at `init`
+		 * (core.mjs:583), an update restarts the host (docs/updater.md, "Switch"), and switching zones off and on mounts the same files
+		 * (core.mjs:1768-1773), whose plain imports (this file, with `active`) load once per process (docs/testing.md, "Sequential hosts").
+		 */
+		stop() {
+			stopped = true;
+		},
 
 		/**
 		 * A zone write the `validate` leaf has accepted (section 4.7): a creation holds for everyone; an update holds when it changes a
