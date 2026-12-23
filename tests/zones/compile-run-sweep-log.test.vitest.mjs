@@ -124,6 +124,77 @@ describe("the removed-zone sweep names the records it deleted (CLDMV/digby#86)",
 			if (call === 2) throw conflict();
 			return { status: "tombstoned" };
 		}, { due: true });
-		expect(lines.join("\n")).not.toMatch(/deleted rec-/);
+		expect(lines).toEqual([]);
+	});
+
+	it("inside an action the line waits for the commit, and is written once", async () => {
+		const held = [];
+		const { lines } = await sweep(2, undefined, { afterCommit: (fn) => (held.push(fn), true) });
+		expect(lines).toEqual([]);
+		expect(held).toHaveLength(1);
+		held[0]();
+		expect(lines).toEqual(["2 orphaned rrset records tombstoned (their zone was removed — the r3 review's S-new-3): deleted rec-01, rec-02"]);
+	});
+
+	it("an action that ends in the middle of the clean-up is rolled back: no line names what it deleted", async () => {
+		// The callback is held while the action is open. From the second delete on the action has ended: it takes no more callbacks.
+		let open = true;
+		const held = [];
+		const { lines } = await sweep(
+			3,
+			(call) => {
+				if (call === 1) return { status: "tombstoned" };
+				open = false;
+				held.length = 0;
+				throw Object.assign(new Error("the action passed its deadline"), { code: "action-deadline" });
+			},
+			{ afterCommit: (fn) => open && (held.push(fn), true) }
+		);
+		expect(lines).toHaveLength(2);
+		expect(lines.every((line) => /could not tombstone the orphaned rrset rec-0[23]/.test(line))).toBe(true);
+	});
+
+	it("outside an action (`afterCommit` answers false) the line is written at once", async () => {
+		const { summary } = await sweep(1, undefined, { afterCommit: () => false });
+		expect(summary).toMatch(/: deleted rec-01$/);
+	});
+
+	it("the callback is asked for once, before the first delete", async () => {
+		const order = [];
+		await sweep(
+			2,
+			() => (order.push("delete"), { status: "tombstoned" }),
+			{ afterCommit: () => (order.push("afterCommit"), true) }
+		);
+		expect(order).toEqual(["afterCommit", "delete", "delete"]);
+	});
+
+	it("a pass with nothing to clean up does not ask for a callback", async () => {
+		let asked = 0;
+		await sweep(0, undefined, { afterCommit: () => (asked++, true) });
+		expect(asked).toBe(0);
+	});
+
+	it("a pass that ends in the conflict restart leaves the held callback with nothing to write", async () => {
+		const held = [];
+		const { lines } = await sweep(
+			2,
+			() => {
+				throw conflict();
+			},
+			{ due: true, afterCommit: (fn) => (held.push(fn), true) }
+		);
+		held.forEach((fn) => fn());
+		expect(lines).toEqual([]);
+	});
+
+	it("a record the store says was already gone is counted apart and not named", async () => {
+		const { summary } = await sweep(2, (call) => ({ status: call === 1 ? "noop" : "tombstoned" }));
+		expect(summary).toBe("1 orphaned rrset record tombstoned, 1 already gone (their zone was removed — the r3 review's S-new-3): deleted rec-02");
+	});
+
+	it("when every record was already gone the line counts none as tombstoned and names none", async () => {
+		const { summary } = await sweep(2, () => ({ status: "noop" }));
+		expect(summary).toBe("0 orphaned rrset records tombstoned, 2 already gone (their zone was removed — the r3 review's S-new-3)");
 	});
 });

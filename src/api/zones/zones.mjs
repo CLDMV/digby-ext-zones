@@ -428,6 +428,7 @@ export function activate(context) {
 			find: (type, filter) => recordsFind(type, filter),
 			apply: (mutation) => recordsApply(mutation),
 			readSetting: (name) => settingsGet(name),
+			afterCommit,
 			...(zones ? { zones } : {})
 		});
 	// The tick body: one pass when something changed — only the zones the announcements named — nothing otherwise; a

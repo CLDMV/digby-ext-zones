@@ -33,6 +33,8 @@ export default async function recompile() {
 		apply: (mutation) => self.host.records.apply(mutation),
 		// The leaf runs as this extension (an identity-scoped read, like check and visibility): the same
 		// `privateRanges` table the tick compiles with.
-		readSetting: (name) => self.host.settings.get(name)
+		readSetting: (name) => self.host.settings.get(name),
+		// Held until the action commits when one is open (see compileAll); `false` outside one, and the line is written at once.
+		afterCommit: (fn) => self.host.actions?.afterCommit?.(fn) === true
 	});
 }

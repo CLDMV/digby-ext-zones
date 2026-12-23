@@ -182,6 +182,8 @@ export function enqueue(job) {
  * @param {(zoneValue: object, rrsets: object[], ranges: string[]) => "all"|"private"|null} [opts.visibility] - a zone's
  *   effective visibility now (default {@link visibilityNow}); the suite swaps it to make the work fault
  * @param {(message: string) => void} [opts.log] - the operational-line sink (default: console.warn)
+ * @param {(fn: () => void) => boolean} [opts.afterCommit] - `self.host.actions.afterCommit`: holds the clean-up's summary line until the
+ *   action commits, and drops it when the action is rolled back. Absent, or false outside an action, the line is written at once
  * @param {(name: string) => Promise<unknown>} [opts.readSetting] - the captured own-settings read (the root leaf
  *   hands `context.storage.settings.get` captured at activate — the jobs are not wrapped in `lockCaller`, so
  *   `self.host.settings.get` must not be used there, §10.8; the `recompile` leaf runs in a call, so it hands
@@ -207,12 +209,13 @@ export async function compileAll({
 	log = defaultLog,
 	zones,
 	readSetting,
+	afterCommit,
 	due = false
 } = {}) {
 	// The epoch is read HERE, when the pass is asked for, not when it starts: a pass queued behind another one when zones is
 	// switched off and on belongs to the activation that asked for it (section 4.6).
 	const startEpoch = marks ? marks.epoch() : 0;
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch, due });
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due });
 	return enqueue(run);
 }
 
@@ -221,7 +224,7 @@ export async function compileAll({
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch, due }) {
+async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due }) {
 	// A pass from an earlier epoch leaves the marks alone, can't finish the activation that came after it, and writes no
 	// snapshot into it (section 4.6). With no marks the pass keeps none; `live()` is then false, but a pass over its own
 	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
@@ -487,10 +490,15 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		}
 	}
 	let tombstoned = 0;
+	let alreadyGone = 0; // the store answered `noop`: the record was gone before this pass reached it
 	let sweepRefused = 0;
 	let sweepFaulted = 0;
 	let sweepConflicted = 0;
 	const deletedIds = []; // the ids of the records this pass really deleted, in the order it read them (CLDMV/digby#86)
+	// The summary line waits for the commit: until then nothing is deleted for good (a deadline, a database error or a conflict undoes all of
+	// it). It is asked for BEFORE the first delete, because an action that has ended in between takes no more callbacks.
+	let summary = null;
+	const heldBack = orphans.length > 0 && typeof afterCommit === "function" && afterCommit(() => summary !== null && log(summary)) === true;
 	for (const rr of orphans) {
 		try {
 			// The tombstone carries the revision and the row as this pass read them (CLDMV/digby#84), the way the serial write
@@ -504,9 +512,13 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				// applied/tombstoned/noop or throws) it is a fault the retry can outlive.
 				throw new Error(`the tombstone did not land (status ${JSON.stringify(res?.status ?? null)})`);
 			}
-			tombstoned++; // the tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2)
-			// A `noop` is a record that was already gone: it counts as landed, but this pass did not delete it, so it is not named.
-			if (res.status !== "noop") deletedIds.push(rr.id);
+			// The tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2). A `noop` is a record
+			// that was already gone: this pass did not delete it, so the line counts it apart ("already gone") and does not name it.
+			if (res.status === "noop") alreadyGone++;
+			else {
+				tombstoned++;
+				deletedIds.push(rr.id);
+			}
 			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
 			if (due && isConflict(err)) {
@@ -533,17 +545,19 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	}
 	// The log says what actually happened (the r5 review's N2): only the tombstones that LANDED are counted as
 	// tombstoned; refusals and faults are named, not quietly folded into the count.
-	if (orphans.length - sweepConflicted > 0) {
+	if (orphans.length > 0 && sweepConflicted === 0) {
 		const parts = [`${tombstoned} orphaned rrset record${tombstoned === 1 ? "" : "s"} tombstoned`];
+		if (alreadyGone > 0) parts.push(`${alreadyGone} already gone`);
 		if (sweepRefused > 0) parts.push(`${sweepRefused} refused`);
 		if (sweepFaulted > 0) parts.push(`${sweepFaulted} faulted`);
 		// The ids of the deleted records follow, up to SWEEP_LOG_IDS, then "and N more": ids only, no names and no content. A pass
-		// that deletes nothing adds nothing, and neither does one with a conflict restart: its action is rolled back and run again,
-		// so what it deleted is not deleted, and the repeated pass names its own.
-		const shown = sweepConflicted === 0 ? deletedIds.slice(0, SWEEP_LOG_IDS) : [];
-		const rest = sweepConflicted === 0 ? deletedIds.length - shown.length : 0;
+		// that deletes nothing adds nothing. One with a conflict restart writes no line: its action is rolled back and run again,
+		// and the repeated pass writes its own.
+		const shown = deletedIds.slice(0, SWEEP_LOG_IDS);
+		const rest = deletedIds.length - shown.length;
 		const named = shown.length > 0 ? `: deleted ${shown.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}` : "";
-		log(`${parts.join(", ")} (their zone was removed — the r3 review's S-new-3)${named}`);
+		summary = `${parts.join(", ")} (their zone was removed — the r3 review's S-new-3)${named}`;
+		if (!heldBack) log(summary);
 	}
 	for (const key of swept) {
 		if (mayWrite() && typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
