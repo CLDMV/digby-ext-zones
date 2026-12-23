@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T15:09:47-08:00 (1797808187)
+ *	@Last modified time: 2026-12-22T22:50:00-08:00 (1798008600)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -30,6 +30,9 @@ import { compileAll } from "../../lib/compile-run.mjs";
 export default async function recompile() {
 	return compileAll({
 		query: (type) => self.host.records.query(type),
-		apply: (mutation) => self.host.records.apply(mutation)
+		apply: (mutation) => self.host.records.apply(mutation),
+		// The leaf runs as this extension (an identity-scoped read, like check and visibility): the same
+		// `privateRanges` table the tick compiles with.
+		readSetting: (name) => self.host.settings.get(name)
 	});
 }
