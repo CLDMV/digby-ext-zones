@@ -235,7 +235,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			}
 		}
 
-		// Apply the given choices to the conflicts (§11.4): rowVersions must still match; a mismatched choice is
+		// Apply the given choices to the conflicts (§11.4): what the choice carries must still match what is shown now; a mismatched choice is
 		// unresolved and re-asked flagged `changed`; a choice for a conflict that is gone is reported in `ignored`.
 		const givenChoices = zoneChoices;
 		total += conflictsHere.length; // a conflict can write both rows
@@ -381,11 +381,11 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		});
 	}
 
-	const most = resolveLimit(rrsets.length);
+	const most = resolveLimit(rrsetRows.length);
 	if (total > most) {
 		// RS-5 is a PLAN refusal: the dry run reports it (the §11.3 shape's `refusals`), the real run throws it
 		// in table order (the z1b r2 review's should-fix 2).
-		planRefusals.push({ code: ZoneErrorCode.RESOLVE_TOO_LARGE, message: `removing "${view}" changes ${total} records; with ${rrsets.length} records stored, one removal can change at most ${most}` });
+		planRefusals.push({ code: ZoneErrorCode.RESOLVE_TOO_LARGE, message: `removing "${view}" changes ${total} records; with ${rrsetRows.length} records stored, one removal can change at most ${most}` });
 	}
 
 	// The choices left in the map belong to zones that were never processed — skipped, missing or unplanned —
