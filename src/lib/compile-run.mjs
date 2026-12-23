@@ -92,6 +92,18 @@ export function classifyPassError(err) {
 	return "fault";
 }
 
+/**
+ * Whether an error is rummage's conflict restart (the write gate's `action-conflict`, src/lib/storage/tx-gate.mjs:324). The pass runs inside
+ * the scheduler job's action, and a commit between the action's first read and its first write fails the write with it. The runner then rolls
+ * the attempt back and runs the job's handler again by itself (rummage src/ext-host/action.mjs:645-700, 821-836), whatever the handler did
+ * with the error, so a pass that meets one is not a fault: the tick has to leave its own state as it found it (CLDMV/digby#13, section 4.7).
+ * @param {any} err
+ * @returns {boolean}
+ */
+export function isConflict(err) {
+	return err?.code === "action-conflict";
+}
+
 /** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
@@ -379,7 +391,13 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				// removed-zone sweep's catch below (the r4 review's M2), so the two can never drift apart again.
 				// The marks' own phase failed (a fault working out a zone's privacy, section 4.6): the zone's turn is a fault, and
 				// the marks stay as they were, except that a zone with nothing at all gets the failed mark with the safe guess.
-				if (phase === "marks") {
+				if (isConflict(err)) {
+					// A conflict restart of the job's action: not a fault, no line, and no marks for the zone. Its hold stays (no turn was
+					// had) and the repeated handler does the same work again.
+					entry = { zone: zone.name, ok: false, fault: true, conflict: true, error: err, message: err?.message ?? String(err) };
+					results.push(entry);
+					failure = null;
+				} else if (phase === "marks") {
 					log(
 						`the compile pass hit an operational fault working out the privacy of zone "${zone.name}" — it stays dirty and is retried: ${err?.message ?? String(err)}`
 					);
@@ -471,6 +489,12 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			tombstoned++; // the tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2)
 			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
+			if (isConflict(err)) {
+				// The conflict restart again: the repeated handler sweeps again.
+				sweepFaulted++;
+				results.push({ zone: rr.zone, ok: false, fault: true, conflict: true, error: err, message: err?.message ?? String(err) });
+				continue;
+			}
 			log(
 				`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`
 			);

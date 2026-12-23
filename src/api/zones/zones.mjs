@@ -34,7 +34,7 @@ import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 import { setWire } from "../../lib/codec.mjs";
 import { foldKey } from "../../lib/compiler.mjs";
 import { randomUUID } from "node:crypto";
-import { compileAll, enqueue } from "../../lib/compile-run.mjs";
+import { compileAll, enqueue, isConflict } from "../../lib/compile-run.mjs";
 import { createHolds, setHolds } from "../../lib/holds.mjs";
 import { buildContainer, createPush } from "../../lib/push.mjs";
 import { clearSnapshots, pendingHold } from "../../lib/state.mjs";
@@ -100,15 +100,41 @@ export function compileTick({
 	const dirty = { all: true, zones: new Set(), retryAfter: 0, firstMark: null, lastMark: 0 };
 	/** The zones due now (folded) → the time they may run: 0 at once, or 5 s after a pass that left their hold standing. */
 	const dueAt = new Map();
+	/**
+	 * THE CONFLICT RESTART. The tick runs inside the job's action, and when something commits between the action's first read and its
+	 * first write, the write fails with `action-conflict`: rummage rolls the attempt back and runs the job's handler AGAIN at once,
+	 * whatever the handler did with the error (rummage src/ext-host/action.mjs:645-700, 821-836; the gate raises it at
+	 * src/lib/storage/tx-gate.mjs:324). A pass that ended in one is therefore not a fault and must leave the tick as it found it, or the
+	 * repeated handler finds nothing to do and the zone waits for the back-off (after a privacy save: clients outside get SERVFAIL
+	 * for 5 s instead of under a second). `asFound` takes the state before the pass; the returned function puts it back, merged with any mark
+	 * that landed meanwhile: the marks, the window of the first unserved mark, the last mark, and the back-off. A pass that is not run by an action
+	 * is not repeated by anyone, and the next tick then does the same work at once, as nothing is held back.
+	 */
+	const asFound = () => {
+		const was = { all: dirty.all, zones: [...dirty.zones], first: dirty.firstMark, last: dirty.lastMark, retry: dirty.retryAfter };
+		return () => {
+			dirty.all = dirty.all || was.all;
+			for (const zone of was.zones) dirty.zones.add(zone);
+			dirty.firstMark = dirty.firstMark === null ? was.first : was.first === null ? dirty.firstMark : Math.min(dirty.firstMark, was.first);
+			dirty.lastMark = Math.max(dirty.lastMark, was.last);
+			dirty.retryAfter = was.retry;
+		};
+	};
+	/** Whether a pass's answer (its results, or its rejection) says the job's action met a conflict restart. */
+	const conflicted = (outcome) =>
+		outcome.status === "rejected"
+			? isConflict(outcome.reason)
+			: Array.isArray(outcome.value) && outcome.value.some((r) => r?.conflict === true || isConflict(r?.error));
 	/** The pass of the due zones, or null when none is ready. It touches neither the dirty zones nor the back-off. */
 	const runDue = () => {
 		const t = now();
 		const ready = [...dueAt].filter(([, at]) => at <= t).map(([zone]) => zone);
 		if (ready.length === 0) return null;
 		for (const zone of ready) dueAt.delete(zone);
-		// The due pass serves the dirty marks of its own zones: a second pass for them right behind it, in the same tick, compiled
-		// the same rows again and met the first pass's own late commits (a created zone then waited out the 5 s back-off). A mark
-		// that lands while the pass runs is a new mark, and a zone the pass did not compile gets its mark back below.
+		const restore = asFound();
+		// The due pass serves the dirty marks of its own zones, so a created zone (due and dirty by the same save) is compiled once by the
+		// tick, not twice in a row. A mark that lands while the pass runs is a new mark, and a zone the pass did not compile gets its
+		// mark back below.
 		const served = ready.filter((zone) => dirty.zones.delete(zone));
 		if (!dirty.all && dirty.zones.size === 0) dirty.firstMark = null;
 		const keep = (zones) => {
@@ -131,6 +157,12 @@ export function compileTick({
 		// The pass is settled, not caught: its rejection is data here, and the zones are asked for again by `again`.
 		// `run` is started from a promise so that a throw where it is called is a rejection too, and `again` still runs.
 		return Promise.allSettled([Promise.resolve().then(() => run(ready))]).then(([outcome]) => {
+			if (conflicted(outcome)) {
+				// A conflict restart (see `asFound`): the zones are due now again and every mark is back, nothing is logged.
+				restore();
+				for (const zone of ready) dueAt.set(zone, 0);
+				return;
+			}
 			again();
 			if (outcome.status === "fulfilled") {
 				// A zone the pass reports with a fault (or does not report) keeps its mark; the regular pass retries it.
@@ -168,6 +200,7 @@ export function compileTick({
 				const waited = t - dirty.firstMark >= MAX_WAIT_MS;
 				if (!quiet && !waited) return Promise.resolve();
 			}
+			const restore = asFound();
 			const all = dirty.all;
 			const zones = [...dirty.zones];
 			dirty.all = false;
@@ -179,6 +212,7 @@ export function compileTick({
 			// persisted, so they stay dirty and the backoff holds the retry off, exactly as for a rejected pass. A
 			// refusal is not a fault: the zone's own next record write re-marks it.
 			const keepFaultedDirty = (results) => {
+				if (conflicted({ status: "fulfilled", value: results })) return restore(); // a conflict restart: as found, no back-off, no line
 				const faulted = Array.isArray(results) ? results.filter((r) => r?.fault) : [];
 				if (faulted.length === 0) {
 					dirty.retryAfter = 0;
@@ -200,6 +234,7 @@ export function compileTick({
 			};
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
+				if (isConflict(err)) return restore();
 				// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
 				// for one interval. The debounce window resets with it — the next tick past the backoff retries
 				// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
@@ -259,6 +294,20 @@ export function compileTick({
 		isDirty: () => dirty.all || dirty.zones.size > 0
 	};
 	return api;
+}
+
+/**
+ * The body of the 250 ms job (the scheduler runs it as one action): the holds that were neither committed nor released after 15 minutes
+ * count as committed first, so their zones are due in this tick; then the tick; then the push, which returns at once. The job's answer is
+ * the tick's, so the scheduler (and the composed suites) await the pass. Exported for the unit suite.
+ * @param {{ holds: { expire(): void }, tick: { tick(): Promise<unknown> }, push: { run(): unknown } }} parts
+ * @returns {Promise<unknown>}
+ */
+export function changedJob({ holds, tick, push }) {
+	holds.expire();
+	const pass = tick.tick();
+	push.run();
+	return pass;
 }
 
 /** This activation's teardown: the data:changed subscription, its two scheduler jobs and its push. */
@@ -418,13 +467,7 @@ export function activate(context) {
 	// suites await the pass through it); `push.run()` returns at once and never adds a second job.
 	_changedJob = schedulerEvery(
 		QUIET_MS,
-		() => {
-			// Holds that were neither committed nor released after 15 minutes count as committed first, so their zones are due in this tick.
-			holds.expire();
-			const pass = tickState.tick();
-			push.run();
-			return pass;
-		},
+		() => changedJob({ holds, tick: tickState, push }),
 		{ name: CHANGED_JOB }
 	);
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });

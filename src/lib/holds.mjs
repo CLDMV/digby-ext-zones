@@ -128,8 +128,12 @@ export function createHolds({
 		if (zone !== null) due(zone);
 	}
 
+	/** The holds the server refused with one of its own refusals: it took nothing, so the rollback of the save has nothing to release. */
+	const notTaken = new Set();
+
 	/** Step 6: the save rolled back. Nothing was written, so the old version serves everyone again. */
 	async function undo(number) {
+		if (notTaken.delete(number)) return;
 		try {
 			await release({ activation, number });
 			forgetHold(number);
@@ -165,7 +169,10 @@ export function createHolds({
 			await hold({ zone, activation, number, everyone });
 		} catch (err) {
 			// The refusal always goes on: the save is refused and the hold is forgotten, since the server marked nothing.
+			// Only the server's own refusals say it took nothing: after any other failure it may have taken the hold, and the
+			// rollback of the refused save releases it.
 			forgetHold(number);
+			if (err?.code === "BAD_HOLD" || err?.code === "HOLD_ENDED") notTaken.add(number);
 			throw refused(err);
 		}
 	}
