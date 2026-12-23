@@ -253,6 +253,18 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 		expect(heldNow()).toEqual([]);
 	});
 
+	it("a conflict restart writes no visibility line; the repeated attempt writes it once, after its write has landed", async () => {
+		const s = good();
+		s.conflicts = new Set(["z1"]);
+		const lines = [];
+		const log = (line) => lines.push(line);
+		await pass(s, { log, visibility: () => "private" });
+		expect(lines.filter((line) => /visibility/.test(line))).toEqual([]);
+		s.conflicts.clear();
+		await pass(s, { log, visibility: () => "private" });
+		expect(lines.filter((line) => /visibility/.test(line))).toHaveLength(1);
+	});
+
 	it("a conflict restart at the clean-up's tombstone is reported as a conflict, with no line about it", async () => {
 		const s = store([], [ns("n1", Z)]);
 		s.conflicts = new Set(["n1"]);

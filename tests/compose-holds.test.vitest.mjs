@@ -555,6 +555,7 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		// The privacy save commits: its hold is placed and the zone is due now.
 		await h.applyAs(visibilityOn(h.ids[Z], "private"));
 		expect(h.heldOf(Z)).toBe("outside");
+		const number = h.opens(Z)[0]?.number;
 		armed = true;
 		// The job's due pass has read and is about to write the zone's new serial; another commit lands, so the write fails with the conflict.
 		const running = h.queuePass();
@@ -562,14 +563,14 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		await h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } });
 		pass.go();
 		await running;
-		// No barrier here (a recompile would compile the zone whatever the tick holds back): only the job's own ticks. Counted, not timed:
-		// forty ticks 50 ms apart are two seconds, and the back-off a conflict would leave behind is five.
-		for (let i = 0; i < 40 && h.opens(Z).length > 0; i++) {
+		// No barrier and no waiting: only the job's own ticks, three at most, back to back. The restarted handler has compiled the zone inside
+		// `running`; a back-off, or a compile left to the quiet window (250 ms), would not have sent the hold's number by then.
+		for (let i = 0; i < 3 && !h.pushes.some((p) => p.settled.includes(number)); i++) {
 			await h.fire();
 			h.outsideNever(www(Z), OLD);
-			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
-		expect(h.opens(Z)).toEqual([]);
+		expect(h.pushes.some((p) => p.settled.includes(number))).toBe(true);
+		await h.untilEnded(Z, [[www(Z), OLD]]);
 		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
 	}, 180_000);
 });
