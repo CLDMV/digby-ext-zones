@@ -179,6 +179,8 @@ async function heldTick(h, due, during) {
 			"the pass held at its first delete"
 		);
 		await during();
+		// The host's own timer may have started the held pass: a tick fired while it runs waits for exactly that pass.
+		if (!OUTSIDE) fire();
 		state.go.resolve();
 		for (const out of await Promise.all(runs)) expect(out.error).toBeUndefined();
 	} finally {
@@ -244,10 +246,16 @@ describe("the clean-up as the app runs it: sqlite, transactions on, the pass thr
 			await h.primary(GONE);
 			await h.settle(GONE);
 			const first = await h.snapshot(); // the zone stored, its records at their first revision
-			await h.drop(GONE);
-			// Both left-overs are still there before the snapshot: a sweep in between would be a fault of the setup.
-			expect(h.rrsets(GONE)).toHaveLength(2);
-			const removed = await h.snapshot(); // the zone removed, its records still there as they were
+			// The zone removed, its records still there as they were. The host's timer may clean up before the snapshot is taken:
+			// both left-overs still stored after it means the snapshot has them, otherwise the setup starts again.
+			let removed = null;
+			const removedWithLeftOvers = async () => {
+				await h.drop(GONE);
+				const snap = await h.snapshot();
+				if (h.rrsets(GONE).length === 2) removed = snap;
+				else await h.restore(first);
+			};
+			await until(() => removed !== null, removedWithLeftOvers, "a snapshot with the zone removed and both left-overs");
 			await h.restore(first); // the zone is back,
 			await h.act("record.set", { zone: GONE, name: `www.${GONE}`, type: 1, records: [{ address: "10.0.10.9" }] }); // a record is edited,
 			const www = () => h.rrsets(GONE).find((r) => r.type === 1);
