@@ -26,7 +26,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { enqueue } from "../../src/lib/compile-run.mjs";
-import { complete } from "../../src/lib/state.mjs";
+import { complete, heldNow } from "../../src/lib/state.mjs";
 
 const req = createRequire(import.meta.url);
 const rummageDir = path.dirname(req.resolve("@cldmv/rummage/package.json"));
@@ -176,21 +176,51 @@ export async function startHost() {
 		ctl.failRead = null;
 	};
 	h.isServing = (mutation) => mutation?.recordType === "zone" && mutation?.fields?.serial !== undefined;
-	/** Fire the job until its pass is queued behind something that holds the queue: its promise is still waiting. */
+	/**
+	 * Wait for `promise` at most `ms`, and say what was waited for when it does not come: a row never hangs without a message.
+	 * The timer is cleared the moment the wait ends.
+	 */
+	h.waitFor = (promise, what, ms = 30_000) => {
+		let timer;
+		const late = new Promise((_, reject) => {
+			timer = setTimeout(() => reject(new Error(`waited ${ms} ms for ${what}`)), ms);
+		});
+		return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+	};
+	/**
+	 * Fire the job until its pass is queued behind something that holds the queue (its promise is still waiting), then answer when that pass
+	 * is done. When no fire leaves a pass waiting for 15 s it fails with what it saw, for a diagnosis: `fires` and `quick` (how many of them
+	 * ended within one turn of the event loop, that is, found nothing to compile), `queueHeld` (a full pass `recompile` is queued behind the
+	 * gate too: false means the queue is NOT held, so the gate is not where the row thinks it is), `holds` (the committed holds no pass has
+	 * settled) and `pushes`. Many `quick` and `queueHeld: true` mean the tick had nothing dirty (the mark of the save never arrived, or the
+	 * back-off holds it); `quick` 0 with fires done late mean passes ran through (the gate is not held).
+	 */
 	h.queuePass = async () => {
 		const deadline = Date.now() + 15_000;
+		let fires = 0;
+		let quick = 0;
 		for (;;) {
-			if (Date.now() > deadline) throw new Error("the tick never queued a pass");
+			if (Date.now() > deadline) {
+				let queueHeld = false;
+				const probe = h.barrier();
+				void probe.catch(() => {});
+				queueHeld = await Promise.race([probe.then(() => false), new Promise((resolve) => setTimeout(() => resolve(true), 1500))]);
+				throw new Error(
+					`the tick never queued a pass: ${JSON.stringify({ fires, quick, queueHeld, holds: heldNow().length, pushes: pushes.length })}`
+				);
+			}
+			fires++;
 			const run = h.fire();
 			let done = false;
 			void run.then(() => (done = true));
 			await new Promise((resolve) => setImmediate(resolve));
 			if (!done) return run;
+			quick++;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	};
 	/** The next push the server is asked for is refused; the one after it is sent as it is. */
-	h.refuseNext = () => t.fault("server.snapshot.zones.set", { reject: "the server is away", times: 1 });
+	h.refuseNext = () => t.fault("server.snapshot.zones.set", { throw: "the server is away", times: 1 });
 	h.fire = () => t.scheduler.run(CHANGED_JOB);
 	h.tickUntilComplete = () =>
 		h.until(async () => {

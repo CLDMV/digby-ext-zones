@@ -163,12 +163,13 @@ describe("the hold against a pass and a push in flight (rows 9.24, 9.25)", () =>
 		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.11" }] });
 		mine = true;
 		const running = h.barrier();
-		await pass.reached;
+		void running.catch(() => {}); // a failure is reported where it is awaited below
+		await h.waitFor(pass.reached, "the recompile's serial write of the zone to reach the store");
 		await h.applyAs(visibilityOn(h.ids[Z], "private"));
 		expect(h.heldOf(Z)).toBe("outside");
 		for (const address of [OLD, "203.0.113.11"]) h.outsideNever(www(Z), address);
 		pass.go();
-		await running;
+		await h.waitFor(running, "the held recompile to finish");
 		for (const address of [OLD, "203.0.113.11"]) h.outsideNever(www(Z), address);
 		const number = h.opens(Z)[0]?.number;
 		await h.untilEnded(Z, [
@@ -297,12 +298,13 @@ describe("a pass between validate and the commit, or not covering the zone (rows
 		const queue = h.holdQueue();
 		await h.set({ zone: A, name: www(A), type: 1, records: [{ address: "203.0.113.30" }] });
 		const running = h.queuePass();
+		void running.catch(() => {}); // the failure of the queueing is reported where it is awaited below
 		await h.applyAs(visibilityOn(h.ids[B], "private"));
 		expect(h.heldOf(B)).toBe("outside");
 		h.outsideNever(www(B), OLD);
 		const before = h.pushes.length;
 		queue();
-		await running;
+		await h.waitFor(running, "the tick's pass of zone A to finish after the queue was let go");
 		h.outsideNever(www(B), OLD);
 		await h.nextPush(before);
 		h.outsideNever(www(B), OLD);
@@ -550,6 +552,8 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		const O = "s37o.example.com.";
 		await h.makeZone(Z);
 		await h.makeZone(O);
+		// The save changes the zone's content too (a new address for www), so the pass has a serial to write: that write is what conflicts.
+		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.23" }] });
 		let armed = false;
 		const pass = h.gateWrite((m) => armed && h.isServing(m) && m.id === h.ids[Z]);
 		// The privacy save commits: its hold is placed and the zone is due now.
@@ -560,10 +564,17 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		armed = true;
 		// The job's due pass has read and is about to write the zone's new serial; another commit lands, so the write fails with the conflict.
 		const running = h.queuePass();
-		await pass.reached;
-		await h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } });
+		void running.catch(() => {}); // a failure of the queueing is reported where it is awaited below
+		await h.waitFor(
+			pass.reached,
+			"the due pass's serial write of the zone to reach the store (no write: the save changed nothing the pass writes)"
+		);
+		await h.waitFor(
+			h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } }),
+			"the other zone's save while the pass is held"
+		);
 		pass.go();
-		await running;
+		await h.waitFor(running, "the job's action (the pass and its repeat) to finish");
 		// Straight away, before any further tick: the restarted handler has compiled the zone and taken its hold off the list. Left to a
 		// back-off, or to the regular pass's quiet window (250 ms from the other zone's mark), the hold would still be there.
 		expect(heldNow().some((entry) => entry.number === number)).toBe(false);
@@ -573,7 +584,10 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 			h.outsideNever(www(Z), OLD);
 		}
 		expect(h.pushes.some((p) => p.settled.includes(number))).toBe(true);
-		await h.untilEnded(Z, [[www(Z), OLD]]);
+		await h.untilEnded(Z, [
+			[www(Z), OLD],
+			[www(Z), "203.0.113.23"]
+		]);
 		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
 	}, 180_000);
 });
