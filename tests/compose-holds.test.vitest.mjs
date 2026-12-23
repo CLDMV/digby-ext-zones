@@ -295,6 +295,8 @@ describe("a pass between validate and the commit, or not covering the zone (rows
 		const B = "s30b.example.com.";
 		await h.makeZone(A);
 		await h.makeZone(B);
+		// No mark of B's creation is left, so B isn't on the next pass's list for that reason.
+		await h.quiet();
 		const queue = h.holdQueue();
 		await h.set({ zone: A, name: www(A), type: 1, records: [{ address: "203.0.113.30" }] });
 		// The tick's pass is WAITING in the queue now (queuePass answers at that moment, not when the pass is done): it has A on its list.
@@ -305,19 +307,11 @@ describe("a pass between validate and the commit, or not covering the zone (rows
 		expect(number).toBeTypeOf("number");
 		h.outsideNever(www(B), OLD);
 		const before = h.pushes.length;
-		const from = h.finds.length;
-		// The pass is held at its first keyed read once the queue is let go: it has started after B's save, and it has issued all its reads.
-		const atRead = h.holdFind((args) => args[0] === "rrset");
+		const reading = h.nextList();
 		queue();
-		await h.waitFor(atRead.reached, "the waiting pass to start and make its first keyed read");
-		await new Promise((resolve) => setImmediate(resolve));
-		// The pass is A's alone: it listed A's rrsets, never B's. (B's own pass is the next tick's, after this one has ended.)
-		const listed = h.finds
-			.slice(from)
-			.filter((f) => f.type === "rrset")
-			.map((f) => f.zone);
-		expect(listed, "the keyed rrset reads of the waiting pass").toEqual([A]);
-		atRead.go();
+		const listed = await h.waitFor(reading, "the waiting pass to make its keyed reads");
+		// The waiting pass has A on its list and not B. B's own pass comes after it: in the next tick, or at once when B's save made the action restart.
+		expect(listed, "the list of the waiting pass").toEqual([A]);
 		await h.waitFor(pass.done, "the waiting pass of zone A to finish");
 		h.outsideNever(www(B), OLD);
 		// The push that brings A's new version.
@@ -484,7 +478,7 @@ describe("two saves at once (rummage restarts the second action)", () => {
 	}, 180_000);
 });
 
-describe("the conflict restart, a save the store refuses, a held push, an import (rows 9.23, 9.24, 9.31, 9.34 and the restart of the job's action)", () => {
+describe("the conflict restart, a save the store refuses, a push whose answer is lost, an import (rows 9.23, 9.24, 9.31, 9.34 and the restart of the job's action)", () => {
 	it("9.23 the store refuses the save after validate (where the unique check is): the hold is released, nothing is switched, the same save repeated works", async () => {
 		const Z = "s23d.example.com.";
 		await h.makeZone(Z);
@@ -505,25 +499,17 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
 	}, 180_000);
 
-	it("9.24 the save lands while a push is held in flight: outside never gets the old address, and the push after the next pass ends the hold", async () => {
+	it("9.24 the server takes a push and its answer is lost, then the save lands: outside never gets the old address, and the push after the next pass ends the hold", async () => {
 		const Z = "s24d.example.com.";
 		await h.makeZone(Z);
-		const push = h.holdPush();
+		const served = () => h.hasAddress(h.ask("outside", www(Z)), "203.0.113.22");
+		const lost = h.loseAnswer(served);
 		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.22" }] });
-		let inFlight = false;
-		void push.reached.then(() => (inFlight = true));
-		await h.until(
-			async () => {
-				await h.fire();
-				return inFlight;
-			},
-			true,
-			{ timeout: 30_000, interval: 100 }
-		);
+		await h.fireUntil(lost, "the push whose answer is lost");
+		expect(served(), "the server has taken that push").toBe(true);
 		await h.applyAs(visibilityOn(h.ids[Z], "private"));
 		expect(h.heldOf(Z)).toBe("outside");
 		for (const address of [OLD, "203.0.113.22"]) h.outsideNever(www(Z), address);
-		push.go();
 		await h.untilEnded(Z, [
 			[www(Z), OLD],
 			[www(Z), "203.0.113.22"]

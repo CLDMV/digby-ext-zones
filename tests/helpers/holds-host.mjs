@@ -98,17 +98,17 @@ export async function startHost() {
 	});
 	/** Every container zones pushed, as the server received it; `refuse` makes the next ones answer a refusal. */
 	const pushes = [];
-	let pushGate = null;
+	let lost = null;
 	t.fault("server.snapshot.zones.set", {
 		answer: (value, args) => {
 			const sent = args.find((a) => a && Array.isArray(a.settled));
 			if (sent) pushes.push({ settled: [...sent.settled], zones: Object.keys(sent.zones ?? {}) });
-			// A push held in flight: the server has the container, the caller has not got the answer yet.
-			if (pushGate) {
-				const gate = pushGate;
-				pushGate = null;
-				gate.reached.resolve();
-				return gate.go.promise.then(() => value);
+			// The server has taken the container, and zones gets an error instead of the answer.
+			if (sent && lost?.when()) {
+				const { resolve } = lost;
+				lost = null;
+				resolve();
+				throw new Error("the push's answer is lost");
 			}
 			return value;
 		}
@@ -128,19 +128,43 @@ export async function startHost() {
 	});
 
 	const h = { t, ctl, pushes, finds, ids: {}, cleanups: [] };
-	/** Hold the first keyed read `match(args)` names; `reached` settles when the pass is at it, `go()` lets it through. */
-	h.holdFind = (match) => {
-		const gate = { reached: Promise.withResolvers(), go: Promise.withResolvers() };
+	/**
+	 * The zones on the list of the next pass, from its keyed rrset reads. It only watches: the hook on `host.records.find` is synchronous, so a read
+	 * can't be held there. A pass issues all its keyed reads in one synchronous go, so the list is closed one microtask after the first; what comes
+	 * later belongs to another pass, also when the job's action restarts after a conflict and its handler runs again at once.
+	 */
+	h.nextList = () => {
+		const { promise, resolve } = Promise.withResolvers();
+		const list = [];
+		let closed = false;
 		t.fault("host.records.find", {
-			when: (args) => match(args),
-			times: 1,
-			answer: (value) => {
-				gate.reached.resolve();
-				return gate.go.promise.then(() => value);
-			}
+			when: (args) => {
+				if (closed || args[0] !== "rrset") return false;
+				if (list.length === 0)
+					queueMicrotask(() => {
+						closed = true;
+						resolve(list);
+					});
+				list.push(args[1]?.zone ?? null);
+				return false;
+			},
+			answer: (value) => value
 		});
-		h.cleanups.push(() => gate.go.resolve());
-		return { reached: gate.reached.promise, go: () => gate.go.resolve() };
+		return promise;
+	};
+	/**
+	 * Fire the job until no pass reads anything any more: three rounds in a row, each longer than the 250 ms debounce. A zone made a moment ago can
+	 * still have a late change mark, and would be on the next pass's list for that reason alone.
+	 */
+	h.quiet = async (ms = 30_000) => {
+		const deadline = Date.now() + ms;
+		for (let calm = 0; calm < 3; ) {
+			if (Date.now() > deadline) throw new Error(`the passes were still reading after ${ms} ms: ${JSON.stringify(finds.slice(-5))}`);
+			const before = finds.length;
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			await h.fire();
+			calm = finds.length === before ? calm + 1 : 0;
+		}
 	};
 	h.index = () => serverState.current("zones");
 	h.heldOf = (zone) => h.index()?.zones.get(zone)?.held ?? null;
@@ -170,12 +194,15 @@ export async function startHost() {
 		h.cleanups.push(go);
 		return go;
 	};
-	/** Hold the answer of the next push the server is given; `reached` settles when that push is in flight, `go()` lets the caller have the answer. */
-	h.holdPush = () => {
-		const gate = { reached: Promise.withResolvers(), go: Promise.withResolvers() };
-		pushGate = gate;
-		h.cleanups.push(() => gate.go.resolve());
-		return { reached: gate.reached.promise, go: () => gate.go.resolve() };
+	/**
+	 * Zones gets an error instead of the answer of the first push after which `when()` is true (the server has taken it by then); settles when that has
+	 * happened. (The leaf is synchronous in the
+	 * composed app, so nothing can land while a push is under way there; the unit rows of the push cover that with a push of their own.)
+	 */
+	h.loseAnswer = (when) => {
+		lost = { ...Promise.withResolvers(), when };
+		h.cleanups.push(() => (lost = null));
+		return lost.promise;
 	};
 	/** Hold the first write that `match` names; `reached` settles when it is at the store, `go()` lets it through. */
 	h.gateWrite = (match) => {
