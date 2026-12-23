@@ -98,11 +98,11 @@ describe("a choice carries back what was shown for it", () => {
 			expect(zoneOf(plan(rows, given), "f.example.net.").conflicts).toMatchObject([{ action: "drop", changed: true, forward: { before: views } }]);
 		});
 	}
-	it("drop: a list the choice would leave behind that isn't the one it leaves now — asked again", () => {
+	it("drop: only the list as it was is compared; what it leaves behind follows from it", () => {
 		const rows = store();
 		const given = dropAll(rows);
 		given["f.example.net."].forward.after = [];
-		expect(zoneOf(plan(rows, given), "f.example.net.").conflicts).toHaveLength(1);
+		expect(zoneOf(plan(rows, given), "f.example.net.").conflicts).toEqual([]);
 	});
 	for (const choice of ["merge", "keep", "overwrite", "drop"]) {
 		it(`${choice}: every value it writes over or deletes was shown`, () => {
@@ -136,7 +136,7 @@ describe("RS-5: a removal that would not finish is refused in the preview", () =
 		return rows;
 	};
 	it("the limit falls as the number of stored records grows", () => {
-		expect([200, 1000, 2000, 5000, 8000, 20000].map(resolveLimit)).toEqual([1435, 488, 237, 54, 3, 0]);
+		expect([200, 1000, 2000, 5000, 8000, 20000].map(resolveLimit)).toEqual([1387, 498, 275, 116, 73, 28]);
 	});
 	it("counted with and without the choices made, and named with its numbers", () => {
 		const most = resolveLimit(2000);

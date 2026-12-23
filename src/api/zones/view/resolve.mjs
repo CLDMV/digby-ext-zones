@@ -22,12 +22,14 @@ import { buildPlan, RESOLVE_BATCH_MAX } from "../../../lib/resolve.mjs";
 
 /**
  * Resolve a view's removal from every zone that references it (§11.3): the dry run answers the plan and writes
- * nothing; the real run answers the conflicts or writes, zone by zone, in plan order.
+ * nothing; the real run answers the conflicts or writes, zone by zone, in plan order, and only inside one
+ * transactional action.
  * @param {{ view: string, resolutions?: object, conflicts?: object[], strict?: boolean, dryRun?: boolean }} input
  * @returns {Promise<object>} the plan (`dryRun`), `{ status: "conflicts", conflicts, ignored }` or
- *   `{ status: "resolved", zones }` (the real run)
- * @throws {import("../../../lib/errors.mjs").ZoneError} BAD_VIEW on a view that is not a name; BAD_RESOLUTION (RS-2,
- *   RS-3); RESOLVE_TOO_LARGE (RS-5); a preview refusal (RS-6); RESOLVE_STALE (RS-8); VIEW_CONFLICT under `strict`
+ *   `{ status: "resolved", zones, ignored, skipped }` (the real run; `skipped` names the zones that no longer used
+ *   the view, so an admin whose entry for one went unused is told)
+ * @throws {import("../../../lib/errors.mjs").ZoneError} BAD_VIEW on a view that is not a name; NEEDS_TRANSACTION (a
+ *   real run outside an action); BAD_RESOLUTION (RS-2, RS-3, a real drop without `rows`); RESOLVE_TOO_LARGE (RS-5); a preview refusal (RS-6); RESOLVE_STALE (RS-8); VIEW_CONFLICT under `strict`
  */
 export default async function resolve({ view, resolutions = {}, conflicts = [], strict = false, dryRun = false } = {}) {
 	if (typeof view !== "string" || !isViewName(view)) {
@@ -35,6 +37,9 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 		// reverted with the reason, never parked as a code fault.
 		throw answer(ZoneErrorCode.BAD_VIEW, `view ${JSON.stringify(view)} is not a view name (the grammar views' names.mjs defines)`, { field: "view" });
 	}
+	// A failure partway through the writes can only be undone by the action's rollback: outside one transactional
+	// action a real run is refused before it reads anything. `afterCommit` answers false when there is none.
+	if (!dryRun && !self.host.actions.afterCommit(() => {})) throw answer(ZoneErrorCode.NEEDS_TRANSACTION, "a view is removed from its zones only inside one transaction, so a failure leaves nothing half changed — nothing was written");
 	const zoneRows = await self.host.records.query("zone");
 	const rrsetRows = await self.host.records.query("rrset");
 
@@ -46,7 +51,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 		// (the z1b r2 review's should-fix 7) — no writes, no zoneWrite, no conflict rows.
 		return {
 			...plan,
-			zones: plan.zones.map(({ writes, zoneWrite, ...entry }) => ({ ...entry, conflicts: entry.conflicts.map(({ movedRow, existingRow, ...c }) => c) }))
+			zones: plan.zones.map(({ writes, zoneWrite, unseen, ...entry }) => ({ ...entry, conflicts: entry.conflicts.map(({ movedRow, existingRow, ...c }) => c) }))
 		};
 	}
 
@@ -65,6 +70,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 	const rank = (code) => (code === ZoneErrorCode.BAD_RESOLUTION ? 1 : code === ZoneErrorCode.RESOLVE_TOO_LARGE ? 2 : 3);
 	const refusals = [];
 	for (const zone of plan.zones) for (const r of zone.refusals) refusals.push({ ...r, zone: zone.zone });
+	for (const zone of plan.zones) if (zone.unseen) { zone.refusals.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: `the drop for zone "${zone.zone}" does not say which records were shown (rows, from the dry run)` }); refusals.push({ ...zone.refusals.at(-1), zone: zone.zone }); }
 	for (const r of plan.refusals) refusals.push({ ...r, zone: null });
 	if (refusals.length > 0) {
 		refusals.sort((a, b) => rank(a.code) - rank(b.code)); // stable: zone order within a rank
@@ -88,30 +94,31 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 		return { status: "conflicts", conflicts: unresolved.map(({ movedRow, existingRow, ...c }) => c), ignored: plan.ignored };
 	}
 
-	// The writes (§11.5): per zone in plan order — each choice's head as a SINGLE apply first (a stale head
-	// throws before its tail or the moves run: with transactions off a batch item's failure does not stop the
-	// batch, and the merge's update going stale after the moved row's delete would lose its records), then the
-	// rrset batch(es) (the choice tails, then the moves or the tagged deletes), then the zone update.
-	// Single-type batches of at most 200. Every write carries ifRevision.
+	// Every write also sends the row as this run read it, so a record a backup restore has rewound is still written.
+	const rowOf = new Map([...zoneRows, ...rrsetRows].map((row) => [row.id, { ...row }]));
+	const withBase = (write) => ({ ...write, base: rowOf.get(write.id) });
+	// The writes (§11.5): per zone in plan order — each choice's head as a SINGLE apply first, then the rrset
+	// batch(es) (the choice tails, then the moves or the tagged deletes), then the zone update. Batches hold at most
+	// 200 writes of one type. Every write carries ifRevision, and a failure anywhere rolls the whole action back.
 	try {
 		for (const zone of plan.zones) {
 			for (const write of zone.writes.filter((w) => w.single)) {
 				const { owner, type, single, ...item } = write;
-				const res = await self.host.records.apply({ recordType: "rrset", ...item });
+				const res = await self.host.records.apply({ recordType: "rrset", ...withBase(item) });
 				assertLanded(res, item);
 			}
-			const items = zone.writes.filter((w) => !w.single).map(({ owner, type, single, ...item }) => item);
+			const items = zone.writes.filter((w) => !w.single).map(({ owner, type, single, ...item }) => withBase(item));
 			for (let at = 0; at < items.length; at += RESOLVE_BATCH_MAX) {
 				const res = await self.host.records.apply({ recordType: "rrset", op: "batch", items: items.slice(at, at + RESOLVE_BATCH_MAX) });
 				assertBatch(res, items.slice(at, at + RESOLVE_BATCH_MAX));
 			}
 			if (zone.zoneWrite) {
 				const { recordType, ...mutation } = zone.zoneWrite;
-				const res = await self.host.records.apply({ recordType, ...mutation });
+				const res = await self.host.records.apply({ recordType, ...withBase(mutation) });
 				assertLanded(res, mutation);
 			}
 		}
-	// catch-exempt: RS-8's single always-throws site (§11.3) — the store answered `conflict` (the data changed after the preflight read) or hit the unique key on a retag (`invalid-request` with `field: "key"`, the z1b r2 review's must-fix 2), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back
+	// catch-exempt: always throws — the store answered `conflict` (the data changed after the preflight read) or hit the unique key on a retag (`invalid-request` with `field: "key"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back
 	} catch (err) {
 		if (err?.code === "conflict" || (err?.code === "invalid-request" && err?.field === "key")) {
 			throw answer(ZoneErrorCode.RESOLVE_STALE, "the zones changed while the plan was being applied — re-run the dry run and review again", { cause: err?.message });
@@ -119,7 +126,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 		throw err;
 	}
 
-	return { status: "resolved", zones: plan.zones.map(({ writes, zoneWrite, ...entry }) => entry) };
+	return { status: "resolved", zones: plan.zones.map(({ writes, zoneWrite, unseen, ...entry }) => entry), ignored: plan.ignored, skipped: plan.skipped };
 }
 
 /**

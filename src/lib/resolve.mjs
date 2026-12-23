@@ -25,6 +25,12 @@ import { answer } from "@cldmv/rummage/answer";
 
 /** RS-5: the plan moves or deletes at most this many rrsets in total. */
 export const RESOLVE_RRSET_LIMIT = 2000;
+/** RS-5: a third of the action's 15 s, and what a removal costs in ms: per stored rrset, per write, per write and stored rrset. */
+const RESOLVE_COST = Object.freeze({ limit: 5000, stored: 0.02, write: 2, scan: 0.008 });
+/** The most rrsets one removal may move or delete while `stored` of them exist. */
+export const resolveLimit = (stored) => Math.min(RESOLVE_RRSET_LIMIT, Math.max(0, Math.floor((RESOLVE_COST.limit - RESOLVE_COST.stored * stored) / (RESOLVE_COST.write + RESOLVE_COST.scan * stored))));
+/** The compiler's own default for a zone that sets none. */
+const DEFAULT_TTL = 3600;
 /** §11.5: one batch apply carries at most this many single-type writes (rummage's own BATCH_MAX). */
 export const RESOLVE_BATCH_MAX = 200;
 
@@ -37,17 +43,22 @@ const TYPE_DNAME = 39;
 const noMergeTypes = () => new Set([TYPE_CNAME, TYPE_DNAME]);
 
 /**
- * Validate one resolutions entry (RS-2): exactly `{ replace: <grammar name ≠ view> }` or `{ drop: true }`.
+ * Validate one resolutions entry (RS-2): exactly `{ replace: <grammar name ≠ view> }`, or `{ drop: true }` with the
+ * `rows` and `forward` the dry run showed for it (a real run needs `rows`; the leaf refuses a drop without them).
  * @param {string} view
  * @param {unknown} entry
- * @returns {{ action: "replace", to: string }|{ action: "drop" }|null} null: the entry is malformed (the caller
+ * @returns {{ action: "replace", to: string }|{ action: "drop", rows: object[]|null, forward: object|null }|null} null: the entry is malformed (the caller
  *   reports it as the zone's refusal — the dry run reports, the real run throws)
  */
 export function parseResolution(view, entry) {
 	if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
 	const keys = Object.keys(entry);
+	if (Object.hasOwn(entry, "drop")) {
+		if (entry.drop !== true || keys.some((k) => !["drop", "rows", "forward"].includes(k))) return null;
+		if (entry.rows !== undefined && !(Array.isArray(entry.rows) && entry.rows.every(isSeen))) return null;
+		return { action: "drop", rows: entry.rows ?? null, forward: entry.forward ?? null };
+	}
 	if (keys.length !== 1) return null;
-	if (keys[0] === "drop") return entry.drop === true ? { action: "drop" } : null;
 	if (keys[0] === "replace") {
 		const to = entry.replace;
 		if (typeof to !== "string" || !isViewName(to) || to === IMPLICIT_VIEW || to === view) return null;
@@ -57,20 +68,32 @@ export function parseResolution(view, entry) {
 }
 
 /**
- * Validate one conflict choice (§11.4): `{ zone, owner, type, source, choice, existing, moved }` with `choice` one
- * of the conflict's own choices. Malformed → null (BAD_RESOLUTION).
+ * Validate one conflict choice (§11.4): `{ zone, owner, type, source, choice, existing, moved }`, the two rows as the
+ * dry run showed them, and `merge` for a merge. `choice` must be one of the conflict's own choices. Malformed → null
+ * (BAD_RESOLUTION).
  * @param {unknown} choice
  * @returns {object|null}
  */
 export function parseChoice(choice) {
 	if (choice === null || typeof choice !== "object" || Array.isArray(choice)) return null;
-	const { zone, owner, type, source, choice: pick, existing, moved } = choice;
+	const { zone, owner, type, source, choice: pick, existing, moved, merge } = choice;
 	if (typeof zone !== "string" || typeof owner !== "string" || !Number.isInteger(type) || typeof source !== "string") return null;
 	if (pick !== "overwrite" && pick !== "keep" && pick !== "merge") return null;
-	if (!Number.isInteger(existing) || !Number.isInteger(moved)) return null;
-	return { zone, owner, type, source, choice: pick, existing, moved };
+	if (!isSeen(existing) || !isSeen(moved)) return null;
+	return { zone, owner, type, source, choice: pick, existing, moved, ...(pick === "merge" ? { merge } : {}) };
 }
 
+const isSeen = (r) => r !== null && typeof r === "object" && typeof r.id === "string" && Number.isInteger(r.version);
+/** What the admin is shown of a record: every field a choice can overwrite or delete. */
+const shown = (row) => ({ id: row.id, version: row.rowVersion, ttl: row.ttl ?? null, records: [...(row.records ?? [])], comment: row.comment ?? null });
+const shownIn = (rows) => rows.map((row) => ({ owner: row.name, type: row.type, source: row.source ?? "manual", ...shown(row) }));
+/** THE RULE: what a choice carries back is what would be shown for it now. Every shown field counts; absent reads as null. */
+function sameShown(given, now) {
+	if (now === null || typeof now !== "object") return (given ?? null) === now;
+	if (given === null || typeof given !== "object" || (Array.isArray(now) && given.length !== now.length)) return false;
+	return Object.keys(now).every((key) => sameShown(given[key], now[key]));
+}
+const byId = (rows) => [...rows].sort((a, b) => (a.id < b.id ? -1 : 1));
 /** A zone row's view list (M6): `forward.views` on a forward zone, `secondary.views` on a stub, nothing otherwise. */
 export function viewListOf(zoneRow) {
 	if (zoneRow?.kind === "forward") return Array.isArray(zoneRow.forward?.views) ? zoneRow.forward.views : null;
@@ -140,7 +163,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		const choice = parseChoice(raw);
 		if (!choice) {
 			// RS-3's malformed shape is a PLAN refusal: the dry run reports it, the real run throws it.
-			planRefusals.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: "every conflict choice is { zone, owner, type, source, choice, existing, moved }" });
+			planRefusals.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: "every conflict choice is { zone, owner, type, source, choice, existing, moved } (and merge for a merge), the rows as the dry run showed them" });
 			continue;
 		}
 		if (!choicesByZone.has(choice.zone)) choicesByZone.set(choice.zone, []);
@@ -157,7 +180,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		if (given && entry === null) {
 			// A malformed entry: the zone is planned with no action and the refusal reported (thrown on the real run).
 			// The zone's rrsets count is its TAGGED count, not zero (the z1b r2 review's nit).
-			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: unchangedForwardOf(zoneRow), conflicts: [], refusals: [{ code: ZoneErrorCode.BAD_RESOLUTION, message: `the resolution for zone "${zoneName}" is neither { replace: <view name> } nor { drop: true }` }], writes: [], zoneWrite: null });
+			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: unchangedForwardOf(zoneRow), conflicts: [], refusals: [{ code: ZoneErrorCode.BAD_RESOLUTION, message: `the resolution for zone "${zoneName}" is neither { replace: <view name> } nor { drop: true, rows, forward }` }], rows: shownIn(tagged), writes: [], zoneWrite: null });
 			continue;
 		}
 		if (!referenced) {
@@ -169,7 +192,8 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			// `action: null` — the §11.3 shape's zones entry (kind, rrsets, forward) so the dialog has something
 			// to show for every zone (the z1b r2 review's should-fix 1).
 			missing.push(zoneName);
-			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: unchangedForwardOf(zoneRow), conflicts: [], refusals: [], writes: [], zoneWrite: null });
+			total += tagged.length;
+			planZones.push({ zone: zoneName, kind: zoneRow.kind, action: null, to: null, rrsets: tagged.length, forward: unchangedForwardOf(zoneRow), conflicts: [], refusals: [], rows: shownIn(tagged), writes: [], zoneWrite: null });
 			continue;
 		}
 
@@ -184,11 +208,15 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 
 		// The conflicts (§11.4): a moving rrset whose (owner, type, source) already exists tagged `to` in the same
 		// zone. An untagged rrset there is not a conflict — the override (§10.3) is the intended result.
+		const list = viewListOf(zoneRow);
 		const conflictsHere = [];
 		const unresolved = [];
 		if (action === "replace") {
+			// The target view's rows, looked up once: a row's slot is its owner, type and source.
+			const slot = (row) => `${foldKey(row.name)}|${row.type}|${row.source}`;
+			const targets = new Map(rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === to).map((row) => [slot(row), row]));
 			for (const moved of moving) {
-				const existing = rrsetRows.find((row) => row?.zone === zoneRow.key && row?.view === to && foldKey(row.name) === foldKey(moved.name) && row.type === moved.type && row.source === moved.source);
+				const existing = targets.get(slot(moved));
 				if (!existing) continue;
 				const choices = noMergeTypes().has(moved.type) ? ["overwrite", "keep"] : ["overwrite", "keep", "merge"];
 				conflictsHere.push({
@@ -198,8 +226,9 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 					owner: moved.name,
 					type: moved.type,
 					source: moved.source ?? "manual",
-					moved: { id: moved.id, rowVersion: moved.rowVersion, ttl: moved.ttl ?? null, records: [...(moved.records ?? [])] },
-					existing: { id: existing.id, rowVersion: existing.rowVersion, ttl: existing.ttl ?? null, records: [...(existing.records ?? [])] },
+					moved: shown(moved),
+					existing: shown(existing),
+					merge: choices.includes("merge") ? { ttl: minTtl(existing.ttl, moved.ttl, zoneRow) } : null,
 					choices,
 					changed: false
 				});
@@ -209,14 +238,26 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		// Apply the given choices to the conflicts (§11.4): rowVersions must still match; a mismatched choice is
 		// unresolved and re-asked flagged `changed`; a choice for a conflict that is gone is reported in `ignored`.
 		const givenChoices = zoneChoices;
+		total += conflictsHere.length; // a conflict can write both rows
 		const applied = new Map(); // moved.id → { choice, existingRow, movedRow }
+		const same = (c, given) => foldKey(c.owner) === foldKey(given.owner) && c.type === given.type && c.source === given.source;
+		const refused = new Set(); // conflicts given two choices: refused, whichever came first
+		for (const conflict of conflictsHere) {
+			if (givenChoices.filter((given) => same(conflict, given)).length < 2) continue;
+			refused.add(conflict);
+			refusals.push({ code: ZoneErrorCode.BAD_RESOLUTION, message: `the conflict at "${conflict.owner}" was given more than one choice — send one`, owner: conflict.owner });
+		}
 		for (const givenChoice of givenChoices) {
-			const conflict = conflictsHere.find((c) => foldKey(c.owner) === foldKey(givenChoice.owner) && c.type === givenChoice.type && c.source === givenChoice.source);
+			const conflict = conflictsHere.find((c) => same(c, givenChoice));
+			if (refused.has(conflict)) continue;
 			if (!conflict) {
-				ignored.push(givenChoice);
+				const left = action === "replace" ? moving.find((row) => foldKey(row.name) === foldKey(givenChoice.owner) && row.type === givenChoice.type && (row.source ?? "manual") === givenChoice.source) : null;
+				if (left) {
+					if (!unresolved.some((u) => u.existing === null && same(u, givenChoice))) unresolved.push({ zone: zoneName, owner: left.name, type: left.type, source: left.source ?? "manual", moved: shown(left), existing: null, choices: [], changed: true });
+				} else ignored.push(givenChoice);
 				continue;
 			}
-			if (conflict.existing.rowVersion !== givenChoice.existing || conflict.moved.rowVersion !== givenChoice.moved) {
+			if (!sameShown(givenChoice.existing, conflict.existing) || !sameShown(givenChoice.moved, conflict.moved) || (givenChoice.choice === "merge" && !sameShown(givenChoice.merge, conflict.merge))) {
 				conflict.changed = true; // re-ask with the current rows (§11.4)
 				unresolved.push(conflict);
 				continue;
@@ -233,26 +274,33 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			if (!applied.has(conflict.moved.id) && !unresolved.includes(conflict)) unresolved.push(conflict);
 		}
 
+		if (action === "drop" && entry.rows) {
+			const now = { rows: shownIn(moving), forward: list?.includes(view) ? { before: [...list], after: listAfter(list, view, action, to) } : null };
+			// Only the list as it was is compared: what the drop leaves behind follows from it, and the first preview
+			// of a forward zone, made before any action was picked, shows the list unchanged as `after`.
+			const compared = { rows: byId(now.rows), forward: now.forward && { before: now.forward.before } };
+			if (!sameShown({ rows: byId(entry.rows), forward: entry.forward }, compared)) unresolved.push({ zone: zoneName, action: "drop", changed: true, ...now });
+		}
+		const touched = [...moving, ...[...applied.values()].filter((a) => a.choice !== "keep").map((a) => a.existingRow)];
+		for (const row of touched) if ((row.source ?? "manual") !== "manual") refusals.push({ code: ZoneErrorCode.BAD_SOURCE, message: `"${row.name}" is written by another extension (source "${row.source}"); change it there`, owner: row.name });
 		// The rrset writes (§11.5's order): the conflict choices first, then the moves or the tagged deletes. Every
 		// write carries ifRevision from the preflight read.
 		const writes = [];
 		for (const appliedRow of applied.values()) {
 			const { choice, conflict } = appliedRow;
 			if (choice === "overwrite") {
-				// The head (the existing row's delete) is a SINGLE apply before the batch (§11.5 with transactions
-				// off: a stale head throws before its tail or the moves run, so nothing is half-deleted).
-				writes.push({ op: "delete", id: conflict.existing.id, ifRevision: conflict.existing.rowVersion, owner: conflict.owner, type: conflict.type, single: true });
-				writes.push(retagOf(conflict.moved, to));
+				// The head (the staying row's update) is a SINGLE apply before the batch, with the moved row's delete after it.
+				const { records, ttl, comment } = conflict.movedRow;
+				writes.push({ op: "update", id: conflict.existing.id, fields: { records: [...records], ttl: ttl ?? null, comment: comment ?? null }, ifRevision: conflict.existing.version, owner: conflict.owner, type: conflict.type, single: true });
+				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.version, owner: conflict.owner, type: conflict.type });
 			} else if (choice === "keep") {
-				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.rowVersion, owner: conflict.owner, type: conflict.type });
+				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.version, owner: conflict.owner, type: conflict.type });
 			} else {
 				const records = [...new Set([...(conflict.existing.records ?? []), ...(conflict.moved.records ?? [])])];
-				const ttl = minTtl(conflict.existing.ttl, conflict.moved.ttl, zoneRow);
-				// The merge's update is the pair's head: single, for the same reason — a stale update must throw
-				// before the delete of the moved row runs (with transactions off a batch item's failure does not
-				// stop the batch, and a deleted moved row loses its records for good).
-				writes.push({ op: "update", id: conflict.existing.id, fields: { records, ttl, comment: appliedRow.existingRow.comment ?? null }, ifRevision: conflict.existing.rowVersion, owner: conflict.owner, type: conflict.type, single: true });
-				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.rowVersion, owner: conflict.owner, type: conflict.type });
+				const { ttl } = conflict.merge;
+				// The merge's update is the pair's head, single like the overwrite's, with the moved row's delete after it.
+				writes.push({ op: "update", id: conflict.existing.id, fields: { records, ttl, comment: appliedRow.existingRow.comment ?? null }, ifRevision: conflict.existing.version, owner: conflict.owner, type: conflict.type, single: true });
+				writes.push({ op: "delete", id: conflict.moved.id, ifRevision: conflict.moved.version, owner: conflict.owner, type: conflict.type });
 			}
 		}
 		for (const moved of moving) {
@@ -262,7 +310,6 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		}
 
 		// The zone's view list (M6) and the zone write when it changes.
-		const list = viewListOf(zoneRow);
 		const namesView = Array.isArray(list) && list.includes(view);
 		let forward = null;
 		let zoneWrite = null;
@@ -275,19 +322,22 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			}
 		}
 
-		// RS-6: the post-state passes the full-zone preview — the moves, deletes and choices applied, the list
-		// swapped. A zone with UNRESOLVED conflicts has no decided post-state: the preview waits for the choices
+		// RS-6: the post-state passes the preview — the moves, deletes and choices applied, the list swapped — of the
+		// names the removal touches, as the record writes preview only the name they change (a fault at another name
+		// of the zone isn't this removal's). A zone with UNRESOLVED conflicts has no decided post-state: the preview waits for the choices
 		// (the real run re-plans with them; the dry run reports the conflicts instead). The preview's refusal is
 		// the zone's refusal, with its owner when the compiler named one.
 		if (unresolved.length === 0) try {
 			// The rows the choices DELETE leave the post state: the moved row on keep and merge, and the EXISTING
 			// row on overwrite (the z1b r2 review's must-fix 1 — without it the compiler joins the two rows and
 			// every CNAME overwrite is refused CNAME_MULTIPLE).
-			const overwriteExisting = new Set([...applied.values()].filter((a) => a.choice === "overwrite").map((a) => a.existingRow.id));
+			const overwritten = new Map([...applied.values()].filter((a) => a.choice === "overwrite").map((a) => [a.existingRow.id, a.movedRow]));
+			const names = new Set(moving.map((row) => foldKey(row.name)));
 			const postRows = rrsetRows
-				.filter((row) => row?.zone === zoneRow.key)
+				.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name)))
 				.map((row) => {
-					if (overwriteExisting.has(row.id)) return null; // the existing row is deleted by the overwrite
+					if (overwritten.has(row.id)) return { ...row, records: overwritten.get(row.id).records, ttl: overwritten.get(row.id).ttl, comment: overwritten.get(row.id).comment };
+					if (applied.get(row.id)?.choice === "overwrite") return null;
 					if (row.view !== view) return row;
 					const appliedChoice = applied.get(row.id);
 					if (appliedChoice?.choice === "keep") return null; // the moved row is deleted
@@ -302,14 +352,14 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 				const idx = postRows.findIndex((row) => row.id === appliedRow.conflict.existing.id);
 				if (idx >= 0) {
 					const records = [...new Set([...(appliedRow.conflict.existing.records ?? []), ...(appliedRow.conflict.moved.records ?? [])])];
-					postRows[idx] = { ...postRows[idx], records, ttl: minTtl(appliedRow.conflict.existing.ttl, appliedRow.conflict.moved.ttl, zoneRow) };
+					postRows[idx] = { ...postRows[idx], records, ttl: appliedRow.conflict.merge.ttl };
 				}
 			}
 			const zoneValue = { ...zoneValueOf(zoneRow) };
 			if (namesView && zoneValue.kind === "forward") zoneValue.forward = { ...zoneValue.forward, views: forward.after };
 			if (namesView && zoneValue.kind === "stub") zoneValue.secondary = { ...zoneValue.secondary, views: forward.after };
 			previewZone(zoneValue, postRows.map((row) => ({ zone: row.zone, name: row.name, type: row.type, view: row.view ?? null, ttl: row.ttl ?? null, records: row.records, comment: row.comment ?? null, source: row.source ?? "manual" })));
-		// catch-exempt: the plan's RS-6 preview (§11.3) — a post-state refusal is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Fail-closed: anything that is not a ZoneError is a code fault and propagates.
+		// catch-exempt: the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates
 		} catch (err) {
 			if (!(err instanceof ZoneError)) throw err;
 			refusals.push({ code: err.code, message: err.message, ...(err.owner ? { owner: err.owner } : {}) });
@@ -324,15 +374,18 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			forward,
 			conflicts: unresolved,
 			refusals,
+			rows: shownIn(moving),
+			unseen: action === "drop" && !entry.rows,
 			writes,
 			zoneWrite
 		});
 	}
 
-	if (total > RESOLVE_RRSET_LIMIT) {
+	const most = resolveLimit(rrsets.length);
+	if (total > most) {
 		// RS-5 is a PLAN refusal: the dry run reports it (the §11.3 shape's `refusals`), the real run throws it
 		// in table order (the z1b r2 review's should-fix 2).
-		planRefusals.push({ code: ZoneErrorCode.RESOLVE_TOO_LARGE, message: `the plan moves or deletes ${total} rrsets, above the ${RESOLVE_RRSET_LIMIT} cap (RS-5)` });
+		planRefusals.push({ code: ZoneErrorCode.RESOLVE_TOO_LARGE, message: `removing "${view}" changes ${total} records; with ${rrsets.length} records stored, one removal can change at most ${most}` });
 	}
 
 	// The choices left in the map belong to zones that were never processed — skipped, missing or unplanned —
@@ -351,11 +404,9 @@ function retagOf(row, to) {
  * ttls the rows will actually serve (the z1b r2 review's should-fix 5 — a null existing ttl against a 7200 moved
  * ttl takes the zone default, not the higher value). Two nulls stay null: both inherit. */
 function minTtl(a, b, zoneRow) {
-	const inherit = zoneRow?.defaultTtl ?? null;
+	const inherit = zoneRow?.defaultTtl ?? DEFAULT_TTL;
 	if (typeof a !== "number" && typeof b !== "number") return null; // both inherit: the merge stays inheriting
 	const ea = typeof a === "number" ? a : inherit;
 	const eb = typeof b === "number" ? b : inherit;
-	if (ea === null) return eb;
-	if (eb === null) return ea;
 	return Math.min(ea, eb);
 }

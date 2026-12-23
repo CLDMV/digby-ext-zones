@@ -65,20 +65,27 @@ const primary = async (name) => {
 	expect((await t.api.zones.record.set({ name, kind: "primary", soa: SOA, defaultTtl: 3600 })).status).toBe("applied");
 	await rr(name, name, NS, null, [{ target: `ns1.${name}` }]);
 };
-const choiceOf = (c, choice) => ({ zone: c.zone, owner: c.owner, type: c.type, source: c.source, choice, existing: c.existing.rowVersion, moved: c.moved.rowVersion });
+const choiceOf = (c, choice) => ({ zone: c.zone, owner: c.owner, type: c.type, source: c.source, choice, existing: c.existing, moved: c.moved, merge: c.merge });
+/** A real run, inside one transactional action, as views' remove calls it. */
+const resolveIn = (input) => t.actions.act("zones.view.resolve", [input], { sub: "p_admin", email: "admin@example.com", deviceId: "d_admin", isAdmin: true, roles: [] });
+/** A drop carrying back what the dry run shows for it. */
+const dropOf = async (view, zone) => {
+	const { rows, forward } = (await t.api.zones.view.resolve({ view, resolutions: { [zone]: { drop: true } }, dryRun: true })).zones.find((z) => z.zone === zone);
+	return { drop: true, rows, forward };
+};
 
 describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () => {
 	it("RS-6 with overwrite: a CNAME conflict's overwrite choice resolves (the existing row leaves the post state)", async () => {
 		await primary("cnow.example.");
 		await rr("cnow.example.", "www.cnow.example.", CNAME, "pa2", [{ target: "one.example." }]);
 		await rr("cnow.example.", "www.cnow.example.", CNAME, "pa", [{ target: "two.example." }]);
-		const first = await t.api.zones.view.resolve({ view: "pa", resolutions: { "cnow.example.": { replace: "pa2" } } });
+		const first = await resolveIn({ view: "pa", resolutions: { "cnow.example.": { replace: "pa2" } } });
 		expect(first.status).toBe("conflicts");
 		expect(first.conflicts[0].choices).toEqual(["overwrite", "keep"]); // no merge for a CNAME (RS-3)
-		const out = await t.api.zones.view.resolve({ view: "pa", resolutions: { "cnow.example.": { replace: "pa2" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
+		const out = await resolveIn({ view: "pa", resolutions: { "cnow.example.": { replace: "pa2" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
 		expect(out.status).toBe("resolved");
 		const after = (await rows("rrset")).filter((row) => row.zone === "cnow.example." && row.name === "www.cnow.example.");
-		expect(after).toHaveLength(1); // the existing row is gone; the moved one landed
+		expect(after).toHaveLength(1); // the existing row holds the moved row's records; the moved row is gone
 		expect(after[0].view).toBe("pa2");
 		expect(after[0].records).toEqual(["two.example."]);
 	});
@@ -89,7 +96,7 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		await rr("race.example.", "www.race.example.", A, "pe2", [{ address: "192.0.2.6" }]);
 		// The plan never sees the pe2 row: the preflight read predates it, so the retag hits the store's unique key.
 		globalThis.__z1bIn = (input) => ({ ...input, rrsets: input.rrsets.filter((r) => !(r.zone === "race.example." && r.view === "pe2")) });
-		const err = await t.api.zones.view.resolve({ view: "pe", resolutions: { "race.example.": { replace: "pe2" } } }).catch((e) => e);
+		const err = await resolveIn({ view: "pe", resolutions: { "race.example.": { replace: "pe2" } } }).catch((e) => e);
 		globalThis.__z1bIn = null;
 		expect(err?.code).toBe("RESOLVE_STALE");
 		expect((await rows("rrset")).filter((row) => row.zone === "race.example." && row.view === "pe")).toHaveLength(1); // nothing landed
@@ -99,7 +106,7 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		await primary("own.example.");
 		await rr("own.example.", "www.own.example.", A, "pb", [{ address: "192.0.2.5" }]);
 		await rr("own.example.", "www.own.example.", CNAME, "pb2", [{ target: "elsewhere.example." }]);
-		const err = await t.api.zones.view.resolve({ view: "pb", resolutions: { "own.example.": { replace: "pb2" } } }).catch((e) => e);
+		const err = await resolveIn({ view: "pb", resolutions: { "own.example.": { replace: "pb2" } } }).catch((e) => e);
 		expect(err?.code).toBe("CNAME_COEXISTENCE");
 		expect(err?.fields?.owner).toBe("www.own.example.");
 	});
@@ -111,7 +118,7 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		await primary("ord2.example.");
 		await rr("ord1.example.", "www.ord1.example.", A, "pc", [{ address: "192.0.2.5" }]);
 		await rr("ord1.example.", "www.ord1.example.", CNAME, "pc2", [{ target: "elsewhere.example." }]);
-		const err = await t.api.zones.view.resolve({ view: "pc", resolutions: { "ord1.example.": { replace: "pc2" }, "ord2.example.": { replace: "pc" } } }).catch((e) => e);
+		const err = await resolveIn({ view: "pc", resolutions: { "ord1.example.": { replace: "pc2" }, "ord2.example.": { replace: "pc" } } }).catch((e) => e);
 		expect(err?.code).toBe("BAD_RESOLUTION");
 		expect(err?.fields?.["ord1.example."]).toBe("CNAME_COEXISTENCE");
 		expect(err?.fields?.["ord2.example."]).toBe("BAD_RESOLUTION");
@@ -127,7 +134,7 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		// One zone has an entry, the other none: RS-1 is the table's head, so the real run refuses — a zone whose
 		// entry is absent (or that started using the view after the dry run) can never slip through silently, and
 		// a direct caller never gets a false `resolved`.
-		const err = await t.api.zones.view.resolve({ view: "pd", resolutions: { "rs1a.example.": { drop: true } } }).catch((e) => e);
+		const err = await resolveIn({ view: "pd", resolutions: { "rs1a.example.": { drop: true } } }).catch((e) => e);
 		expect(err?.code).toBe("RESOLUTION_MISSING");
 		expect(err?.fields?.zones).toBe("rs1b.example.");
 		// Nothing was written: both zones' rows are still tagged.
@@ -141,7 +148,7 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 	it("a stub zone's secondary.views swaps on replace and empties to [] on drop, primaries kept", async () => {
 		expect((await t.api.zones.record.set({ name: "stub1.example.net.", kind: "stub", secondary: { primaries: ["192.0.2.54:5353"], views: ["pf", "office"] } })).status).toBe("applied");
 		expect((await t.api.zones.record.set({ name: "stub2.example.net.", kind: "stub", secondary: { primaries: ["192.0.2.54:5353"], views: ["pf"] } })).status).toBe("applied");
-		const out = await t.api.zones.view.resolve({ view: "pf", resolutions: { "stub1.example.net.": { replace: "office" }, "stub2.example.net.": { drop: true } } });
+		const out = await resolveIn({ view: "pf", resolutions: { "stub1.example.net.": { replace: "office" }, "stub2.example.net.": await dropOf("pf", "stub2.example.net.") } });
 		expect(out.status).toBe("resolved");
 		const z = await rows("zone");
 		const s1 = z.find((row) => row.name === "stub1.example.net.");
@@ -159,18 +166,18 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		// A forward zone joins the plan so the ZONE write exists too (a primary zone carries no view list, so its
 		// plan has no zoneWrite — M6: the list lives on forward and stub zones).
 		await t.api.zones.record.set({ name: "fww.example.net.", kind: "forward", forward: { to: ["192.0.2.53:5353"], views: ["pg", "office"] } });
-		const first = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" }, "fww.example.net.": { replace: "office" } } });
+		const first = await resolveIn({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" }, "fww.example.net.": { replace: "office" } } });
 		globalThis.__z1bPlans = [];
-		const out = await t.api.zones.view.resolve({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" }, "fww.example.net.": { replace: "office" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
+		const out = await resolveIn({ view: "pg", resolutions: { "wo.example.": { replace: "pg2" }, "fww.example.net.": { replace: "office" } }, conflicts: [choiceOf(first.conflicts[0], "overwrite")] });
 		const plan = globalThis.__z1bPlans.at(-1); // the plan is captured during the resolve — read it BEFORE clearing
 		globalThis.__z1bPlans = null;
 		expect(out.status).toBe("resolved");
 		const zonePlan = plan.zones.find((z) => z.zone === "wo.example.");
-		// The order: the overwrite's delete (the choice's head, single), then the retags (the moved row and the
-		// plain move) — the choice heads precede every tail and move.
-		expect(zonePlan.writes[0]).toMatchObject({ op: "delete", single: true });
+		// The order: the overwrite's update of the staying row (the choice's head, single), then the moved row's
+		// delete and the plain move — the choice heads precede every tail and move.
+		expect(zonePlan.writes[0]).toMatchObject({ op: "update", single: true });
 		expect(zonePlan.writes.slice(1).every((w) => !w.single)).toBe(true);
-		expect(zonePlan.writes[1].op).toBe("update"); // the moved row's retag
+		expect(zonePlan.writes[1].op).toBe("delete"); // the moved row's delete
 		// The forward zone's plan: no rrset writes, the zone write last with its own ifRevision.
 		const fwPlan = plan.zones.find((z) => z.zone === "fww.example.net.");
 		expect(fwPlan.writes).toEqual([]);
@@ -185,10 +192,10 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 	it("chunking: a zone of 450 tagged rrsets replaces and then drops (batches of at most 200)", async () => {
 		await primary("big.example.");
 		for (let i = 0; i < 450; i++) await rr("big.example.", `h${i}.big.example.`, A, "ph", [{ address: `192.0.2.${(i % 250) + 1}` }]);
-		const out = await t.api.zones.view.resolve({ view: "ph", resolutions: { "big.example.": { replace: "ph2" } } });
+		const out = await resolveIn({ view: "ph", resolutions: { "big.example.": { replace: "ph2" } } });
 		expect(out.status).toBe("resolved");
 		expect((await rows("rrset")).filter((row) => row.zone === "big.example." && row.view === "ph2")).toHaveLength(450);
-		const out2 = await t.api.zones.view.resolve({ view: "ph2", resolutions: { "big.example.": { drop: true } } });
+		const out2 = await resolveIn({ view: "ph2", resolutions: { "big.example.": await dropOf("ph2", "big.example.") } });
 		expect(out2.status).toBe("resolved");
 		expect((await rows("rrset")).filter((row) => row.zone === "big.example." && row.view !== null)).toHaveLength(0);
 	}, 600_000);
@@ -201,16 +208,13 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 			for (const z of plan.zones) if (z.zone === "cas.example.") z.writes[0] = { ...z.writes[0], ifRevision: z.writes[0].ifRevision + 3 };
 			return plan;
 		};
-		const err = await t.api.zones.view.resolve({ view: "pi", resolutions: { "cas.example.": { replace: "pi2" } } }).catch((e) => e);
+		const err = await resolveIn({ view: "pi", resolutions: { "cas.example.": { replace: "pi2" } } }).catch((e) => e);
 		globalThis.__z1bOut = null;
 		expect(err?.code).toBe("RESOLVE_STALE");
 	});
 
-	// THE ROLLBACK NOTE (should-fix 9): with transactions on, remove runs as one ACTION only when the call runs
-	// inside one (views' remove action, §11.5) — a host-standing `t.api` call opens no action, so this suite
-	// cannot show a RESOLVE_STALE rolling the whole run back (the reviewer's PROBE-STALE-CAS saw a stale
-	// mid-batch leave the earlier items applied). The proof belongs to V4b's composed suite, which runs the
-	// leaf inside views' remove action; nothing here can pin it earlier.
+	// Every real run here is inside one action (`resolveIn`), so a refusal rolls the whole run back. That the view's
+	// own delete rolls back with it is V4b's composed suite to prove.
 	// The RS-5 perf gate runs only when DIGBY_RS5_PERF=1. The measured cost of 2,000 moves over ten zones of
 	// 5,000 rrsets is ~430 s against the design's 5 s gate (~87x), and the cap decision — the design's own
 	// "lower the cap to the largest round figure that passes" — is pending with the user (CLDMV/digby#15, the
@@ -246,7 +250,7 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 		expect(seeded).toHaveLength(10 * 5000);
 		const resolutions = Object.fromEntries(zones.map((zone) => [zone, { replace: "pj2" }]));
 		const t0 = Date.now();
-		const out = await t.api.zones.view.resolve({ view: "pj", resolutions });
+		const out = await resolveIn({ view: "pj", resolutions });
 		const ms = Date.now() - t0;
 		console.log("RS-5 PERF ms:", ms);
 		expect(out.status).toBe("resolved");

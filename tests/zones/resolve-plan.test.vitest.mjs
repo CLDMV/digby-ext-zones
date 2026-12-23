@@ -5,7 +5,7 @@
 
 /**
  * @fileoverview The view.resolve PLAN BUILDER's unit suite (CLDMV/digby#15 §11.3–§11.4, the z1b r2 review): the
- * RS-6 post-state preview with an overwrite choice (the existing row leaves the post state — a CNAME overwrite can
+ * RS-6 post-state preview with an overwrite choice (the existing row takes the moved records — a CNAME overwrite can
  * resolve), the merge TTL compared on EFFECTIVE ttls, stale choices for unplanned zones reported in `ignored`, the
  * fail-closed preview catch, the dry-run's report-don't-throw refusals (RS-5, a malformed choice), zones without an
  * entry planned with `action: null`, and the choice-pair heads marked `single` for the leaf's apply order. Fixtures:
@@ -35,30 +35,32 @@ const NS = 2;
 const zoneRow = { id: "z1", key: "u.example.", name: "u.example.", kind: "primary", rowVersion: 1, defaultTtl: 3600, soa: { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 } };
 const ns = { id: "n1", zone: "u.example.", name: "u.example.", type: NS, view: null, ttl: null, records: ["ns1.u.example."], comment: null, source: "manual", rowVersion: 1 };
 const moved = { id: "m1", zone: "u.example.", name: "www.u.example.", type: A, view: "lan", ttl: null, records: ["192.0.2.1"], comment: null, source: "manual", rowVersion: 1 };
+/** A row as the dry run shows it: what a choice carries back. */
+const shownOf = ({ id, rowVersion, ttl, records, comment }) => ({ id, version: rowVersion, ttl, records, comment });
 
 describe("the resolve plan builder (§11.3–§11.4, the z1b r2 review)", () => {
-	it("RS-6 with overwrite: the existing row leaves the post state — a CNAME overwrite previews clean", () => {
-		// The moved CNAME and an existing CNAME at the same owner on the target view: overwrite deletes the
-		// existing, so the post state carries exactly one CNAME — no CNAME_COEXISTENCE refusal.
+	it("RS-6 with overwrite: the existing row takes the moved row's records — a CNAME overwrite previews clean", () => {
+		// The moved CNAME and an existing CNAME at the same owner on the target view: overwrite puts the
+		// moved records in the existing row, so the post state carries exactly one CNAME — no CNAME_COEXISTENCE refusal.
 		const existing = { id: "e1", zone: "u.example.", name: "www.u.example.", type: CNAME, view: "lan2", ttl: null, records: ["one.example."], comment: null, source: "manual", rowVersion: 1 };
 		const movedCname = { ...moved, type: CNAME, records: ["two.example."] };
-		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: CNAME, source: "manual", choice: "overwrite", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns, movedCname, existing] });
+		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: CNAME, source: "manual", choice: "overwrite", existing: shownOf(existing), moved: shownOf(movedCname) }], zones: [zoneRow], rrsets: [ns, movedCname, existing] });
 		expect(plan.zones[0].refusals).toEqual([]);
-		// And the choice's head (the existing row's delete) is a single apply before the batch.
-		const del = plan.zones[0].writes.find((w) => w.op === "delete" && w.id === existing.id);
-		expect(del).toMatchObject({ op: "delete", id: existing.id, single: true, ifRevision: 1 });
+		// And the choice's head (the staying row's update) is a single apply before the batch.
+		const head = plan.zones[0].writes.find((w) => w.id === existing.id);
+		expect(head).toMatchObject({ op: "update", id: existing.id, fields: { records: ["two.example."] }, single: true, ifRevision: 1 });
 	});
 
 	it("RS-6 with keep: the moved row leaves the post state; the existing stays", () => {
 		const existing = { id: "e1", zone: "u.example.", name: "www.u.example.", type: A, view: "lan2", ttl: null, records: ["192.0.2.2"], comment: null, source: "manual", rowVersion: 1 };
-		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns, moved, existing] });
+		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: shownOf(existing), moved: shownOf(moved) }], zones: [zoneRow], rrsets: [ns, moved, existing] });
 		expect(plan.zones[0].refusals).toEqual([]);
 	});
 
 	it("the merge TTL compares EFFECTIVE ttls — a null ttl inherits the zone default, never picks the higher one", () => {
 		const existing = { id: "e1", zone: "u.example.", name: "www.u.example.", type: A, view: "lan2", ttl: null, records: ["192.0.2.2"], comment: null, source: "manual", rowVersion: 1 };
 		const movedHigh = { ...moved, ttl: 7200 };
-		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "merge", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns, movedHigh, existing] });
+		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "merge", existing: shownOf(existing), moved: shownOf(movedHigh), merge: { ttl: 3600 } }], zones: [zoneRow], rrsets: [ns, movedHigh, existing] });
 		const update = plan.zones[0].writes.find((w) => w.op === "update");
 		expect(update.fields.ttl).toBe(3600); // the existing's effective ttl (the zone default) is lower than 7200
 		expect(update).toMatchObject({ single: true, ifRevision: 1 });
@@ -66,20 +68,20 @@ describe("the resolve plan builder (§11.3–§11.4, the z1b r2 review)", () => 
 
 	it("the merge TTL takes the lower explicit ttl; two nulls stay null (the zone default inherits)", () => {
 		const existing = { id: "e1", zone: "u.example.", name: "www.u.example.", type: A, view: "lan2", ttl: 600, records: ["192.0.2.2"], comment: null, source: "manual", rowVersion: 1 };
-		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "merge", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns, moved, existing] });
+		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "merge", existing: shownOf(existing), moved: shownOf(moved), merge: { ttl: 600 } }], zones: [zoneRow], rrsets: [ns, moved, existing] });
 		expect(plan.zones[0].writes.find((w) => w.op === "update").fields.ttl).toBe(600);
-		const bothNull = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "merge", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns, moved, { ...existing, ttl: null }] });
+		const bothNull = buildPlan({ view: "lan", resolutions: { "u.example.": { replace: "lan2" } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "merge", existing: shownOf({ ...existing, ttl: null }), moved: shownOf(moved), merge: { ttl: null } }], zones: [zoneRow], rrsets: [ns, moved, { ...existing, ttl: null }] });
 		expect(bothNull.zones[0].writes.find((w) => w.op === "update").fields.ttl).toBeNull();
 	});
 
 	it("a choice for a zone that is skipped (no longer references the view) is reported in ignored", () => {
-		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { drop: true } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns] });
+		const plan = buildPlan({ view: "lan", resolutions: { "u.example.": { drop: true } }, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: { id: "e1", version: 1 }, moved: { id: "m1", version: 1 } }], zones: [zoneRow], rrsets: [ns] });
 		expect(plan.skipped).toEqual(["u.example."]);
-		expect(plan.ignored).toEqual([{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: 1, moved: 1 }]);
+		expect(plan.ignored).toEqual([{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: { id: "e1", version: 1 }, moved: { id: "m1", version: 1 } }]);
 	});
 
 	it("a choice for a zone with no entry (RS-1 missing) is reported in ignored too", () => {
-		const plan = buildPlan({ view: "lan", resolutions: {}, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: 1, moved: 1 }], zones: [zoneRow], rrsets: [ns, moved] });
+		const plan = buildPlan({ view: "lan", resolutions: {}, conflicts: [{ zone: "u.example.", owner: "www.u.example.", type: A, source: "manual", choice: "keep", existing: { id: "e1", version: 1 }, moved: { id: "m1", version: 1 } }], zones: [zoneRow], rrsets: [ns, moved] });
 		expect(plan.missing).toEqual(["u.example."]);
 		expect(plan.ignored).toHaveLength(1);
 	});

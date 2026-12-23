@@ -71,11 +71,12 @@ export const ZoneErrorCode = Object.freeze({
 	MISSING_GLUE: "MISSING_GLUE", // check warning W3: an NS target inside its delegation's own bailiwick with no A/AAAA there
 	OVERRIDE_ACTIVE: "OVERRIDE_ACTIVE", // check warning W4: a manual rrset overriding a sourced one — informational
 	// The view.resolve preflight (CLDMV/digby#15 §11.3)
-	BAD_RESOLUTION: "BAD_RESOLUTION", // a resolutions entry that is not exactly { replace: <name ≠ view> } or { drop: true }, or a malformed or merge-incapable conflict choice (RS-2, RS-3)
-	RESOLVE_TOO_LARGE: "RESOLVE_TOO_LARGE", // the plan moves or deletes more than the 2,000-rrset cap (RS-5)
+	BAD_RESOLUTION: "BAD_RESOLUTION", // a resolutions entry that is not exactly { replace: <name ≠ view> } or { drop: true, rows, forward }, a real drop without rows, a malformed, merge-incapable or doubled conflict choice (RS-2, RS-3)
+	RESOLVE_TOO_LARGE: "RESOLVE_TOO_LARGE", // the plan moves or deletes more rrsets than one removal can finish in time with this many stored — never above 2,000 (RS-5)
 	RESOLUTION_MISSING: "RESOLUTION_MISSING", // a zone references the view but the caller gave it no entry (RS-1, the real run's first refusal)
-	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict` — the data changed after the preflight read (RS-8)
-	VIEW_CONFLICT: "VIEW_CONFLICT", // strict mode: unresolved conflicts answer the refusal with the list (RS-7)
+	NEEDS_TRANSACTION: "NEEDS_TRANSACTION", // a real run outside one transactional action: a failure partway could not be undone, so nothing is read or written
+	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict`, `not-found` or a unique-key clash, or set a write aside for review — the data changed after the read (RS-8)
+	VIEW_CONFLICT: "VIEW_CONFLICT", // strict mode: unresolved conflicts answer the refusal with their count; the list comes from a dry run (RS-7)
 	// Wiring
 	WIRE_NOT_READY: "WIRE_NOT_READY" // a call reached the wire before activate() captured the surface (setWire not yet called)
 });
