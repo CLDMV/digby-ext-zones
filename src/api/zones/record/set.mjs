@@ -29,8 +29,9 @@
  * `EXAMPLE.` and `example.` are one zone and one rrset. A zone write never carries `serial` or `fingerprint` — the
  * fields are server-written; only the compile pass writes them.
  *
- * The write carries `ifRevision` from the record as it was read, so a concurrent change answers `conflict` instead of
- * silently overwriting it.
+ * The write carries `ifRevision` and `base` from the record as it was read: a concurrent change answers `conflict`
+ * instead of silently overwriting it, and after a backup restore (which marks the revisions it removed superseded) the
+ * store accepts the update only with `base`, so without it every later edit would be answered `conflict`.
  */
 
 import { self } from "@cldmv/rummage/runtime";
@@ -106,6 +107,6 @@ export default async function set(mutation) {
 		op: current ? "update" : "create",
 		id,
 		fields,
-		...(current ? { ifRevision: current.rowVersion } : {})
+		...(current ? { ifRevision: current.rowVersion, base: { ...current } } : {})
 	});
 }
