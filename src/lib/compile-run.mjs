@@ -93,15 +93,23 @@ export function classifyPassError(err) {
 }
 
 /**
- * Whether an error is rummage's conflict restart (the write gate's `action-conflict`, src/lib/storage/tx-gate.mjs:324). The pass runs inside
- * the scheduler job's action, and a commit between the action's first read and its first write fails the write with it. The runner then rolls
- * the attempt back and runs the job's handler again by itself (rummage src/ext-host/action.mjs:645-700, 821-836), whatever the handler did
- * with the error, so a pass that meets one is not a fault: the tick has to leave its own state as it found it (CLDMV/digby#13, section 4.7).
+ * Whether an error is rummage's conflict restart: the write gate's `action-conflict` (src/lib/storage/tx-gate.mjs:324), or an error that
+ * carries it as its `cause`. The pass runs inside the scheduler job's action, and a commit between the action's first read and its first
+ * write fails the write with it. After that the gate refuses EVERY further statement of the attempt, reads included, with the same error
+ * (tx-gate.mjs:272-275, 316-325, `refuse`), and the database driver wraps what it is given (drizzle's `DrizzleQueryError`, `cause` =
+ * the original, drizzle-orm errors.js and sqlite-core/session.js:43-59), so the code is looked for along the `cause` chain, at most 8 deep
+ * (a cycle ends the walk). The runner rolls the attempt back and runs the job's handler again by itself (rummage src/ext-host/action.mjs:645-700,
+ * 821-836), whatever the handler did with the error.
  * @param {any} err
  * @returns {boolean}
  */
 export function isConflict(err) {
-	return err?.code === "action-conflict";
+	let at = err;
+	for (let depth = 0; depth < 8 && at !== null && typeof at === "object"; depth++) {
+		if (at.code === "action-conflict") return true;
+		at = at.cause;
+	}
+	return false;
 }
 
 /** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
@@ -179,6 +187,9 @@ export function enqueue(job) {
  * @param {string[]} [opts.zones] - the zones to compile, by name or folded key (the tick's dirty-zones pass, the r3
  *   review's M7.6): only these zone records are compiled, and the removed-zone sweep covers only these keys. Default
  *   (and the boot compile and `recompile`): every stored zone — the full pass stays the authority.
+ * @param {boolean} [opts.due] - this is the pass of the zones due now (section 4.7): a conflict restart of the job's action (see {@link isConflict})
+ *   is then not a fault. It is reported as `conflict: true`, with no line, no marks and no settled hold, and the tick puts itself back as it
+ *   found it. Any other pass (the default) treats a conflict like any other fault.
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
  *   one entry per zone record, in store order
  */
@@ -192,12 +203,13 @@ export async function compileAll({
 	visibility = visibilityNow,
 	log = defaultLog,
 	zones,
-	readSetting
+	readSetting,
+	due = false
 } = {}) {
 	// The epoch is read HERE, when the pass is asked for, not when it starts: a pass queued behind another one when zones is
 	// switched off and on belongs to the activation that asked for it (section 4.6).
 	const startEpoch = marks ? marks.epoch() : 0;
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch });
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch, due });
 	return enqueue(run);
 }
 
@@ -206,7 +218,7 @@ export async function compileAll({
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch }) {
+async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch, due }) {
 	// A pass from an earlier epoch leaves the marks alone, can't finish the activation that came after it, and writes no
 	// snapshot into it (section 4.6). With no marks the pass keeps none; `live()` is then false, but a pass over its own
 	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
@@ -318,6 +330,15 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 					break;
 				}
 				const snap = compileZone(value, mine, previous, { ...options, privateTable });
+				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
+				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
+				// (the in-memory previous is gone; the persisted stub carries none).
+				if (snap.visibility) {
+					const before = previous && typeof previous === "object" ? (previous.visibility?.effective ?? null) : null;
+					if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
+					else if (before !== snap.visibility.effective)
+						log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
+				}
 				// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled
 				// zone's content is the empty one). A snapshot that carries no serial changes only by its fingerprint,
 				// and its write carries none either — the pass never writes a serial for one.
@@ -352,15 +373,6 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 						);
 					}
 				}
-				// THE VISIBILITY LOG (§10.5), after the write has landed (a conflict restart repeats the compile, and the line must not be written twice): each change of effective visibility, with its reason, against the in-memory
-				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
-				// (the in-memory previous is gone; the persisted stub carries none).
-				if (snap.visibility) {
-					const before = previous && typeof previous === "object" ? (previous.visibility?.effective ?? null) : null;
-					if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
-					else if (before !== snap.visibility.effective)
-						log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
-				}
 				// The snapshot is recorded only after the write succeeded (the r2 review's S6): a serial write that did not
 				// land must not leave a snapshot ahead of the record.
 				if (mayWrite()) snapshots.set(zone.name, snap, compiledUnder(zone, value, ranges));
@@ -391,8 +403,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				// removed-zone sweep's catch below (the r4 review's M2), so the two can never drift apart again.
 				// The marks' own phase failed (a fault working out a zone's privacy, section 4.6): the zone's turn is a fault, and
 				// the marks stay as they were, except that a zone with nothing at all gets the failed mark with the safe guess.
-				if (isConflict(err)) {
-					// A conflict restart of the job's action: not a fault, no line, and no marks for the zone. Its hold stays (no turn was
+				if (due && isConflict(err)) {
+					// A conflict restart of the job's action, in the pass of the due zones: not a fault, no line, and no marks for the zone. Its hold stays (no turn was
 					// had) and the repeated handler does the same work again.
 					entry = { zone: zone.name, ok: false, fault: true, conflict: true, error: err, message: err?.message ?? String(err) };
 					results.push(entry);
@@ -490,7 +502,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			tombstoned++; // the tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2)
 			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
-			if (isConflict(err)) {
+			if (due && isConflict(err)) {
 				// The conflict restart again: the repeated handler sweeps again.
 				sweepConflicted++;
 				results.push({ zone: rr.zone, ok: false, fault: true, conflict: true, error: err, message: err?.message ?? String(err) });

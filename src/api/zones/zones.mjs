@@ -104,20 +104,17 @@ export function compileTick({
 	 * THE CONFLICT RESTART. The tick runs inside the job's action, and when something commits between the action's first read and its
 	 * first write, the write fails with `action-conflict`: rummage rolls the attempt back and runs the job's handler AGAIN at once,
 	 * whatever the handler did with the error (rummage src/ext-host/action.mjs:645-700, 821-836; the gate raises it at
-	 * src/lib/storage/tx-gate.mjs:324). A pass that ended in one is therefore not a fault and must leave the tick as it found it, or the
-	 * repeated handler finds nothing to do and the zone waits for the back-off (after a privacy save: clients outside get SERVFAIL
-	 * for 5 s instead of under a second). `asFound` takes the state before the pass; the returned function puts it back, merged with any mark
-	 * that landed meanwhile: the marks, the window of the first unserved mark, the last mark, and the back-off. A pass that is not run by an action
-	 * is not repeated by anyone, and the next tick then does the same work at once, as nothing is held back.
+	 * src/lib/storage/tx-gate.mjs:324, and refuses every later statement of the attempt with the same error). In the pass of the due zones
+	 * that is not a fault: the zones are due now again, and the marks the pass served (its zones' dirty marks and the window of the first
+	 * unserved mark) are put back by the function `asFound` returns, so the repeated handler (or, with no action around it, the next tick)
+	 * does the same work at once instead of waiting for a back-off. The ordinary pass is as it always was, and does not run in an attempt
+	 * whose due pass met a conflict.
 	 */
 	const asFound = () => {
-		const was = { all: dirty.all, zones: [...dirty.zones], first: dirty.firstMark, last: dirty.lastMark, retry: dirty.retryAfter };
+		const was = { zones: [...dirty.zones], first: dirty.firstMark };
 		return () => {
-			dirty.all = dirty.all || was.all;
 			for (const zone of was.zones) dirty.zones.add(zone);
 			dirty.firstMark = dirty.firstMark === null ? was.first : was.first === null ? dirty.firstMark : Math.min(dirty.firstMark, was.first);
-			dirty.lastMark = Math.max(dirty.lastMark, was.last);
-			dirty.retryAfter = was.retry;
 		};
 	};
 	/** Whether a pass's answer (its results, or its rejection) says the job's action met a conflict restart. */
@@ -125,7 +122,7 @@ export function compileTick({
 		outcome.status === "rejected"
 			? isConflict(outcome.reason)
 			: Array.isArray(outcome.value) && outcome.value.some((r) => r?.conflict === true || isConflict(r?.error));
-	/** The pass of the due zones, or null when none is ready. It touches neither the dirty zones nor the back-off. */
+	/** The pass of the due zones, or null when none is ready; its promise answers `true` when the pass met a conflict restart. It touches neither the dirty zones nor the back-off, and a conflict puts everything back. */
 	const runDue = () => {
 		const t = now();
 		const ready = [...dueAt].filter(([, at]) => at <= t).map(([zone]) => zone);
@@ -156,17 +153,21 @@ export function compileTick({
 		};
 		// The pass is settled, not caught: its rejection is data here, and the zones are asked for again by `again`.
 		// `run` is started from a promise so that a throw where it is called is a rejection too, and `again` still runs.
-		return Promise.allSettled([Promise.resolve().then(() => run(ready))]).then(([outcome]) => {
+		return Promise.allSettled([Promise.resolve().then(() => run(ready, { due: true }))]).then(([outcome]) => {
 			if (conflicted(outcome)) {
 				// A conflict restart (see `asFound`): the zones are due now again and every mark is back, nothing is logged.
 				restore();
 				for (const zone of ready) dueAt.set(zone, 0);
-				return;
+				return true;
 			}
 			again();
 			if (outcome.status === "fulfilled") {
 				// A zone the pass reports with a fault (or does not report) keeps its mark; the regular pass retries it.
-				const done = new Set(Array.isArray(outcome.value) ? outcome.value.filter((r) => r?.ok === true && !r.fault && typeof r.zone === "string").map((r) => foldKey(r.zone)) : []);
+				const done = new Set(
+					Array.isArray(outcome.value)
+						? outcome.value.filter((r) => r?.ok === true && !r.fault && typeof r.zone === "string").map((r) => foldKey(r.zone))
+						: []
+				);
 				keep(served.filter((zone) => !done.has(zone)));
 			} else keep(served);
 			if (outcome.status === "rejected")
@@ -180,10 +181,13 @@ export function compileTick({
 			dueAt.set(zone, 0);
 		},
 		// `tick` is handed to the scheduler as a bare function, so it reaches its own parts through `api`, never `this`.
+		// The pass of the due zones comes first. When it met a conflict restart of the job's action (see `asFound`) the regular pass does not run
+		// in that attempt: every statement after the conflict is refused, so it would only collect refusals and set a back-off that the repeated
+		// handler then meets. With no due zone the tick is the regular pass alone, as before the privacy switch.
 		tick() {
 			const duePass = runDue();
-			const rest = api.regular();
-			return duePass === null ? rest : Promise.all([duePass, rest]).then(() => undefined);
+			if (duePass === null) return api.regular();
+			return duePass.then((conflict) => (conflict === true ? undefined : api.regular()));
 		},
 		// Named `tick` so the catch-exempt pins of the debounced pass keep the function they were approved under.
 		regular: function tick() {
@@ -200,7 +204,6 @@ export function compileTick({
 				const waited = t - dirty.firstMark >= MAX_WAIT_MS;
 				if (!quiet && !waited) return Promise.resolve();
 			}
-			const restore = asFound();
 			const all = dirty.all;
 			const zones = [...dirty.zones];
 			dirty.all = false;
@@ -212,7 +215,6 @@ export function compileTick({
 			// persisted, so they stay dirty and the backoff holds the retry off, exactly as for a rejected pass. A
 			// refusal is not a fault: the zone's own next record write re-marks it.
 			const keepFaultedDirty = (results) => {
-				if (conflicted({ status: "fulfilled", value: results })) return restore(); // a conflict restart: as found, no back-off, no line
 				const faulted = Array.isArray(results) ? results.filter((r) => r?.fault) : [];
 				if (faulted.length === 0) {
 					dirty.retryAfter = 0;
@@ -234,7 +236,6 @@ export function compileTick({
 			};
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
-				if (isConflict(err)) return restore();
 				// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
 				// for one interval. The debounce window resets with it — the next tick past the backoff retries
 				// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
@@ -419,8 +420,9 @@ export function activate(context) {
 	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones,
 	// whose rows the pass reads by the stored folded `zone` field through the keyed read (the r4 review's M11) —
 	// never a full read of the rrset table per tick.
-	const run = (zones) =>
+	const run = (zones, extra = {}) =>
 		compileAll({
+			...extra,
 			query: (type) => recordsQuery(type),
 			find: (type, filter) => recordsFind(type, filter),
 			apply: (mutation) => recordsApply(mutation),
@@ -465,11 +467,7 @@ export function activate(context) {
 	setHolds(holds);
 	// The 250 ms job runs the tick and returns ITS promise (the scheduler never overlaps a job with itself, and the composed
 	// suites await the pass through it); `push.run()` returns at once and never adds a second job.
-	_changedJob = schedulerEvery(
-		QUIET_MS,
-		() => changedJob({ holds, tick: tickState, push }),
-		{ name: CHANGED_JOB }
-	);
+	_changedJob = schedulerEvery(QUIET_MS, () => changedJob({ holds, tick: tickState, push }), { name: CHANGED_JOB });
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });
 	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
 	// `data:changed` goes out on (emitHost: the ext-host's own listeners hear every emit whatever its addressee).
