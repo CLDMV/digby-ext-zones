@@ -27,7 +27,18 @@ import { TYPE } from "../../src/lib/codec.mjs";
 import { compileTick } from "../../src/api/zones/zones.mjs";
 import { foldKey } from "../../src/lib/compiler.mjs";
 import { buildContainer, createPush } from "../../src/lib/push.mjs";
-import { clearSnapshots, commitHold, heldNow, holdsKept, older, placeHold, settleHolds, settledHolds } from "../../src/lib/state.mjs";
+import {
+	clearSnapshots,
+	commitHold,
+	failures,
+	heldNow,
+	holdsKept,
+	older,
+	placeHold,
+	settleHolds,
+	settledHolds,
+	snapshotOf
+} from "../../src/lib/state.mjs";
 
 const T = new Date(Date.UTC(2026, 11, 1));
 const soa = (name) => ({
@@ -234,6 +245,8 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 		expect(results[0]).toMatchObject({ zone: Z, ok: false, fault: true, conflict: true });
 		expect(lines.filter((line) => /fault|could not/.test(line))).toEqual([]);
 		expect(older().size).toBe(0);
+		expect(failures().size).toBe(0);
+		expect(snapshotOf(Z)).toBe(null);
 		expect(heldNow()).toHaveLength(1);
 		s.conflicts.clear();
 		await pass(s);
@@ -246,7 +259,7 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 		const lines = [];
 		const results = await pass(s, { log: (line) => lines.push(line) });
 		expect(results).toEqual([expect.objectContaining({ zone: Z, ok: false, fault: true, conflict: true })]);
-		expect(lines.filter((line) => /could not tombstone/.test(line))).toEqual([]);
+		expect(lines).toEqual([]);
 	});
 
 	it("a new activation starts with no holds: the server ends the old ones with its first push", () => {
@@ -649,14 +662,14 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		expect(t.lines).toEqual([]);
 	});
 
-	it("three conflicts in a row: each repeat does the work again, the fourth attempt gets through, nothing is held back", async () => {
-		const t = withRunner({ conflicts: 3 });
+	it("two conflicts in a row (the most rummage lets happen): each repeat does the work again, the third attempt gets through, nothing is held back", async () => {
+		const t = withRunner({ conflicts: 2 });
 		await t.tick.tick();
 		t.calls.length = 0;
 		await marked(t.tick, "example.com.");
 		t.advance(1000);
 		await t.job();
-		expect(t.calls).toHaveLength(4);
+		expect(t.calls).toHaveLength(3);
 		expect(t.tick.isDirty()).toBe(false);
 		expect(t.lines).toEqual([]);
 	});

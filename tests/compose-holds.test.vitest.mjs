@@ -465,10 +465,10 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		h.ctl.failWrite = (m) => m?.recordType === "zone" && m.id === h.ids[Z] && m.fields?.visibility !== undefined;
 		const out = await h.applyAs(visibilityOn(h.ids[Z], "private")).then(
 			() => "applied",
-			() => "refused"
+			(err) => `refused: ${err?.message}`
 		);
 		h.ctl.failWrite = null;
-		expect(out).toBe("refused");
+		expect(out).toMatch(/^refused: .*the store is down/);
 		await h.until(() => h.opens(Z).length, 0, { timeout: 20_000, interval: 50 });
 		expect(h.heldOf(Z)).toBe(null);
 		expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
@@ -545,28 +545,31 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		expect(h.ask("outside", www(P)).rcode).not.toBe(OK);
 	}, 180_000);
 
-	it("9.37 a privacy save with another commit between the job's first read and its first write: the repeated handler compiles the zone and the hold ends well before the 5 s back-off", async () => {
+	it("9.37 a privacy save with another commit between the due pass's first read and its first write: the repeated handler compiles the zone and the hold ends within a few ticks, not after the 5 s back-off", async () => {
 		const Z = "s37.example.com.";
 		const O = "s37o.example.com.";
 		await h.makeZone(Z);
 		await h.makeZone(O);
-		const pass = h.gateWrite(h.isServing);
-		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.23" }] });
-		const running = h.queuePass();
-		await pass.reached;
-		// The job's action has read and is about to write; two commits land: another zone's change, and the privacy save.
-		await h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } });
+		let armed = false;
+		const pass = h.gateWrite((m) => armed && h.isServing(m) && m.id === h.ids[Z]);
+		// The privacy save commits: its hold is placed and the zone is due now.
 		await h.applyAs(visibilityOn(h.ids[Z], "private"));
 		expect(h.heldOf(Z)).toBe("outside");
-		const started = Date.now();
+		armed = true;
+		// The job's due pass has read and is about to write the zone's new serial; another commit lands, so the write fails with the conflict.
+		const running = h.queuePass();
+		await pass.reached;
+		await h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } });
 		pass.go();
 		await running;
-		await h.untilEnded(Z, [
-			[www(Z), OLD],
-			[www(Z), "203.0.113.23"]
-		]);
-		// A back-off after the conflict would hold the compile off for 5 s; the restart repeats the work at once.
-		expect(Date.now() - started).toBeLessThan(4000);
+		// No barrier here (a recompile would compile the zone whatever the tick holds back): only the job's own ticks. Counted, not timed:
+		// forty ticks 50 ms apart are two seconds, and the back-off a conflict would leave behind is five.
+		for (let i = 0; i < 40 && h.opens(Z).length > 0; i++) {
+			await h.fire();
+			h.outsideNever(www(Z), OLD);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		expect(h.opens(Z)).toEqual([]);
 		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
 	}, 180_000);
 });
