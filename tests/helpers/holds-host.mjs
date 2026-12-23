@@ -70,7 +70,7 @@ export async function startHost() {
 		overrides: { "digby.zones": { settings: { privateRanges: { default: RANGES } } } }
 	});
 	/** What the rows steer at the store: `gates` hold a write, `failWrite` and `failRead` make one reject. */
-	const ctl = { gates: [], failWrite: null, failRead: null };
+	const ctl = { gates: [], failWrite: null, failRead: null, writes: [] };
 	t.fault("store.partition", {
 		answer: (partition) => ({
 			...partition,
@@ -80,6 +80,7 @@ export async function startHost() {
 					if (typeof member !== "function") return member;
 					return (...args) => {
 						if (key === "applyMutation") {
+							ctl.writes.push(args[0]);
 							const gate = ctl.gates.find((g) => !g.used && g.match(args[0]));
 							if (gate) {
 								gate.used = true;
@@ -113,7 +114,16 @@ export async function startHost() {
 		}
 	});
 
-	const h = { t, ctl, pushes, ids: {}, cleanups: [] };
+	/** The keyed rrset reads the compile passes make (`records.find`), so a row can say which zones a pass listed. */
+	const finds = [];
+	t.fault("records.find", {
+		answer: (value, args) => {
+			finds.push({ type: args[0], zone: args[1]?.zone ?? null });
+			return value;
+		}
+	});
+
+	const h = { t, ctl, pushes, finds, ids: {}, cleanups: [] };
 	h.index = () => serverState.current("zones");
 	h.heldOf = (zone) => h.index()?.zones.get(zone)?.held ?? null;
 	h.opens = (zone) => serverHolds.inspect().holds.filter((hold) => hold.zone === zone);
@@ -188,8 +198,8 @@ export async function startHost() {
 		return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 	};
 	/**
-	 * Fire the job until its pass is queued behind something that holds the queue (its promise is still waiting), then answer when that pass
-	 * is done. When no fire leaves a pass waiting for 15 s it fails with what it saw, for a diagnosis: `fires` and `quick` (how many of them
+	 * Fire the job until its pass is queued behind something that holds the queue (its promise is still waiting), and answer `{ done }` AT THAT
+	 * MOMENT: the pass is waiting, `done` settles when it has run. Await the call before the next step of a row, `done` after the queue is let go. When no fire leaves a pass waiting for 15 s it fails with what it saw, for a diagnosis: `fires` and `quick` (how many of them
 	 * ended within one turn of the event loop, that is, found nothing to compile), `queueHeld` (a full pass `recompile` is queued behind the
 	 * gate too: false means the queue is NOT held, so the gate is not where the row thinks it is), `holds` (the committed holds no pass has
 	 * settled) and `pushes`. Many `quick` and `queueHeld: true` mean the tick had nothing dirty (the mark of the save never arrived, or the
@@ -214,11 +224,50 @@ export async function startHost() {
 			let done = false;
 			void run.then(() => (done = true));
 			await new Promise((resolve) => setImmediate(resolve));
-			if (!done) return run;
+			if (!done) {
+				void run.catch(() => {}); // the caller reports a failure where it awaits `done`
+				return { done: run };
+			}
 			quick++;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	};
+	/**
+	 * Fire the job over and over until `promise` settles, and answer every run it made. For a row that needs a pass to be at a gate: the
+	 * host's own timer may take the pass between two fires, which is why the row waits for the gate, not for a fire of its own. A run asked
+	 * for while the job runs ticks once more when that one has finished, so the runs may include one more pass.
+	 */
+	h.fireUntil = async (promise, what, ms = 30_000) => {
+		const runs = [];
+		const deadline = Date.now() + ms;
+		let reached = false;
+		void promise.then(() => (reached = true));
+		while (!reached) {
+			if (Date.now() > deadline) throw new Error(`waited ${ms} ms for ${what}, firing the job meanwhile (${runs.length} runs)`);
+			const run = h.fire();
+			void run.catch(() => {});
+			runs.push(run);
+			const state = await Promise.race([
+				promise.then(() => "reached"),
+				run.then(() => "done"),
+				new Promise((r) => setTimeout(() => r("pending"), 100))
+			]);
+			if (state === "reached") break;
+			if (state === "done") await new Promise((resolve) => setTimeout(resolve, 50));
+			else await h.waitFor(promise, what, Math.max(1, deadline - Date.now()));
+		}
+		return runs;
+	};
+	/** Fire the job until a client (`lan` or `outside`) is answered `address` for `name`, with a deadline. */
+	h.untilServes = (where, name, address) =>
+		h.until(
+			async () => {
+				await h.fire();
+				return h.hasAddress(h.ask(where, name), address);
+			},
+			true,
+			{ timeout: 30_000, interval: 100 }
+		);
 	/** The next push the server is asked for is refused; the one after it is sent as it is. */
 	h.refuseNext = () => t.fault("server.snapshot.zones.set", { throw: "the server is away", times: 1 });
 	h.fire = () => t.scheduler.run(CHANGED_JOB);

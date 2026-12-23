@@ -297,18 +297,31 @@ describe("a pass between validate and the commit, or not covering the zone (rows
 		await h.makeZone(B);
 		const queue = h.holdQueue();
 		await h.set({ zone: A, name: www(A), type: 1, records: [{ address: "203.0.113.30" }] });
-		const running = h.queuePass();
-		void running.catch(() => {}); // the failure of the queueing is reported where it is awaited below
+		// The tick's pass is WAITING in the queue now (queuePass answers at that moment, not when the pass is done): it has A on its list.
+		const pass = await h.queuePass();
 		await h.applyAs(visibilityOn(h.ids[B], "private"));
 		expect(h.heldOf(B)).toBe("outside");
+		const number = h.opens(B)[0]?.number;
+		expect(number).toBeTypeOf("number");
 		h.outsideNever(www(B), OLD);
 		const before = h.pushes.length;
+		const from = h.finds.length;
 		queue();
-		await h.waitFor(running, "the tick's pass of zone A to finish after the queue was let go");
+		await h.waitFor(pass.done, "the waiting pass of zone A to finish after the queue was let go");
+		// The pass that ran was A's alone: it read A's rrsets, never B's. (B's own pass is the next tick's, started after this one ended.)
+		const listed = h.finds
+			.slice(from)
+			.filter((f) => f.type === "rrset")
+			.map((f) => f.zone);
+		expect(listed, "the keyed rrset reads of the waiting pass").toContain(A);
+		expect(listed).not.toContain(B);
 		h.outsideNever(www(B), OLD);
-		await h.nextPush(before);
+		// The push that brings A's new version.
+		await h.untilServes("outside", www(A), "203.0.113.30");
 		h.outsideNever(www(B), OLD);
+		// B's hold is not in the push of A's pass: it ends only with a push that follows B's own pass.
 		await h.untilEnded(B, [[www(B), OLD]]);
+		expect(h.pushes.slice(before).some((p) => p.settled.includes(number))).toBe(true);
 		expect(h.ask("outside", www(B)).rcode).toBe(REFUSED);
 	}, 180_000);
 
@@ -323,9 +336,16 @@ describe("a pass between validate and the commit, or not covering the zone (rows
 		const save = h.applyAs(visibilityOn(h.ids[N], "private"));
 		await store.reached;
 		// Validate has run and the hold is open, the commit has not happened: the pass goes now.
-		const before = h.pushes.length;
 		queue();
-		await h.nextPush(before);
+		// The push that brings the zone N (not any push: one from a pass that ran before N had its records would do for nextPush).
+		await h.until(
+			async () => {
+				await h.fire();
+				return h.index()?.zones.has(N) === true;
+			},
+			true,
+			{ timeout: 30_000, interval: 100 }
+		);
 		expect(h.index().zones.has(N)).toBe(true);
 		expect(h.heldOf(N)).not.toBe(null);
 		h.outsideNever(www(N), OLD);
@@ -547,38 +567,41 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		expect(h.ask("outside", www(P)).rcode).not.toBe(OK);
 	}, 180_000);
 
-	it("9.37 a privacy save with another commit between the due pass's first read and its first write: the repeated handler compiles the zone and the hold ends within a few ticks, not after the 5 s back-off", async () => {
+	it("9.37 a privacy save with another commit between the due pass's first read and its first write: the repeated handler compiles the zone and the hold ends at once, not after the 5 s back-off", async () => {
 		const Z = "s37.example.com.";
 		const O = "s37o.example.com.";
 		await h.makeZone(Z);
 		await h.makeZone(O);
-		// The save changes the zone's content too (a new address for www), so the pass has a serial to write: that write is what conflicts.
+		// The gate is set before the saves, so whichever pass compiles the zone's new content first is the held one: the job's own pass or the
+		// one the host's timer takes. It matches the zone's serial write, which the content change below gives the pass.
+		const pass = h.gateWrite((m) => h.isServing(m) && m.id === h.ids[Z]);
+		let saved = false;
+		let early = false;
+		void pass.reached.then(() => (early = !saved));
 		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.23" }] });
-		let armed = false;
-		const pass = h.gateWrite((m) => armed && h.isServing(m) && m.id === h.ids[Z]);
 		// The privacy save commits: its hold is placed and the zone is due now.
 		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		saved = true;
+		expect(early, "a pass wrote the zone before the privacy save, the row would not test what it says").toBe(false);
 		expect(h.heldOf(Z)).toBe("outside");
 		const number = h.opens(Z)[0]?.number;
 		expect(number).toBeTypeOf("number");
-		armed = true;
-		// The job's due pass has read and is about to write the zone's new serial; another commit lands, so the write fails with the conflict.
-		const running = h.queuePass();
-		void running.catch(() => {}); // a failure of the queueing is reported where it is awaited below
-		await h.waitFor(
-			pass.reached,
-			"the due pass's serial write of the zone to reach the store (no write: the save changed nothing the pass writes)"
-		);
+		// The job's due pass has read and is about to write the zone's new serial: fire until it is at the store.
+		const runs = await h.fireUntil(pass.reached, "the due pass's serial write of the zone to reach the store");
+		// Another commit lands, so the write fails with the conflict and rummage runs the handler again.
 		await h.waitFor(
 			h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } }),
 			"the other zone's save while the pass is held"
 		);
 		pass.go();
-		await h.waitFor(running, "the job's action (the pass and its repeat) to finish");
-		// Straight away, before any further tick: the restarted handler has compiled the zone and taken its hold off the list. Left to a
-		// back-off, or to the regular pass's quiet window (250 ms from the other zone's mark), the hold would still be there.
+		await h.waitFor(Promise.all(runs), "the job's runs (the pass and its repeat) to finish");
+		// The write reached the store twice: the attempt and its repeat. Without a conflict there would be one.
+		const writes = h.ctl.writes.filter((m) => h.isServing(m) && m.id === h.ids[Z]).length;
+		expect(writes, "serial writes of the zone seen at the store").toBeGreaterThanOrEqual(2);
+		// The runs are over (a run asked for while the job runs ticks once more after it): the repeated handler has compiled the zone and
+		// taken its hold off the list, with no 5 s back-off and no wait for the 250 ms quiet window of the other zone's mark.
 		expect(heldNow().some((entry) => entry.number === number)).toBe(false);
-		// No barrier and no waiting: only the job's own ticks, three at most, back to back. The push follows within a tick or two.
+		// Only the job's own ticks from here, three at most, back to back. The push follows within a tick or two.
 		for (let i = 0; i < 3 && !h.pushes.some((p) => p.settled.includes(number)); i++) {
 			await h.fire();
 			h.outsideNever(www(Z), OLD);
