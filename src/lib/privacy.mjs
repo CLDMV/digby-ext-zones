@@ -51,7 +51,8 @@ export function visibilityNow(zoneValue, rrsets, ranges) {
  */
 export function viewsOf(zoneValue) {
 	const list = zoneValue.kind === "forward" ? zoneValue.forward?.views : zoneValue.kind === "stub" ? zoneValue.secondary?.views : undefined;
-	if (list === undefined) return null;
+	// A value that is not a list (data written past the record rules) never equals a real list.
+	if (!Array.isArray(list)) return null;
 	if (list.length === 1 && list[0] === "*") return "*";
 	return [...list].sort();
 }

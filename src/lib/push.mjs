@@ -20,6 +20,7 @@
  * goes out until a full pass of this activation has finished.
  */
 
+import { defaultLog } from "./compile-run.mjs";
 import { changes as changesOf, complete as completeNow, failures, older, snapshotNames, snapshotOf } from "./state.mjs";
 
 /** How long a refused or failed push waits before the next one (the same 5 s the views push waits). */
@@ -66,7 +67,7 @@ export function buildContainer({ activation, version }) {
  * @param {() => number} [deps.changes] - how often a snapshot or mark changed (default: the lib state's)
  * @param {() => boolean} [deps.complete] - whether a full pass has finished in this activation (default: the lib state's)
  * @param {(job: () => Promise<void>) => Promise<unknown>} deps.enqueue - the queue the compile passes run in
- * @param {() => number} [deps.now] - the clock, in milliseconds
+ * @param {() => number} [deps.now] - a monotonic clock, in milliseconds (default `performance.now`: a wall clock set back would stop the pushes)
  * @param {(message: string) => void} [deps.log] - the sink for the line a refused push leaves
  * @returns {{ run(): void, stop(): void }}
  */
@@ -76,8 +77,8 @@ export function createPush({
 	changes = changesOf,
 	complete = completeNow,
 	enqueue,
-	now = () => Date.now(),
-	log = (message) => void (console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`)
+	now = () => performance.now(),
+	log = defaultLog
 }) {
 	let stopped = false;
 	let queued = false;
@@ -90,6 +91,7 @@ export function createPush({
 		try {
 			await push(container());
 			last = seen;
+			backoffUntil = 0;
 			// catch-exempt: the push was refused or failed — logged; the set stays unpushed and is sent again after the backoff
 		} catch (err) {
 			backoffUntil = now() + RETRY_MS;

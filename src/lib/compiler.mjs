@@ -1220,7 +1220,7 @@ function canon(v) {
 
 /**
  * A disabled zone compiles to a snapshot marked `disabled: true` with NO content (`variants: {}`): the server consumes it
- * through `self.server.snapshot.set` and serves nothing from it. The zone value itself is still validated, the per-rrset
+ * through `self.server.snapshot.zones.set` and serves nothing from it. The zone value itself is still validated, the per-rrset
  * rules and the per-view content rules (CNAME exclusivity on the merged data) still run — only the completeness rules
  * (the apex SOA and NS) wait for the zone to be enabled (the r2 review's M4). The serial stands still at the previous
  * one, or at the policy's base for a first compile; the content fingerprint of a disabled zone is the empty content's

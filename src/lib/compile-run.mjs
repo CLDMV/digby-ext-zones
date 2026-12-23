@@ -101,7 +101,7 @@ const libMarks = { epoch, finish, metaOf, failures, setFailed, keepFailed, older
  * effort — a throwing logger must not fail the pass. Injectable as {@link compileAll}'s `log` for the suite.
  * @param {string} message
  */
-function defaultLog(message) {
+export function defaultLog(message) {
 	try {
 		(console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`);
 		// catch-exempt: the logger — a throwing logger must not take the pass down
@@ -180,7 +180,10 @@ export async function compileAll({
 	zones,
 	readSetting
 } = {}) {
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting });
+	// The epoch is read HERE, when the pass is asked for, not when it starts: a pass queued behind another one when zones is
+	// switched off and on belongs to the activation that asked for it (section 4.6).
+	const startEpoch = marks ? marks.epoch() : 0;
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch });
 	return enqueue(run);
 }
 
@@ -189,53 +192,61 @@ export async function compileAll({
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting }) {
-	// The epoch this pass began in (section 4.6): a pass from an earlier epoch leaves the marks alone and can't finish the
-	// activation that came after it. With no marks the pass keeps none.
-	const startEpoch = marks ? marks.epoch() : 0;
+async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, startEpoch }) {
+	// A pass from an earlier epoch leaves the marks alone, can't finish the activation that came after it, and writes no
+	// snapshot into it (section 4.6). With no marks the pass keeps none; `live()` is then false, but a pass over its own
+	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
 	const live = () => marks !== null && marks.epoch() === startEpoch;
+	const mayWrite = () => marks === null || live();
 	const zoneRows = await query("zone");
-	// THE PRIVATE-RANGE READ (CLDMV/digby#64 §10.8): at the start of every pass, through the captured own-settings
-	// read. A rejected read is a fault — the throw rejects the pass, the tick keeps everything dirty and retries
-	// with the backoff. The table's warnings are the pass's to report: an entry that does not parse is skipped with
-	// BAD_PRIVATE_RANGE, an empty table is NO_PRIVATE_RANGES (§15.2).
-	let privateTable = [];
-	let ranges = [];
-	if (typeof readSetting === "function") {
-		// The schema default is the CALLER's to apply (rummage resolves stored → app-pinned default → null): the pass
-		// applies its own `[]`, so an unpinned, unstored setting is the empty table — never NOT_A_LIST (MF3).
-		ranges = (await readSetting("privateRanges")) ?? [];
-		const parsed = parsePrivateRanges(ranges);
-		for (const warning of parsed.warnings)
-			log(`the private-range table: ${warning.code}${warning.reason ? ` (${warning.reason})` : ""}: ${warning.message}`);
-		privateTable = parsed.table;
-	}
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
 	const only = Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
-	// The rrsets are grouped by zone ONCE (the r2 review's S5): a zone's records come out of the map, not out of a
-	// filter over the whole table per zone. THE DIRTY PASS READS BY ZONE (the r4 review's M11): with a keyed reader,
-	// each dirty zone's rows come from `find("rrset", { zone })` — the stored zone field IS the folded form (the r2
-	// review's S5) — never a full read of the rrset table with a `foldKey` per row, which cost O(total rows) per pass
-	// in zones' own code however few zones were dirty.
+	let privateTable = [];
+	let ranges = [];
 	const byZone = new Map();
 	let rrsetRows;
-	if (only && typeof find === "function") {
-		const keyed = await Promise.all([...only].map(async (key) => [key, await find("rrset", { zone: key })]));
-		rrsetRows = [];
-		for (const [key, rows] of keyed) {
-			const list = Array.isArray(rows) ? rows : [];
-			byZone.set(key, list);
-			rrsetRows.push(...list);
+	// The reads after the zone list: a failure in one of them rejects the whole pass, so the stored zones it covers are
+	// marked first (section 4.6), or a zone created since the last push would be in no list.
+	try {
+		// THE PRIVATE-RANGE READ (CLDMV/digby#64 §10.8): at the start of every pass, through the captured own-settings
+		// read. A rejected read is a fault — the throw rejects the pass, the tick keeps everything dirty and retries
+		// with the backoff. The table's warnings are the pass's to report: an entry that does not parse is skipped with
+		// BAD_PRIVATE_RANGE, an empty table is NO_PRIVATE_RANGES (§15.2).
+		if (typeof readSetting === "function") {
+			// The schema default is the CALLER's to apply (rummage resolves stored → app-pinned default → null): the pass
+			// applies its own `[]`, so an unpinned, unstored setting is the empty table — never NOT_A_LIST (MF3).
+			ranges = (await readSetting("privateRanges")) ?? [];
+			const parsed = parsePrivateRanges(ranges);
+			for (const warning of parsed.warnings)
+				log(`the private-range table: ${warning.code}${warning.reason ? ` (${warning.reason})` : ""}: ${warning.message}`);
+			privateTable = parsed.table;
 		}
-	} else {
-		rrsetRows = await query("rrset");
-		for (const rr of rrsetRows) {
-			const key = foldKey(rr.zone);
-			let list = byZone.get(key);
-			if (!list) byZone.set(key, (list = []));
-			list.push(rr);
+		// The rrsets are grouped by zone ONCE (the r2 review's S5): a zone's records come out of the map, not out of a
+		// filter over the whole table per zone. THE DIRTY PASS READS BY ZONE (the r4 review's M11): with a keyed reader,
+		// each dirty zone's rows come from `find("rrset", { zone })` — the stored zone field IS the folded form (the r2
+		// review's S5) — never a full read of the rrset table with a `foldKey` per row, which cost O(total rows) per pass
+		// in zones' own code however few zones were dirty.
+		if (only && typeof find === "function") {
+			const keyed = await Promise.all([...only].map(async (key) => [key, await find("rrset", { zone: key })]));
+			rrsetRows = [];
+			for (const [key, rows] of keyed) {
+				const list = Array.isArray(rows) ? rows : [];
+				byZone.set(key, list);
+				rrsetRows.push(...list);
+			}
+		} else {
+			rrsetRows = await query("rrset");
+			for (const rr of rrsetRows) {
+				const key = foldKey(rr.zone);
+				let list = byZone.get(key);
+				if (!list) byZone.set(key, (list = []));
+				list.push(rr);
+			}
 		}
+	} catch (err) {
+		markUnread({ zoneRows, only, ranges, snapshots, marks, live, now: options.now });
+		throw err;
 	}
 	const results = [];
 	for (const zone of zoneRows) {
@@ -314,7 +325,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				}
 				// The snapshot is recorded only after the write succeeded (the r2 review's S6): a serial write that did not
 				// land must not leave a snapshot ahead of the record.
-				snapshots.set(zone.name, snap, compiledUnder(zone, value, ranges));
+				if (mayWrite()) snapshots.set(zone.name, snap, compiledUnder(zone, value, ranges));
 				// A zone that compiled has neither mark, and nothing is older than it (section 4.6).
 				if (live()) {
 					marks.setFailed(zone.name, null);
@@ -419,7 +430,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		log(`${parts.join(", ")} (their zone was removed — the r3 review's S-new-3)`);
 	}
 	for (const key of swept) {
-		if (typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
+		if (mayWrite() && typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
 	}
 	// The marks of zones that are no longer stored go (section 4.6, clause R15): a filtered pass clears the names it was
 	// given, a full pass keeps the marks of every STORED zone and drops the rest. Only a full pass of this epoch finishes it.
@@ -448,9 +459,10 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 function needsFailedMark({ zone, value, snapshots, marks }) {
 	const held = snapshots.get(zone.name);
 	const mark = marks.failures().get(foldKey(zone.name));
-	if (!held && !mark) return true;
-	if (value.disabled) return false;
-	return mark?.disabled === true || (!mark && held?.disabled === true);
+	// Switched off as stored: only a disabled snapshot or a disabled mark says so already.
+	if (value.disabled === true) return mark ? mark.disabled !== true : held?.disabled !== true;
+	if (mark) return mark.disabled === true;
+	return !held || held.disabled === true;
 }
 
 /**
@@ -464,6 +476,42 @@ function faultMarks(situation, hidden) {
 	if (!situation.live() || !needsFailedMark(situation)) return;
 	situation.marks.setFailed(situation.zone.name, { hidden, disabled: situation.value.disabled === true });
 	situation.marks.setOlder(situation.zone.name, null);
+	// A zone that is stored switched off keeps no enabled snapshot: what it answers is not decided here.
+	if (situation.value.disabled === true) situation.snapshots.forget?.(situation.zone.name);
+}
+
+/**
+ * Mark the stored zones a rejected pass covered, before the rejection goes on (section 4.6): the reads after the zone list
+ * failed, so no zone's turn ran. Each covered zone is handled as a zone whose turn ended in a fault, with its privacy worked
+ * out from the zone alone (no records read): a locked visibility and "everyone" still decide, anything unknown gets the
+ * safe guess.
+ * @param {object} args
+ * @param {object[]} args.zoneRows - the zone records the pass read
+ * @param {Set<string>|null} args.only - the folded keys the pass was asked for, or null for every stored zone
+ * @param {string[]} args.ranges - the `privateRanges` read so far, or empty
+ * @param {object} args.snapshots - the snapshot store
+ * @param {object|null} args.marks - the marks, or null
+ * @param {() => boolean} args.live - whether the pass still belongs to the epoch it was asked for in
+ * @param {Date|number} [args.now] - the pinned clock
+ * @returns {void}
+ */
+function markUnread({ zoneRows, only, ranges, snapshots, marks, live, now }) {
+	if (marks === null || !live()) return;
+	for (const zone of zoneRows) {
+		if (only && !only.has(foldKey(zone.name))) continue;
+		const value = zoneValueOf(zone);
+		const situation = { zone, value, rrsets: [], ranges, snapshots, marks, visibility: () => null, live, now };
+		const hidden = hiddenOf({
+			id: zone.id,
+			zoneValue: value,
+			rrsets: [],
+			ranges,
+			snapshot: snapshots.get(zone.name),
+			meta: marks.metaOf(zone.name),
+			now: () => null
+		});
+		faultMarks(situation, hidden);
+	}
 }
 
 /**
