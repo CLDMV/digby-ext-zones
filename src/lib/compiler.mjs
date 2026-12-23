@@ -25,9 +25,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { isIP } from "node:net";
 import { TYPE, formatName, isNameParseFailure, isWireError, parseName, typeToString } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
+import { ipFamily } from "./ip.mjs";
 import { parseStoredRrset } from "./records.mjs";
 import { addressRecords, isPrivate, parsePrivateRanges, recordBytes } from "./private.mjs";
 
@@ -566,19 +566,19 @@ export function isForwarderAddress(value) {
 		if (close === -1) return false;
 		host = value.slice(1, close);
 		// The brackets are the IPv6 literal's spelling — a bracketed IPv4 (`[1.2.3.4]:53`) is refused (the r4 review's nit).
-		if (isIP(host) !== 6) return false;
+		if (ipFamily(host) !== 6) return false;
 		const rest = value.slice(close + 1);
 		if (rest !== "" && !rest.startsWith(":")) return false;
 		port = rest === "" ? null : rest.slice(1);
 	} else {
 		const colon = value.lastIndexOf(":");
 		// One colon and it splits host:port; several and it is a bare IPv6 (a bare v6 never carries a port unbracketed).
-		if (colon !== -1 && (value.indexOf(":") === colon || isIP(value.slice(0, colon)) === 4)) {
+		if (colon !== -1 && (value.indexOf(":") === colon || ipFamily(value.slice(0, colon)) === 4)) {
 			host = value.slice(0, colon);
 			port = value.slice(colon + 1);
 		}
 	}
-	if (isIP(host) === 0) return false;
+	if (ipFamily(host) === 0) return false;
 	if (port === null) return true;
 	if (!/^\d+$/.test(port)) return false;
 	const n = Number(port);
