@@ -17,7 +17,7 @@
  * @fileoverview Slothlet leaf — exposed at `ext.<app>.zones.view.references` (CLDMV/digby#15 §11.1): the read-only
  * in-use report views' `remove` flow and views' own `check` read. One entry per distinct view name that any rrset
  * tag or view-list entry (`forward.views`, or a stub's `secondary.views` — the M6 amendment) carries, with the
- * zones whose rrsets carry it and the forward or stub zones whose list
+ * stored zones whose rrsets carry it (the records of a deleted zone, which stay until the next compile pass, are not a use) and the forward or stub zones whose list
  * names it (§3.4 — a view referenced only by a forward zone is in use). Built from zones' own `query("zone")` and
  * `query("rrset")`; nothing written, nothing compiled. The manifest opens it to `@cldmv/digby-ext-views` alone —
  * `callers: { "view.references": [...] }`, the entry relative to this package's own mount (the slug), so it opens
@@ -42,7 +42,7 @@ export default async function references() {
 	const zoneRows = await self.host.records.query("zone");
 	const rrsetRows = await self.host.records.query("rrset");
 
-	// The rrset row's `zone` is the folded key; the report answers zone NAMES.
+	// The rrset row's `zone` is the folded key; the report answers zone NAMES, of the zones that are stored.
 	const nameOf = new Map();
 	for (const row of zoneRows) {
 		if (row && typeof row.key === "string") nameOf.set(row.key, row.name);
@@ -62,7 +62,10 @@ export default async function references() {
 	for (const row of rrsetRows) {
 		if (!isViewName(row?.view)) continue;
 		const key = typeof row?.zone === "string" ? row.zone : "";
-		const zoneName = nameOf.get(key) ?? key; // an rrset whose zone row is gone reports its folded key
+		// A record whose zone is no longer stored is a left-over of a removed zone: the next compile pass tombstones it, and
+		// `view.resolve` (which plans per stored zone) never touches it, so it does not count as a use of the view.
+		const zoneName = nameOf.get(key);
+		if (zoneName === undefined) continue;
 		entryOf(row.view).zones.add(zoneName);
 	}
 	for (const row of zoneRows) {
