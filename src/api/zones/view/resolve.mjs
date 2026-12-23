@@ -118,9 +118,9 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 				assertLanded(res, mutation);
 			}
 		}
-	// catch-exempt: always throws — the store answered `conflict` (the data changed after the plan's read) or hit the unique key on a retag (`invalid-request` with `field: "key"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back
+	// catch-exempt: always throws — the store answered `conflict` (the data changed after the plan's read) or `not-found` (a record was deleted after it), or hit the unique key on a retag (`invalid-request` with `field: "key"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back
 	} catch (err) {
-		if (err?.code === "conflict" || (err?.code === "invalid-request" && err?.field === "key")) {
+		if (err?.code === "conflict" || err?.code === "not-found" || (err?.code === "invalid-request" && err?.field === "key")) {
 			throw answer(ZoneErrorCode.RESOLVE_STALE, "the zones changed while the plan was being applied — re-run the dry run and review again", { cause: err?.message });
 		}
 		throw err;

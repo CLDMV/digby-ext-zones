@@ -152,6 +152,17 @@ describe("view.resolve, data changed after the plan was read — inside one acti
 		});
 	}
 
+	for (const [what, gone] of [["move", "lan"], ["merge", "office"], ["overwrite", "office"]]) {
+		it(`${what}: a row it updates is deleted after the plan's read — RESOLVE_STALE, nothing written`, async () => {
+			const zone = `${what}-gone.example.`;
+			await pair(zone);
+			if (what === "move") await drop(zone, "www", "office");
+			const input = what === "move" ? toOffice(zone) : await chosen(zone, what);
+			const out = await interleave(input, planRead, () => drop(zone, "www", gone));
+			expect({ is: out.is, after: state(zone) }).toEqual({ is: "RESOLVE_STALE", after: gone === "lan" ? [] : ["lan www 1 10.0.10.2"] });
+		});
+	}
+
 	it("drop: the run starts over on the new rows and asks again — nothing deleted", async () => {
 		const zone = "drop.example.";
 		await primary(zone);
