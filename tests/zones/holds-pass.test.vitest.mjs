@@ -80,6 +80,10 @@ function store(zones, rrsets) {
 				await s.gate;
 			}
 			if (s.broken.has(mutation.id)) throw new Error("the store is down");
+			if (s.conflicts?.has(mutation.id))
+				throw Object.assign(new Error("the action read data that changed before its first write; it restarts"), {
+					code: "action-conflict"
+				});
 			const row = s.zones.find((z) => z.id === mutation.id);
 			if (row && mutation.fields) Object.assign(row, mutation.fields);
 			return { status: "applied", record: null };
@@ -218,6 +222,31 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 			() => undefined
 		);
 		expect(heldNow()).toHaveLength(1);
+	});
+
+	it("a conflict restart at the zone's write is no fault: reported as a conflict, no line, no marks, the hold stays", async () => {
+		const s = good();
+		s.conflicts = new Set(["z1"]);
+		hold(1, Z);
+		const lines = [];
+		const results = await pass(s, { log: (line) => lines.push(line) });
+		expect(results).toHaveLength(1);
+		expect(results[0]).toMatchObject({ zone: Z, ok: false, fault: true, conflict: true });
+		expect(lines.filter((line) => /fault|could not/.test(line))).toEqual([]);
+		expect(older().size).toBe(0);
+		expect(heldNow()).toHaveLength(1);
+		s.conflicts.clear();
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("a conflict restart at the clean-up's tombstone is reported as a conflict, with no line about it", async () => {
+		const s = store([], [ns("n1", Z)]);
+		s.conflicts = new Set(["n1"]);
+		const lines = [];
+		const results = await pass(s, { log: (line) => lines.push(line) });
+		expect(results).toEqual([expect.objectContaining({ zone: Z, ok: false, fault: true, conflict: true })]);
+		expect(lines.filter((line) => /could not tombstone/.test(line))).toEqual([]);
 	});
 
 	it("a new activation starts with no holds: the server ends the old ones with its first push", () => {
@@ -465,9 +494,8 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 	// (compose-rdata: the second pass met the first one's late commits and the zone waited out the 5 s back-off).
 	const marked = async (tick, zone) => {
 		tick.markDirty({ type: "zone", ids: ["z1"] });
-		await Promise.resolve();
-		await Promise.resolve();
-		await Promise.resolve();
+		// markDirty reads the row asynchronously: wait, with an end, until the mark has landed.
+		for (let i = 0; i < 200 && !tick.isDirty(); i++) await new Promise((resolve) => setImmediate(resolve));
 		expect(tick.isDirty(), `the mark for ${zone} landed`).toBe(true);
 	};
 
@@ -523,5 +551,149 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		await tick.tick();
 		expect(calls).toEqual([["example.com."], ["example.com."]]);
 		expect(tick.isDirty()).toBe(false);
+	});
+
+	// THE CONFLICT RESTART (rummage src/ext-host/action.mjs:645-700): the tick runs inside the job's action, a write that meets a commit made
+	// since the action's first read fails with `action-conflict`, and the runner runs the job's handler again by itself. The stand-in below does
+	// the same: it repeats the handler whenever a pass answered a conflict, and (as the runner does) lets the third attempt through.
+	const CONFLICT = () =>
+		Object.assign(new Error("the action read data that changed before its first write; it restarts"), { code: "action-conflict" });
+	const conflictResult = (zone) => ({ zone, ok: false, fault: true, conflict: true, error: CONFLICT() });
+	const withRunner = ({ conflicts, then: after = (zones) => (zones ?? []).map((zone) => ({ zone, ok: true })), reject = false }) => {
+		const { now, advance } = clock();
+		const calls = [];
+		const lines = [];
+		const state = { attempt: 0, met: false, armed: false };
+		const tick = compileTick({
+			run: async (zones) => {
+				calls.push(zones);
+				if (state.armed && state.attempt < conflicts) {
+					state.met = true;
+					if (reject) throw CONFLICT();
+					return (zones ?? ["all.example."]).map(conflictResult);
+				}
+				return after(zones, state.attempt);
+			},
+			readRow: async () => ({ name: "example.com." }),
+			now,
+			pending: () => false,
+			log: (line) => lines.push(line)
+		});
+		/** The job's action: the handler, run again after a conflict, at most 3 restarts (the 3rd attempt takes the gate and cannot conflict). */
+		const job = async () => {
+			state.armed = true;
+			for (state.attempt = 0; state.attempt <= 3; state.attempt++) {
+				state.met = false;
+				await tick.tick();
+				if (!state.met) break;
+			}
+			state.armed = false;
+		};
+		return { tick, job, calls, lines, now, advance, state };
+	};
+
+	it("a conflict in the regular pass: the repeated handler compiles the zone at once, with no back-off and no fault line", async () => {
+		const t = withRunner({ conflicts: 1 });
+		await t.tick.tick(); // boot
+		t.calls.length = 0;
+		await marked(t.tick, "example.com.");
+		t.advance(1000);
+		await t.job();
+		expect(t.calls).toEqual([["example.com."], ["example.com."]]);
+		expect(t.tick.isDirty()).toBe(false);
+		expect(t.lines).toEqual([]);
+	});
+
+	it("a conflict in the due pass: the zone is due now again for the repeated handler, with no back-off and no line", async () => {
+		const t = withRunner({ conflicts: 1 });
+		await t.tick.tick();
+		t.calls.length = 0;
+		t.tick.due("example.com.");
+		await t.job();
+		expect(t.calls).toEqual([["example.com."], ["example.com."]]);
+		expect(t.lines).toEqual([]);
+		await t.tick.tick();
+		expect(t.calls).toHaveLength(2); // nothing is left due
+	});
+
+	it("a conflict in both passes of one tick: both are done again by the repeated handler", async () => {
+		const t = withRunner({ conflicts: 1 });
+		await t.tick.tick();
+		t.calls.length = 0;
+		await marked(t.tick, "example.com.");
+		t.tick.due("example.net.");
+		t.advance(1000);
+		await t.job();
+		expect(t.calls.filter((c) => c?.[0] === "example.net.")).toHaveLength(2);
+		expect(t.calls.filter((c) => c?.[0] === "example.com.")).toHaveLength(2);
+		expect(t.tick.isDirty()).toBe(false);
+		expect(t.lines).toEqual([]);
+	});
+
+	it("a conflict in the first (full) pass keeps dirty.all: the repeated handler runs the full pass again", async () => {
+		const t = withRunner({ conflicts: 1 });
+		await t.job();
+		expect(t.calls).toEqual([undefined, undefined]);
+		expect(t.tick.isDirty()).toBe(false);
+		expect(t.lines).toEqual([]);
+	});
+
+	it("a pass that REJECTS with the conflict is repeated the same way", async () => {
+		const t = withRunner({ conflicts: 1, reject: true });
+		await t.tick.tick();
+		t.calls.length = 0;
+		await marked(t.tick, "example.com.");
+		t.advance(1000);
+		await t.job();
+		expect(t.calls).toEqual([["example.com."], ["example.com."]]);
+		expect(t.lines).toEqual([]);
+	});
+
+	it("three conflicts in a row: each repeat does the work again, the fourth attempt gets through, nothing is held back", async () => {
+		const t = withRunner({ conflicts: 3 });
+		await t.tick.tick();
+		t.calls.length = 0;
+		await marked(t.tick, "example.com.");
+		t.advance(1000);
+		await t.job();
+		expect(t.calls).toHaveLength(4);
+		expect(t.tick.isDirty()).toBe(false);
+		expect(t.lines).toEqual([]);
+	});
+
+	it("a conflict and then a real fault: the real fault gets the 5 s back-off and its line, as before", async () => {
+		const t = withRunner({
+			conflicts: 1,
+			then: (zones) => (zones ?? []).map((zone) => ({ zone, ok: false, fault: true, error: new Error("down") }))
+		});
+		await t.tick.tick();
+		t.calls.length = 0;
+		await marked(t.tick, "example.com.");
+		t.advance(1000);
+		await t.job();
+		expect(t.calls).toHaveLength(2);
+		expect(t.lines).toHaveLength(1);
+		expect(t.lines[0]).toMatch(/operational fault/);
+		expect(t.tick.isDirty()).toBe(true);
+		await t.tick.tick(); // backing off
+		expect(t.calls).toHaveLength(2);
+		t.advance(5000);
+		await t.tick.tick();
+		expect(t.calls).toHaveLength(3);
+	});
+
+	it("without an action to repeat it (no runner), the conflict is repeated by the next tick at once, not after 5 s", async () => {
+		const t = withRunner({ conflicts: 1 });
+		await t.tick.tick();
+		t.calls.length = 0;
+		await marked(t.tick, "example.com.");
+		t.advance(1000);
+		t.state.armed = true;
+		await t.tick.tick(); // the pass meets the conflict; nobody repeats the handler
+		t.state.attempt = 1;
+		t.advance(250);
+		await t.tick.tick();
+		expect(t.calls).toEqual([["example.com."], ["example.com."]]);
+		expect(t.lines).toEqual([]);
 	});
 });

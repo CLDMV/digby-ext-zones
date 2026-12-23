@@ -25,7 +25,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { heldNow } from "../src/lib/state.mjs";
-import { OK, REFUSED, SERVFAIL, SOA, serverDir, startHost, uuid } from "./helpers/holds-host.mjs";
+import { ADMIN, OK, REFUSED, SERVFAIL, SOA, serverDir, startHost, uuid } from "./helpers/holds-host.mjs";
 
 const OLD = "203.0.113.9";
 let h;
@@ -156,9 +156,13 @@ describe("the hold against a pass and a push in flight (rows 9.24, 9.25)", () =>
 	it("9.24 the save lands while a pass that read the old record is held: outside gets nothing at every point, and the zone ends private", async () => {
 		const Z = "s24a.example.com.";
 		await h.makeZone(Z);
-		const pass = h.gateWrite(h.isServing);
+		// A pass that is not inside the job's action (a recompile) is not restarted by a commit that lands meanwhile, so it really goes on
+		// with the record it read: the case this row is about. (The job's own pass would be rolled back and run again by rummage.)
+		let mine = false;
+		const pass = h.gateWrite((m) => mine && h.isServing(m));
 		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.11" }] });
-		const running = h.queuePass();
+		mine = true;
+		const running = h.barrier();
 		await pass.reached;
 		await h.applyAs(visibilityOn(h.ids[Z], "private"));
 		expect(h.heldOf(Z)).toBe("outside");
@@ -451,5 +455,118 @@ describe("two saves at once (rummage restarts the second action)", () => {
 			{ timeout: 30_000, interval: 100 }
 		);
 		expect(h.outsideNever(www(Z), OLD).rcode).not.toBe(OK);
+	}, 180_000);
+});
+
+describe("the conflict restart, a save the store refuses, a held push, an import (rows 9.23, 9.24, 9.31, 9.34 and the restart of the job's action)", () => {
+	it("9.23 the store refuses the save after validate (where the unique check is): the hold is released, nothing is switched, the same save repeated works", async () => {
+		const Z = "s23d.example.com.";
+		await h.makeZone(Z);
+		h.ctl.failWrite = (m) => m?.recordType === "zone" && m.id === h.ids[Z] && m.fields?.visibility !== undefined;
+		const out = await h.applyAs(visibilityOn(h.ids[Z], "private")).then(
+			() => "applied",
+			() => "refused"
+		);
+		h.ctl.failWrite = null;
+		expect(out).toBe("refused");
+		await h.until(() => h.opens(Z).length, 0, { timeout: 20_000, interval: 50 });
+		expect(h.heldOf(Z)).toBe(null);
+		expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		expect(h.heldOf(Z)).toBe("outside");
+		h.outsideNever(www(Z), OLD);
+		await h.untilEnded(Z, [[www(Z), OLD]]);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.24 the save lands while a push is held in flight: outside never gets the old address, and the push after the next pass ends the hold", async () => {
+		const Z = "s24d.example.com.";
+		await h.makeZone(Z);
+		const push = h.holdPush();
+		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.22" }] });
+		let inFlight = false;
+		void push.reached.then(() => (inFlight = true));
+		await h.until(
+			async () => {
+				await h.fire();
+				return inFlight;
+			},
+			true,
+			{ timeout: 30_000, interval: 100 }
+		);
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		expect(h.heldOf(Z)).toBe("outside");
+		for (const address of [OLD, "203.0.113.22"]) h.outsideNever(www(Z), address);
+		push.go();
+		await h.untilEnded(Z, [
+			[www(Z), OLD],
+			[www(Z), "203.0.113.22"]
+		]);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.34 an import that removes the last public address: a hold, and outside never gets the old address", async () => {
+		const Z = "s34i.example.com.";
+		await h.makeZone(Z);
+		const queue = h.holdQueue();
+		const text = [
+			`$ORIGIN ${Z}`,
+			"$TTL 3600",
+			"@ IN SOA ns1.example.com. host.example.com. 2026120100 7200 900 1209600 3600",
+			"@ IN NS ns1.example.com.",
+			"lan IN A 10.0.10.5"
+		].join("\n");
+		await h.t.actions.act("zones.import.file", [text, { mode: "replace" }], ADMIN);
+		expect(h.heldOf(Z)).toBe("outside");
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		queue();
+		await h.untilEnded(Z, [[www(Z), OLD]]);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.31 a primary zone deleted and created again as private in one action: outside never gets an answer from the old one while the switch is made", async () => {
+		const P = "s31p.example.net.";
+		const made = await h.set({ name: P, kind: "primary", soa: SOA, defaultTtl: 3600 });
+		h.ids[P] = made.record.id;
+		await h.untilEnded(P, []);
+		const queue = h.holdQueue();
+		await h.applyAs({
+			recordType: "zone",
+			op: "batch",
+			items: [
+				{ op: "delete", id: h.ids[P] },
+				{ op: "create", id: uuid(), fields: { name: P, kind: "primary", soa: SOA, defaultTtl: 3600, visibility: "private" } }
+			]
+		});
+		expect(h.heldOf(P)).not.toBe(null);
+		expect(h.ask("outside", www(P)).rcode).toBe(SERVFAIL);
+		queue();
+		await h.untilEnded(P, []);
+		expect(h.ask("outside", www(P)).rcode).not.toBe(OK);
+	}, 180_000);
+
+	it("9.37 a privacy save with another commit between the job's first read and its first write: the repeated handler compiles the zone and the hold ends well before the 5 s back-off", async () => {
+		const Z = "s37.example.com.";
+		const O = "s37o.example.com.";
+		await h.makeZone(Z);
+		await h.makeZone(O);
+		const pass = h.gateWrite(h.isServing);
+		await h.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.23" }] });
+		const running = h.queuePass();
+		await pass.reached;
+		// The job's action has read and is about to write; two commits land: another zone's change, and the privacy save.
+		await h.applyAs({ recordType: "zone", op: "update", id: h.ids[O], fields: { defaultTtl: 3602 } });
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		expect(h.heldOf(Z)).toBe("outside");
+		const started = Date.now();
+		pass.go();
+		await running;
+		await h.untilEnded(Z, [
+			[www(Z), OLD],
+			[www(Z), "203.0.113.23"]
+		]);
+		// A back-off after the conflict would hold the compile off for 5 s; the restart repeats the work at once.
+		expect(Date.now() - started).toBeLessThan(4000);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
 	}, 180_000);
 });

@@ -178,6 +178,35 @@ describe("a zone write: what counts and for whom (rows 9.26, 9.37)", () => {
 	});
 });
 
+describe("the rollback of a save the server refused the hold for", () => {
+	it("the server's own refusal: the rollback releases nothing, there is nothing to release", async () => {
+		for (const code of ["BAD_HOLD", "HOLD_ENDED"]) {
+			const s = setup({
+				hold: async () => {
+					throw Object.assign(new Error("no"), { code });
+				}
+			});
+			await expect(s.zoneWrite(zoneRow(), { visibility: "private" })).rejects.toMatchObject({ code: "NOT_READY" });
+			expect(s.rollbacks).toHaveLength(1);
+			await s.rollbacks[0]();
+			expect(s.releases).toEqual([]);
+			expect(s.logs).toEqual([]);
+		}
+	});
+
+	it("any other failure of the call: the server may have taken the hold, so the rollback releases it", async () => {
+		const s = setup({
+			hold: async () => {
+				throw Object.assign(new Error("the server went away"), { code: "DOWN" });
+			}
+		});
+		await expect(s.zoneWrite(zoneRow(), { visibility: "private" })).rejects.toMatchObject({ code: "DOWN" });
+		await s.rollbacks[0]();
+		expect(s.releases).toHaveLength(1);
+		expect(holdsKept()).toEqual([]);
+	});
+});
+
 describe("the callbacks and the clock (rows 9.23, 9.38)", () => {
 	it("the commit marks the hold committed and its zone due now; the rollback releases it", async () => {
 		const s = setup();

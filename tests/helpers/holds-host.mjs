@@ -97,10 +97,18 @@ export async function startHost() {
 	});
 	/** Every container zones pushed, as the server received it; `refuse` makes the next ones answer a refusal. */
 	const pushes = [];
+	let pushGate = null;
 	t.fault("server.snapshot.zones.set", {
 		answer: (value, args) => {
 			const sent = args.find((a) => a && Array.isArray(a.settled));
 			if (sent) pushes.push({ settled: [...sent.settled], zones: Object.keys(sent.zones ?? {}) });
+			// A push held in flight: the server has the container, the caller has not got the answer yet.
+			if (pushGate) {
+				const gate = pushGate;
+				pushGate = null;
+				gate.reached.resolve();
+				return gate.go.promise.then(() => value);
+			}
 			return value;
 		}
 	});
@@ -133,6 +141,13 @@ export async function startHost() {
 		void enqueue(() => gate);
 		h.cleanups.push(go);
 		return go;
+	};
+	/** Hold the answer of the next push the server is given; `reached` settles when that push is in flight, `go()` lets the caller have the answer. */
+	h.holdPush = () => {
+		const gate = { reached: Promise.withResolvers(), go: Promise.withResolvers() };
+		pushGate = gate;
+		h.cleanups.push(() => gate.go.resolve());
+		return { reached: gate.reached.promise, go: () => gate.go.resolve() };
 	};
 	/** Hold the first write that `match` names; `reached` settles when it is at the store, `go()` lets it through. */
 	h.gateWrite = (match) => {
