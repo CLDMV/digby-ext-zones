@@ -1,0 +1,227 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: tests/helpers/holds-host.mjs
+ *	@Date: 2026-12-23T00:00:00-08:00 (1798012800)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T00:00:00-08:00 (1798012800)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The composed host the privacy-switch rows share (CLDMV/digby#13, section 4.7): the real server, sqlite and
+ * transactions, one store hook the rows steer (hold a write at the store, fail a write or a read), a spy on what zones pushes,
+ * and the "query from outside" the rows ask at every point: the server's own index with the engine's `answer`.
+ */
+
+import { composeTestHost } from "@cldmv/rummage/testing";
+import { UUID } from "@cldmv/rummage/uuid";
+import { expect } from "vitest";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { enqueue } from "../../src/lib/compile-run.mjs";
+import { complete } from "../../src/lib/state.mjs";
+
+const req = createRequire(import.meta.url);
+const rummageDir = path.dirname(req.resolve("@cldmv/rummage/package.json"));
+export const storeDir = path.join(rummageDir, "packages", "rummage-ext-store");
+export const sqliteDir = path.join(rummageDir, "packages", "rummage-ext-store-driver-sqlite");
+export const serverDir = path.dirname(req.resolve("@cldmv/digby-ext-server/package.json"));
+export const serverState = await import(pathToFileURL(path.join(serverDir, "src", "lib", "state.mjs")).href);
+export const serverHolds = await import(pathToFileURL(path.join(serverDir, "src", "lib", "holds.mjs")).href);
+const engine = await import(pathToFileURL(path.join(serverDir, "src", "lib", "engine", "answer.mjs")).href);
+const helpers = await import(pathToFileURL(path.join(serverDir, "tests", "helpers", "s3-zones.mjs")).href);
+
+export const CHANGED_JOB = "digby-ext-zones.compile.changed";
+export const ADMIN = { sub: "p_admin", email: "admin@example.com", deviceId: "d_admin", isAdmin: true, roles: [] };
+export const SOA = {
+	mname: "ns1.example.com.",
+	rname: "host.example.com.",
+	serial: 2026120100,
+	refresh: 7200,
+	retry: 900,
+	expire: 1209600,
+	minimum: 3600
+};
+export const RANGES = ["10.0.10.0/24"];
+export const OK = 0;
+export const SERVFAIL = 2;
+export const REFUSED = 5;
+export const uuid = () => UUID.TB().toString();
+
+/**
+ * Compose the host and the helpers bound to it.
+ * @returns {Promise<object>} `{ t, ctl, pushes, ids, ... }`
+ */
+export async function startHost() {
+	const t = await composeTestHost({
+		ext: new URL("../..", import.meta.url),
+		packages: [storeDir, sqliteDir, serverDir],
+		store: "sqlite",
+		app: "digby",
+		// As the app runs it, no queue: two actions can read before either writes, which the restart rule is about.
+		actions: { observe: true, transactions: true, effects: true },
+		overrides: { "digby.zones": { settings: { privateRanges: { default: RANGES } } } }
+	});
+	/** What the rows steer at the store: `gates` hold a write, `failWrite` and `failRead` make one reject. */
+	const ctl = { gates: [], failWrite: null, failRead: null };
+	t.fault("store.partition", {
+		answer: (partition) => ({
+			...partition,
+			repository: new Proxy(partition.repository, {
+				get(target, key) {
+					const member = Reflect.get(target, key, target);
+					if (typeof member !== "function") return member;
+					return (...args) => {
+						if (key === "applyMutation") {
+							const gate = ctl.gates.find((g) => !g.used && g.match(args[0]));
+							if (gate) {
+								gate.used = true;
+								gate.reached.resolve();
+								return gate.go.promise.then(() => member.apply(target, args));
+							}
+							if (ctl.failWrite?.(args[0])) return Promise.reject(new Error("the store is down"));
+						}
+						if ((key === "query" || key === "findByFields") && ctl.failRead?.(args)) return Promise.reject(new Error("the store is down"));
+						return member.apply(target, args);
+					};
+				}
+			})
+		})
+	});
+	/** Every container zones pushed, as the server received it; `refuse` makes the next ones answer a refusal. */
+	const pushes = [];
+	t.fault("server.snapshot.zones.set", {
+		answer: (value, args) => {
+			const sent = args.find((a) => a && Array.isArray(a.settled));
+			if (sent) pushes.push({ settled: [...sent.settled], zones: Object.keys(sent.zones ?? {}) });
+			return value;
+		}
+	});
+
+	const h = { t, ctl, pushes, ids: {}, cleanups: [] };
+	h.index = () => serverState.current("zones");
+	h.heldOf = (zone) => h.index()?.zones.get(zone)?.held ?? null;
+	h.opens = (zone) => serverHolds.inspect().holds.filter((hold) => hold.zone === zone);
+	h.barrier = () => t.api.zones.recompile();
+	h.applyAs = (mutation) => t.as(ADMIN).invoke("records.apply", { opId: uuid(), ...mutation });
+	/** `where` is `lan` or `outside`. */
+	h.ask = (where, name, type = helpers.T.A) => {
+		const who = where === "lan" ? helpers.client() : helpers.outside();
+		const result = engine.answer({ zones: h.index() }, who, { name, type, class: 1 }, helpers.options({ recurse: false }));
+		return { rcode: result.rcode, answers: helpers.lines(result.answers) };
+	};
+	h.hasAddress = (out, address) => out.answers.some((line) => line.endsWith(` A ${address}`));
+	/** Ask as an outside client and assert the address is not in the reply, and say what the reply was. */
+	h.outsideNever = (name, address) => {
+		const out = h.ask("outside", name);
+		expect(h.hasAddress(out, address), `outside got ${address} for ${name}`).toBe(false);
+		return out;
+	};
+	/** Hold the pass queue; the returned function lets it go. */
+	h.holdQueue = () => {
+		let go;
+		const gate = new Promise((resolve) => (go = resolve));
+		void enqueue(() => gate);
+		h.cleanups.push(go);
+		return go;
+	};
+	/** Hold the first write that `match` names; `reached` settles when it is at the store, `go()` lets it through. */
+	h.gateWrite = (match) => {
+		const gate = { match, used: false, reached: Promise.withResolvers(), go: Promise.withResolvers() };
+		ctl.gates.push(gate);
+		h.cleanups.push(() => gate.go.resolve());
+		return { reached: gate.reached.promise, go: () => gate.go.resolve(), drop: () => ctl.gates.splice(ctl.gates.indexOf(gate), 1) };
+	};
+	/** After each row: everything held is let go, and no fault is left on. */
+	h.reset = () => {
+		for (const go of h.cleanups.splice(0)) go();
+		ctl.gates.length = 0;
+		ctl.failWrite = null;
+		ctl.failRead = null;
+	};
+	h.isServing = (mutation) => mutation?.recordType === "zone" && mutation?.fields?.serial !== undefined;
+	/** Fire the job until its pass is queued behind something that holds the queue: its promise is still waiting. */
+	h.queuePass = async () => {
+		const deadline = Date.now() + 15_000;
+		for (;;) {
+			if (Date.now() > deadline) throw new Error("the tick never queued a pass");
+			const run = h.fire();
+			let done = false;
+			void run.then(() => (done = true));
+			await new Promise((resolve) => setImmediate(resolve));
+			if (!done) return run;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	};
+	/** The next push the server is asked for is refused; the one after it is sent as it is. */
+	h.refuseNext = () => t.fault("server.snapshot.zones.set", { reject: "the server is away", times: 1 });
+	h.fire = () => t.scheduler.run(CHANGED_JOB);
+	h.tickUntilComplete = () =>
+		expect
+			.poll(
+				async () => {
+					await h.fire();
+					return complete();
+				},
+				{ timeout: 20_000, interval: 50 }
+			)
+			.toBe(true);
+	/** Fire the job until `n` more pushes have gone out than there were, with a deadline. */
+	h.nextPush = async (before = pushes.length) => {
+		await expect
+			.poll(
+				async () => {
+					await h.fire();
+					return pushes.length;
+				},
+				{ timeout: 30_000, interval: 100 }
+			)
+			.toBeGreaterThan(before);
+	};
+	/** Fire the job and the barrier until the zone's hold has ended, with a deadline. */
+	h.untilEnded = (zone, watch = []) =>
+		expect
+			.poll(
+				async () => {
+					await h.fire();
+					for (const [name, address] of watch) h.outsideNever(name, address);
+					await h.barrier();
+					for (const [name, address] of watch) h.outsideNever(name, address);
+					return h.opens(zone).length;
+				},
+				{ timeout: 30_000, interval: 100 }
+			)
+			.toBe(0);
+	/** A zone with one public host `www` and one private host `lan`, compiled and pushed. */
+	h.makeZone = async (zone, { extra = [] } = {}) => {
+		const made = await t.api.zones.record.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
+		h.ids[zone] = made.record.id;
+		await t.api.zones.record.set({ zone, name: zone, type: 2, records: [{ target: "ns1.example.com." }] });
+		const www = await t.api.zones.record.set({ zone, name: `www.${zone}`, type: 1, records: [{ address: "203.0.113.9" }] });
+		h.ids[`www.${zone}`] = www.record.id;
+		const lan = await t.api.zones.record.set({ zone, name: `lan.${zone}`, type: 1, records: [{ address: "10.0.10.5" }] });
+		h.ids[`lan.${zone}`] = lan.record.id;
+		for (const [name, address] of extra) {
+			const row = await t.api.zones.record.set({ zone, name: `${name}.${zone}`, type: 1, records: [{ address }] });
+			h.ids[`${name}.${zone}`] = row.record.id;
+		}
+		await expect
+			.poll(
+				async () => {
+					await h.fire();
+					await h.barrier();
+					return h.index()?.zones.get(zone)?.closed === null && h.opens(zone).length === 0;
+				},
+				{ timeout: 30_000, interval: 100 }
+			)
+			.toBe(true);
+	};
+	return h;
+}

@@ -19,10 +19,14 @@
  * save does when the server refuses or when there is no transaction, what the callbacks do, and how a record write is looked at.
  */
 
+import "./helpers/real-wire.mjs";
+
 import { beforeEach, describe, expect, it } from "vitest";
 import { createHolds } from "../src/lib/holds.mjs";
 import { foldKey } from "../src/lib/compiler.mjs";
-import { rrsetOwnerOf } from "../src/lib/records.mjs";
+import { rrsetOwnerOf, zoneValueOf } from "../src/lib/records.mjs";
+import { compileZone, visibilityDetail } from "../src/lib/compiler.mjs";
+import { activeHolds, setHolds } from "../src/lib/holds.mjs";
 import { clearSnapshots, heldNow, holdsKept, pendingHold, settledHolds } from "../src/lib/state.mjs";
 
 const SOA = { mname: "ns1.example.com.", rname: "host.example.com.", serial: 1, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
@@ -315,5 +319,87 @@ describe("a record write that turns an automatic zone private (rows 9.32 to 9.35
 		await s.recordWrite({ current: w });
 		expect(s.holds).toEqual([]);
 		expect(s.logs).toHaveLength(1);
+	});
+});
+
+describe("more record writes (rows 9.32, 9.34, 9.35 and the brief's points 3 to 5)", () => {
+	const hold = (s) => s.holds.map((h) => [h.zone, h.everyone]);
+
+	it("9.32 a tagged record can't hide an untagged address from the `all` variant: the compiler's own result decides, before and after", () => {
+		const rows = [addr("www.example.com.", "203.0.113.9"), addr("www.example.com.", "10.0.10.7", { view: "lan" })];
+		const value = zoneValueOf(zoneRow());
+		const compiled = compileZone(value, rows, null, { preview: true });
+		const dump = (variant) => JSON.stringify(compiled.variants[variant]);
+		// What each view gets: the untagged address in `all`, the tagged one in `lan` instead of it.
+		expect(dump("all")).toContain("203.0.113.9");
+		expect(dump("all")).not.toContain("10.0.10.7");
+		expect(dump("lan")).toContain("10.0.10.7");
+		expect(dump("lan")).not.toContain("203.0.113.9");
+		// `visibilityOf` reads all variants: the untagged public address counts, so the zone is visible; without it only the private one is left.
+		expect(visibilityDetail(value, rows, RANGES).visibility).toMatchObject({ effective: "all", reason: "AUTO_HAS_PUBLIC" });
+		expect(visibilityDetail(value, [rows[1]], RANGES).visibility).toMatchObject({ effective: "private", reason: "AUTO_ALL_PRIVATE" });
+	});
+
+	it("9.32 a tagged private record added beside the public one turns nothing; deleting the public one with the tagged private left does", async () => {
+		const pub = addr("www.example.com.", "203.0.113.9");
+		const tagged = addr("www.example.com.", "10.0.10.7", { view: "lan" });
+		const s = setup({ rows: [pub] });
+		await s.recordWrite({
+			fields: { zone: foldKey(ZONE), name: "www.example.com.", type: 1, view: "lan", records: [{ address: "10.0.10.7" }] }
+		});
+		expect(s.holds).toEqual([]);
+		const t = setup({ rows: [pub, tagged] });
+		await t.recordWrite({ current: pub });
+		expect(hold(t)).toEqual([["example.com.", false]]);
+	});
+
+	it("the variants' owner keys are the folded names, so the list's keys match the store's `owner` field", () => {
+		const detail = visibilityDetail(zoneValueOf(zoneRow()), [addr("WWW.Example.COM.", "203.0.113.9")], RANGES);
+		expect(detail.addresses.map((a) => a.owner)).toEqual([foldKey("WWW.Example.COM.")]);
+	});
+
+	it("an owner whose records can't be worked out (a CNAME and an A at one name) forces a hold: nothing is given away", async () => {
+		const alias = rr("www.example.com.", 5, { target: "other.example.com." });
+		const s = setup({ rows: [alias, addr("lan.example.com.", "10.0.10.2")] });
+		await s.recordWrite({ fields: { zone: foldKey(ZONE), name: "www.example.com.", type: 1, records: [{ address: "203.0.113.9" }] } });
+		expect(hold(s)).toEqual([["example.com.", false]]);
+	});
+
+	it("9.34 a batch that removes the public addresses and is rolled back: every hold is released, and a later delete with another public address left holds nothing", async () => {
+		const rows = [
+			addr("p1.example.com.", "203.0.113.1"),
+			addr("p2.example.com.", "203.0.113.2"),
+			addr("p3.example.com.", "203.0.113.3"),
+			addr("lan.example.com.", "10.0.10.2")
+		];
+		const s = setup({ rows: [...rows] });
+		for (const current of rows.slice(0, 3)) {
+			await s.recordWrite({ current });
+			s.rows = s.rows.filter((r) => r.id !== current.id);
+		}
+		expect(s.holds).toHaveLength(1);
+		// The batch rolled back: the rows are back, and the callbacks registered by the saves run.
+		s.rows = [...rows];
+		for (const undo of s.rollbacks) await undo();
+		expect(s.releases).toHaveLength(s.holds.length);
+		expect(holdsKept()).toEqual([]);
+		const next = setup({ rows: [...rows] });
+		await next.recordWrite({ current: rows[0] });
+		expect(next.holds).toEqual([]);
+	});
+
+	it("9.35 a stub zone's primaries going from a public to a private address holds for the outside; the other way round holds nothing", async () => {
+		const stub = (primaries) => zoneRow({ kind: "stub", soa: undefined, secondary: { primaries, views: ["*"] } });
+		const a = setup();
+		await a.zoneWrite(stub(["203.0.113.53"]), { secondary: { primaries: ["10.0.10.53"], views: ["*"] } });
+		expect(a.holds.map((h) => h.everyone)).toEqual([false]);
+		const b = setup();
+		await b.zoneWrite(stub(["10.0.10.53"]), { secondary: { primaries: ["203.0.113.53"], views: ["*"] } });
+		expect(b.holds).toEqual([]);
+	});
+
+	it("9.37 with no server captured the leaves ask for nothing", () => {
+		setHolds(null);
+		expect(activeHolds()).toBe(null);
 	});
 });

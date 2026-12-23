@@ -1,0 +1,407 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: tests/zones/holds-pass.test.vitest.mjs
+ *	@Date: 2026-12-23T00:00:00-08:00 (1798012800)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T00:00:00-08:00 (1798012800)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Where a hold ends (CLDMV/digby#13, section 4.7, steps 3 to 8; rows 9.24, 9.25, 9.30, 9.31, 9.38 and the brief's
+ * points 4 and 5): the settle rules of the compile pass over an in-memory store and the lib state's holds, the `settled` numbers
+ * of the push, and the due-now pass of the tick. A hold ends at its zone's own turn and nowhere else.
+ */
+
+import "../helpers/real-wire.mjs";
+
+import { beforeEach, describe, expect, it } from "vitest";
+import { compileAll, enqueue } from "../../src/lib/compile-run.mjs";
+import { TYPE } from "../../src/lib/codec.mjs";
+import { compileTick } from "../../src/api/zones/zones.mjs";
+import { foldKey } from "../../src/lib/compiler.mjs";
+import { buildContainer, createPush } from "../../src/lib/push.mjs";
+import { clearSnapshots, commitHold, heldNow, holdsKept, older, placeHold, settleHolds, settledHolds } from "../../src/lib/state.mjs";
+
+const T = new Date(Date.UTC(2026, 11, 1));
+const soa = (name) => ({
+	mname: `ns1.${name}`,
+	rname: `host.${name}`,
+	serial: 5,
+	refresh: 7200,
+	retry: 900,
+	expire: 1209600,
+	minimum: 3600
+});
+const zone = (id, name, over = {}) => ({
+	id,
+	rowVersion: 1,
+	name,
+	kind: "primary",
+	soa: soa(name),
+	defaultTtl: 3600,
+	disabled: false,
+	...over
+});
+const ns = (id, name) => ({
+	id,
+	rowVersion: 1,
+	zone: name,
+	name,
+	type: TYPE.NS,
+	view: null,
+	ttl: null,
+	records: [{ target: `ns1.${name}` }],
+	comment: null,
+	source: "manual"
+});
+
+/** An in-memory store. `broken` holds the ids whose write throws; `holdId` the id whose write waits for `gate`; `failSecondZoneRead` the second zone-list read of a pass. */
+function store(zones, rrsets) {
+	const s = {
+		zones,
+		rrsets,
+		broken: new Set(),
+		zoneReads: 0,
+		failSecondZoneRead: false,
+		query: async (type) => {
+			if (type === "zone" && ++s.zoneReads === 2 && s.failSecondZoneRead) throw new Error("the store is down");
+			return (type === "zone" ? s.zones : s.rrsets).map((row) => ({ ...row }));
+		},
+		apply: async (mutation) => {
+			if (s.holdId === mutation.id) {
+				s.reached?.();
+				await s.gate;
+			}
+			if (s.broken.has(mutation.id)) throw new Error("the store is down");
+			const row = s.zones.find((z) => z.id === mutation.id);
+			if (row && mutation.fields) Object.assign(row, mutation.fields);
+			return { status: "applied", record: null };
+		}
+	};
+	return s;
+}
+const pass = (s, extra = {}) =>
+	compileAll({ query: s.query, apply: s.apply, options: { now: T }, log: () => {}, readSetting: async () => [], ...extra });
+/** A committed hold on a zone, the way the commit callback leaves it. */
+const hold = (number, name, everyone = false) => {
+	placeHold({ number, zone: foldKey(name), everyone, since: 0 });
+	commitHold(number);
+};
+const Z = "example.com.";
+const good = () => store([zone("z1", Z)], [ns("n1", Z)]);
+
+beforeEach(() => clearSnapshots());
+
+describe("the compile pass ends a hold at its zone's own turn (section 4.7, step 7)", () => {
+	it("a zone that compiled ends its hold", async () => {
+		const s = good();
+		hold(1, Z);
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+		expect(settledHolds()).toEqual([1]);
+	});
+
+	it("a zone that is not on the pass's list keeps its hold, whatever the pass read", async () => {
+		const s = store([zone("z1", Z), zone("z2", "example.net.")], [ns("n1", Z), ns("n2", "example.net.")]);
+		hold(1, Z);
+		await pass(s, { zones: ["example.net."] });
+		expect(heldNow()).toEqual([{ number: 1, zone: foldKey(Z) }]);
+	});
+
+	it("a hold committed after the pass started is not settled by it", async () => {
+		const s = good();
+		let go;
+		s.gate = new Promise((resolve) => (go = resolve));
+		s.holdId = "z1";
+		const reached = new Promise((resolve) => (s.reached = resolve));
+		const running = pass(s);
+		await reached;
+		hold(1, Z);
+		go();
+		await running;
+		expect(heldNow()).toEqual([{ number: 1, zone: foldKey(Z) }]);
+		expect(settledHolds()).toEqual([]);
+		await pass(s);
+		expect(settledHolds()).toEqual([1]);
+	});
+
+	it("a fault in the zone (its serial write fails) keeps the hold; the next good pass ends it", async () => {
+		const s = good();
+		s.broken.add("z1");
+		hold(1, Z);
+		await pass(s);
+		expect(heldNow()).toHaveLength(1);
+		s.broken.clear();
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("a changed view list with a fault in the pass: the hold stays (S9a does nothing there, the hold carries it)", async () => {
+		const fwd = zone("f1", "fwd.example.com.", { kind: "forward", soa: undefined, forward: { to: ["203.0.113.53"], views: ["lan"] } });
+		const s = store([fwd], []);
+		await pass(s);
+		fwd.forward = { to: ["203.0.113.53"], views: ["guest"] };
+		s.broken.add("f1");
+		hold(1, "fwd.example.com.", true);
+		await pass(s);
+		expect(heldNow()).toHaveLength(1);
+		s.broken.clear();
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("a zone refused by the compiler is marked failed: that is its turn, and the hold ends", async () => {
+		const s = store([zone("z1", Z)], []);
+		hold(1, Z);
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("a zone deleted and created again (a new id) with a store error in the pass keeps its hold", async () => {
+		const s = good();
+		await pass(s);
+		s.zones[0] = zone("z9", Z);
+		s.broken.add("z9");
+		hold(1, Z, true);
+		await pass(s);
+		expect(heldNow()).toHaveLength(1);
+		s.broken.clear();
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("a zone that is no longer stored ends its hold once the second zone read has said so", async () => {
+		const s = good();
+		await pass(s);
+		s.zones.length = 0;
+		hold(1, Z);
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("digby#84: when the second zone read fails the zone is marked faulty and the hold stays", async () => {
+		const s = good();
+		await pass(s);
+		s.zones.length = 0;
+		s.zoneReads = 0;
+		s.failSecondZoneRead = true;
+		hold(1, Z);
+		await pass(s).then(
+			() => undefined,
+			() => undefined
+		);
+		expect(heldNow()).toHaveLength(1);
+	});
+
+	it("a new activation starts with no holds: the server ends the old ones with its first push", () => {
+		hold(1, Z);
+		clearSnapshots();
+		expect(holdsKept()).toEqual([]);
+	});
+});
+
+describe("the older version of a zone whose visibility can't be worked out (section 4.6, line 3; brief point 3)", () => {
+	const unknown = () => null;
+	const edit = async (withHold) => {
+		const s = good();
+		await pass(s, { visibility: unknown });
+		// A bad edit: the zone loses its NS and no longer compiles. Its last good version stays in service.
+		s.rrsets.length = 0;
+		if (withHold) hold(1, Z);
+		await pass(s, { visibility: unknown });
+		return older().get(foldKey(Z));
+	};
+
+	it("without a hold the older version is not LAN-only: the visibility is unknown and nothing says it changed", async () => {
+		expect((await edit(false)).lan).toBe(false);
+	});
+
+	it("when the pass ends a hold on the zone it is LAN-only: outside gets nothing of the older version, the LAN is served as before", async () => {
+		expect((await edit(true)).lan).toBe(true);
+	});
+});
+
+describe("settled in the push (section 4.7, step 8; rows 9.25, 9.30)", () => {
+	it("the container names the settled holds; a push the server accepted drops them; a refused one leaves them named for the next", async () => {
+		const s = good();
+		hold(1, Z);
+		await pass(s);
+		const sent = [];
+		let refuse = true;
+		const push = createPush({
+			push: async (container) => {
+				sent.push(container.settled);
+				if (refuse) throw new Error("refused");
+			},
+			container: () => buildContainer({ activation: "a", version: 1 }),
+			complete: () => true,
+			changes: () => 1 + sent.length * 0,
+			enqueue: async (job) => job(),
+			now: () => 0,
+			log: () => {}
+		});
+		push.run();
+		await Promise.resolve();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(sent).toEqual([[1]]);
+		expect(settledHolds()).toEqual([1]);
+		refuse = false;
+		const again = createPush({
+			push: async (container) => void sent.push(container.settled),
+			container: () => buildContainer({ activation: "a", version: 2 }),
+			complete: () => true,
+			changes: () => 7,
+			enqueue: async (job) => job(),
+			now: () => 0,
+			log: () => {}
+		});
+		again.run();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(sent).toEqual([[1], [1]]);
+		expect(settledHolds()).toEqual([]);
+		expect(holdsKept()).toEqual([]);
+	});
+
+	it("a hold settled after the container was built is not named in that push and is not dropped by it", async () => {
+		hold(1, Z);
+		const sent = [];
+		const push = createPush({
+			push: async (container) => {
+				sent.push(container.settled);
+				settleHolds([1]); // a pass settles the hold while the push is under way
+			},
+			container: () => buildContainer({ activation: "a", version: 1 }),
+			complete: () => true,
+			changes: () => 1,
+			enqueue: (job) => enqueue(job),
+			now: () => 0,
+			log: () => {}
+		});
+		push.run();
+		await expect.poll(() => sent.length).toBe(1);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(sent).toEqual([[]]);
+		expect(settledHolds()).toEqual([1]);
+	});
+});
+
+describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
+	const clock = () => {
+		let t = 1_000_000;
+		return { now: () => t, advance: (ms) => (t += ms) };
+	};
+
+	it("a zone made due is compiled by the next tick whatever the debounce and the back-off say, alone, and changes nobody else's back-off", async () => {
+		const { now, advance } = clock();
+		const calls = [];
+		let fail = true;
+		const tick = compileTick({
+			run: async (zones) => {
+				calls.push(zones);
+				if (fail) throw new Error("down");
+				return [];
+			},
+			readRow: async () => null,
+			now,
+			pending: () => false,
+			log: () => {}
+		});
+		await tick.tick(); // the boot pass fails: everything is dirty and backing off for 5 s
+		expect(calls).toEqual([undefined]);
+		fail = false;
+		tick.due("example.com.");
+		await tick.tick();
+		expect(calls).toEqual([undefined, ["example.com."]]);
+		await tick.tick(); // still backing off: nothing but the due zone ever ran
+		expect(calls).toHaveLength(2);
+		advance(5000);
+		await tick.tick();
+		expect(calls).toEqual([undefined, ["example.com."], undefined]);
+	});
+
+	it("a zone whose hold the pass did not settle waits 5 s, then is asked for again, until it is settled", async () => {
+		const { now, advance } = clock();
+		const calls = [];
+		let open = true;
+		const tick = compileTick({
+			run: async (zones) => {
+				calls.push(zones);
+				return [];
+			},
+			readRow: async () => null,
+			now,
+			pending: () => open,
+			log: () => {}
+		});
+		await tick.tick();
+		calls.length = 0;
+		tick.due("example.com.");
+		await tick.tick();
+		expect(calls).toEqual([["example.com."]]);
+		advance(4999);
+		await tick.tick();
+		expect(calls).toHaveLength(1);
+		advance(1);
+		await tick.tick();
+		expect(calls).toHaveLength(2);
+		open = false;
+		advance(5000);
+		await tick.tick();
+		advance(5000);
+		await tick.tick();
+		expect(calls).toHaveLength(2);
+	});
+
+	it("a pass that throws where it is called does not lose the due zone: it is asked for again after 5 s", async () => {
+		const { now, advance } = clock();
+		const calls = [];
+		let boom = true;
+		const tick = compileTick({
+			run: (zones) => {
+				calls.push(zones);
+				if (boom && zones?.[0] === "example.com.") throw new Error("thrown at the call");
+				return Promise.resolve([]);
+			},
+			readRow: async () => null,
+			now,
+			pending: () => true,
+			log: () => {}
+		});
+		await tick.tick();
+		calls.length = 0;
+		tick.due("example.com.");
+		await expect(tick.tick()).resolves.toBeUndefined();
+		expect(calls).toEqual([["example.com."]]);
+		boom = false;
+		advance(5000);
+		await tick.tick();
+		expect(calls).toEqual([["example.com."], ["example.com."]]);
+	});
+
+	it("a second commit for a zone that is already waiting its 5 s makes it due now", async () => {
+		const { now, advance } = clock();
+		const calls = [];
+		const tick = compileTick({
+			run: async (zones) => void calls.push(zones),
+			readRow: async () => null,
+			now,
+			pending: () => true,
+			log: () => {}
+		});
+		await tick.tick();
+		calls.length = 0;
+		tick.due("example.com.");
+		await tick.tick();
+		advance(1000);
+		tick.due("example.com.");
+		await tick.tick();
+		expect(calls).toHaveLength(2);
+	});
+});

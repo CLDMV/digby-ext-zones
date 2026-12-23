@@ -14,195 +14,414 @@
  */
 
 /**
- * @fileoverview The privacy switch over the composed host, with the real server and transactions (CLDMV/digby#13, section 4.7;
- * rows 9.22, 9.23, 9.27 and the record write of 9.32). There is no listener yet, so "a query from outside" is the server's own
- * index with the engine's `answer`. The pass queue is held before each save, so the host's own 250 ms timer can't compile and
- * push before the state right after the save is read; the gate is let go afterwards and the pass and push are waited for.
+ * @fileoverview The privacy switch over the composed host, with the real server, sqlite and transactions (CLDMV/digby#13,
+ * section 4.7; rows 9.22 to 9.25, 9.27, 9.28, 9.30, 9.31, 9.36, and the two saves at once). There is no listener yet, so "a query
+ * from outside" is the server's own index with the engine's `answer`, asked at every point a row names and never allowed to carry
+ * the old address. The pass queue or a store write is held where a row needs the state between two steps, so the host's own 250 ms
+ * timer can't compile and push in between.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { composeTestHost } from "@cldmv/rummage/testing";
-import { UUID } from "@cldmv/rummage/uuid";
-import { createRequire } from "node:module";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { enqueue } from "../src/lib/compile-run.mjs";
-import { complete } from "../src/lib/state.mjs";
+import { heldNow } from "../src/lib/state.mjs";
+import { OK, REFUSED, SERVFAIL, SOA, serverDir, startHost, uuid } from "./helpers/holds-host.mjs";
 
-const req = createRequire(import.meta.url);
-const rummageDir = path.dirname(req.resolve("@cldmv/rummage/package.json"));
-const storeDir = path.join(rummageDir, "packages", "rummage-ext-store");
-const sqliteDir = path.join(rummageDir, "packages", "rummage-ext-store-driver-sqlite");
-const serverDir = path.dirname(req.resolve("@cldmv/digby-ext-server/package.json"));
-const serverState = await import(pathToFileURL(path.join(serverDir, "src", "lib", "state.mjs")).href);
-const engine = await import(pathToFileURL(path.join(serverDir, "src", "lib", "engine", "answer.mjs")).href);
-const helpers = await import(pathToFileURL(path.join(serverDir, "tests", "helpers", "s3-zones.mjs")).href);
-
-const CHANGED_JOB = "digby-ext-zones.compile.changed";
-const ADMIN = { sub: "p_admin", email: "admin@example.com", deviceId: "d_admin", isAdmin: true, roles: [] };
-const SOA = {
-	mname: "ns1.example.com.",
-	rname: "host.example.com.",
-	serial: 2026120100,
-	refresh: 7200,
-	retry: 900,
-	expire: 1209600,
-	minimum: 3600
-};
-const RANGES = ["10.0.10.0/24"];
-const uuid = () => UUID.TB().toString();
-
-const SWITCH = "priv.example.com.";
-const AUTO = "auto.example.net.";
-
-let t;
-const ids = {};
+const OLD = "203.0.113.9";
+let h;
 beforeAll(async () => {
-	t = await composeTestHost({
-		ext: new URL("..", import.meta.url),
-		packages: [storeDir, sqliteDir, serverDir],
-		store: "sqlite",
-		app: "digby",
-		actions: { transactions: true, effects: true, queue: true },
-		overrides: { "digby.zones": { settings: { privateRanges: { default: RANGES } } } }
-	});
-	for (const zone of [SWITCH, AUTO]) {
-		const made = await t.api.zones.record.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
-		ids[zone] = made.record.id;
-		await t.api.zones.record.set({ zone, name: zone, type: 2, records: [{ target: "ns1.example.com." }] });
-		const www = await t.api.zones.record.set({ zone, name: `www.${zone}`, type: 1, records: [{ address: "203.0.113.9" }] });
-		ids[`www.${zone}`] = www.record.id;
-		await t.api.zones.record.set({ zone, name: `lan.${zone}`, type: 1, records: [{ address: "10.0.10.5" }] });
-	}
-	await tickUntilComplete();
-	await pushed();
+	h = await startHost();
 }, 300_000);
-afterAll(() => t?.close());
+afterEach(() => h.reset());
+afterAll(() => h?.t.close());
 
-const index = () => serverState.current("zones");
-const heldOf = (zone) => index()?.zones.get(zone)?.held ?? null;
-const barrier = () => t.api.zones.recompile();
-const applyAs = (mutation) => t.as(ADMIN).invoke("records.apply", { opId: uuid(), ...mutation });
+const visibilityOn = (id, visibility) => ({ recordType: "zone", op: "update", id, fields: { visibility } });
+const touches = (m) => m?.recordType === "zone" && m?.fields?.visibility !== undefined;
+const www = (zone) => `www.${zone}`;
+const zonesId = () =>
+	h.t.hostEvents
+		.filter((e) => e.event === "ext:activated")
+		.map((e) => e.payload?.id)
+		.find((x) => /(^|\.)zones$/.test(x ?? ""));
 
-async function tickUntilComplete() {
-	await expect
-		.poll(
-			async () => {
-				await t.scheduler.run(CHANGED_JOB);
-				return complete();
-			},
-			{ timeout: 20_000, interval: 50 }
-		)
-		.toBe(true);
-}
-
-/** The pass and the push that follows it, both done: the server holds what zones compiled last. */
-async function pushed() {
-	await t.scheduler.run(CHANGED_JOB);
-	await barrier();
-}
-
-/** What a client asks the engine's `answer` for: `where` is `lan` or `outside`. */
-function ask(where, name, type = helpers.T.A) {
-	const who = where === "lan" ? helpers.client() : helpers.outside();
-	const result = engine.answer({ zones: index() }, who, { name, type, class: 1 }, helpers.options({ recurse: false }));
-	return { rcode: result.rcode, answers: helpers.lines(result.answers) };
-}
-const OK = 0;
-const SERVFAIL = 2;
-const REFUSED = 5;
-const hasAddress = (out, address) => out.answers.some((line) => line.endsWith(` A ${address}`));
-
-/** Hold the pass queue; the returned function lets it go. */
-function holdQueue() {
-	let go;
-	const gate = new Promise((resolve) => (go = resolve));
-	void enqueue(() => gate);
-	return go;
-}
-
-/** Fire the job and the barrier until the zone's hold has ended, with a deadline. */
-const untilEnded = (zone) =>
-	expect
-		.poll(
-			async () => {
-				await t.scheduler.run(CHANGED_JOB);
-				await barrier();
-				return heldOf(zone);
-			},
-			{ timeout: 30_000, interval: 100 }
-		)
-		.toBe(null);
-
-describe("the privacy switch over the composed host (rows 9.22, 9.23, 9.32)", () => {
-	it("9.22 before the save the address goes out; right after the save outside gets SERVFAIL and the LAN the address; after the next pass and push the zone is absent outside", async () => {
-		const name = `www.${SWITCH}`;
-		expect(hasAddress(ask("outside", name), "203.0.113.9")).toBe(true);
-		const go = holdQueue();
-		try {
-			const saved = await applyAs({ recordType: "zone", op: "update", id: ids[SWITCH], fields: { visibility: "private" } });
-			expect(saved).toBeTruthy();
-			// The save has returned: nothing has compiled yet, and the old address must not go outside.
-			expect(heldOf(SWITCH)).toBe("outside");
-			const outside = ask("outside", name);
-			expect(outside.rcode).toBe(SERVFAIL);
-			expect(outside.answers).toEqual([]);
-			expect(hasAddress(ask("lan", name), "203.0.113.9")).toBe(true);
-		} finally {
-			go();
-		}
-		await untilEnded(SWITCH);
-		const after = ask("outside", name);
+describe("the privacy save: the old address never goes outside (rows 9.22, 9.23)", () => {
+	it("9.22 before; inside the action after validate; right after the save; after the next pass and push: the address, SERVFAIL, SERVFAIL, no zone. The LAN gets the address at every point", async () => {
+		const Z = "s22.example.com.";
+		await h.makeZone(Z);
+		expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+		const store = h.gateWrite(touches);
+		const queue = h.holdQueue();
+		const save = h.applyAs(visibilityOn(h.ids[Z], "private"));
+		await store.reached;
+		// Inside the action: validate has run, the hold is in place, nothing is written.
+		expect(h.heldOf(Z)).toBe("outside");
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+		store.go();
+		await save;
+		expect(h.heldOf(Z)).toBe("outside");
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+		queue();
+		await h.untilEnded(Z, [[www(Z), OLD]]);
+		const after = h.ask("outside", www(Z));
 		expect(after.rcode).toBe(REFUSED);
 		expect(after.answers).toEqual([]);
-		expect(hasAddress(ask("lan", name), "203.0.113.9")).toBe(true);
-	});
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+	}, 180_000);
 
-	it("9.23 the same save in a batch that is refused later rolls back: the old version is there for everyone again", async () => {
-		const name = `www.${AUTO}`;
-		const go = holdQueue();
-		try {
-			const out = await applyAs({
+	it("9.22 record.set (the leaf the editor calls) is a transaction too: the privacy save is held, not refused NO_TRANSACTION", async () => {
+		const Z = "s22b.example.com.";
+		await h.makeZone(Z);
+		const queue = h.holdQueue();
+		await h.t.api.zones.record.set({ name: Z, kind: "primary", soa: SOA, defaultTtl: 3600, visibility: "private" });
+		expect(h.heldOf(Z)).toBe("outside");
+		h.outsideNever(www(Z), OLD);
+		queue();
+		await h.untilEnded(Z, [[www(Z), OLD]]);
+	}, 180_000);
+
+	it("9.23 the save rolled back (a refused item after it): the hold is open inside the action, then released; the old version is there for everyone and nothing is left to settle", async () => {
+		const Z = "s23a.example.com.";
+		await h.makeZone(Z);
+		const store = h.gateWrite(touches);
+		const queue = h.holdQueue();
+		const batch = h
+			.applyAs({
 				recordType: "zone",
 				op: "batch",
 				items: [
-					{ op: "update", id: ids[AUTO], fields: { visibility: "private" } },
-					{ op: "update", id: ids[AUTO], fields: { defaultTtl: -1 } }
+					{ op: "update", id: h.ids[Z], fields: { visibility: "private" } },
+					{ op: "update", id: h.ids[Z], fields: { defaultTtl: -1 } }
 				]
-			}).then(
+			})
+			.then(
 				() => "applied",
 				(err) => err?.code ?? "refused"
 			);
-			expect(out).not.toBe("applied");
-		} finally {
-			go();
-		}
-		await expect.poll(() => heldOf(AUTO), { timeout: 30_000, interval: 50 }).toBe(null);
-		expect(hasAddress(ask("outside", name), "203.0.113.9")).toBe(true);
-		expect(hasAddress(ask("lan", name), "203.0.113.9")).toBe(true);
-	});
+		await store.reached;
+		expect(h.opens(Z)).toMatchObject([{ zone: Z, everyone: false }]);
+		expect(h.heldOf(Z)).toBe("outside");
+		h.outsideNever(www(Z), OLD);
+		store.go();
+		expect(await batch).not.toBe("applied");
+		// The release runs after the gate is free: wait for it.
+		await expect.poll(() => h.opens(Z).length, { timeout: 20_000, interval: 50 }).toBe(0);
+		expect(h.heldOf(Z)).toBe(null);
+		expect(heldNow()).toEqual([]);
+		expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+		queue();
+	}, 180_000);
 
-	it("9.32 the last public address of an automatic zone is deleted: outside gets SERVFAIL right after the save, then the zone is absent; the LAN is served throughout", async () => {
-		const name = `www.${AUTO}`;
-		const go = holdQueue();
-		try {
-			await applyAs({ recordType: "rrset", op: "delete", id: ids[name] });
-			expect(heldOf(AUTO)).toBe("outside");
-			expect(ask("outside", `lan.${AUTO}`).rcode).toBe(SERVFAIL);
-			expect(ask("lan", `lan.${AUTO}`).rcode).toBe(OK);
-		} finally {
-			go();
+	it("9.23 a create of a name that exists is refused (by the rules or the unique check): no hold is left behind and the zone is served as it was", async () => {
+		const Z = "s23b.example.com.";
+		await h.makeZone(Z);
+		const out = await h
+			.applyAs({ recordType: "zone", op: "create", id: uuid(), fields: { name: Z, kind: "primary", soa: SOA, defaultTtl: 3600 } })
+			.then(
+				() => "applied",
+				(err) => err?.code ?? "refused"
+			);
+		expect(out).not.toBe("applied");
+		await expect.poll(() => h.opens(Z).length, { timeout: 20_000, interval: 50 }).toBe(0);
+		expect(h.heldOf(Z)).toBe(null);
+		expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
+	}, 180_000);
+
+	it("9.23 a save based on an old revision (a conflict) and then the same save repeated: no hold is left, and the second one switches the zone", async () => {
+		const Z = "s23c.example.com.";
+		await h.makeZone(Z);
+		const seen = (await h.t.api.zones.get(Z)).rowVersion;
+		await h.applyAs({ recordType: "zone", op: "update", id: h.ids[Z], fields: { defaultTtl: 3601 } });
+		const first = await h.applyAs({ ...visibilityOn(h.ids[Z], "private"), ifRevision: seen }).then(
+			() => "applied",
+			() => "refused"
+		);
+		if (first === "refused") {
+			await expect.poll(() => h.opens(Z).length, { timeout: 20_000, interval: 50 }).toBe(0);
+			expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
+			await h.applyAs(visibilityOn(h.ids[Z], "private"));
 		}
-		await untilEnded(AUTO);
-		expect(ask("outside", `lan.${AUTO}`).rcode).toBe(REFUSED);
-		expect(hasAddress(ask("lan", `lan.${AUTO}`), "10.0.10.5")).toBe(true);
-	});
+		expect(h.heldOf(Z)).toBe("outside");
+		h.outsideNever(www(Z), OLD);
+		await h.untilEnded(Z, [[www(Z), OLD]]);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+	}, 180_000);
 });
 
-describe("the app's own configuration (row 9.27)", () => {
+describe("the hold against a pass and a push in flight (rows 9.24, 9.25)", () => {
+	it("9.24 the save lands while a pass that read the old record is held: outside gets nothing at every point, and the zone ends private", async () => {
+		const Z = "s24a.example.com.";
+		await h.makeZone(Z);
+		const pass = h.gateWrite(h.isServing);
+		await h.t.api.zones.record.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.11" }] });
+		const running = h.queuePass();
+		await pass.reached;
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		expect(h.heldOf(Z)).toBe("outside");
+		for (const address of [OLD, "203.0.113.11"]) h.outsideNever(www(Z), address);
+		pass.go();
+		await running;
+		for (const address of [OLD, "203.0.113.11"]) h.outsideNever(www(Z), address);
+		const number = h.opens(Z)[0]?.number;
+		await h.untilEnded(Z, [
+			[www(Z), OLD],
+			[www(Z), "203.0.113.11"]
+		]);
+		expect(h.pushes.some((p) => p.settled.includes(number))).toBe(true);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.24 two saves in a row, private and back: both holds end with the version of the second save", async () => {
+		const Z = "s24c.example.com.";
+		await h.makeZone(Z);
+		const queue = h.holdQueue();
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		await h.applyAs(visibilityOn(h.ids[Z], "auto"));
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		const numbers = h.opens(Z).map((hold) => hold.number);
+		expect(numbers).toHaveLength(2);
+		queue();
+		const before = h.pushes.length;
+		await h.untilEnded(Z, []);
+		const named = h.pushes.slice(before).flatMap((p) => p.settled);
+		for (const number of numbers) expect(named).toContain(number);
+		// Back to automatic: the zone has a public address again and goes outside again.
+		expect(h.hasAddress(h.ask("outside", www(Z)), OLD)).toBe(true);
+	}, 180_000);
+
+	it("9.25 the push is refused after a privacy save, then accepted: held until the accepted push, outside never gets the address", async () => {
+		const Z = "s25a.example.com.";
+		await h.makeZone(Z);
+		const queue = h.holdQueue();
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		const number = h.opens(Z)[0].number;
+		h.refuseNext();
+		queue();
+		await h.untilEnded(Z, [[www(Z), OLD]]);
+		expect(h.pushes.some((p) => p.settled.includes(number))).toBe(true);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.25 the store fails for the zone's serial write in the pass: the hold stays; when the store works the next pass ends it", async () => {
+		const Z = "s25b.example.com.";
+		await h.makeZone(Z);
+		const queue = h.holdQueue();
+		await h.t.api.zones.record.set({ zone: Z, name: www(Z), type: 1, records: [{ address: "203.0.113.12" }] });
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		h.ctl.failWrite = (m) => h.isServing(m) && m.id === h.ids[Z];
+		queue();
+		for (let i = 0; i < 3; i++) {
+			await h.fire();
+			await h.barrier().then(
+				() => undefined,
+				() => undefined
+			);
+			expect(h.opens(Z).length).toBe(1);
+			h.outsideNever(www(Z), OLD);
+			h.outsideNever(www(Z), "203.0.113.12");
+		}
+		h.ctl.failWrite = null;
+		await h.untilEnded(Z, [
+			[www(Z), OLD],
+			[www(Z), "203.0.113.12"]
+		]);
+	}, 180_000);
+});
+
+describe("a zone the server doesn't have, and an activation in between (rows 9.26, 9.28)", () => {
+	it("9.26 a create of a new name holds a name the server doesn't have, marks nothing, and the first push that has the zone ends it", async () => {
+		const Z = "s26.example.com.";
+		const queue = h.holdQueue();
+		await h.t.api.zones.record.set({ name: Z, kind: "primary", soa: SOA, defaultTtl: 3600 });
+		expect(h.opens(Z)).toMatchObject([{ zone: Z, everyone: true }]);
+		expect(h.index().zones.has(Z)).toBe(false);
+		queue();
+		await h.untilEnded(Z, []);
+	}, 180_000);
+
+	it("9.28 a hold in place, then zones switched off and on: the hold stays and outside gets nothing; a privacy save before the first push of the new activation is refused NOT_READY with nothing written; the first full push ends the hold and saves work again", async () => {
+		const Z = "s28a.example.com.";
+		const Y = "s28b.example.com.";
+		await h.makeZone(Z);
+		await h.makeZone(Y);
+		const queue = h.holdQueue();
+		await h.applyAs(visibilityOn(h.ids[Z], "private"));
+		const id = zonesId();
+		expect(id, "the ext-host activated zones under an id").toBeTruthy();
+		expect((await h.t.setEnabled(id, false)).ok).toBe(true);
+		// Switched off and not on again, this is where it would stay: the server keeps the hold, outside gets SERVFAIL, the LAN the old data.
+		expect(h.opens(Z)).toHaveLength(1);
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+		expect((await h.t.setEnabled(id, true)).ok).toBe(true);
+		const before = h.pushes.length;
+		queue();
+		expect(h.opens(Z)).toHaveLength(1);
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		const refused = await h.applyAs(visibilityOn(h.ids[Y], "private")).then(
+			() => "applied",
+			(err) => err?.code ?? "refused"
+		);
+		expect(refused).toBe("NOT_READY");
+		expect((await h.t.api.zones.get(Y)).visibility ?? "auto").toBe("auto");
+		await h.nextPush(before);
+		await expect.poll(() => h.opens(Z).length, { timeout: 30_000, interval: 100 }).toBe(0);
+		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+		await h.applyAs(visibilityOn(h.ids[Y], "private"));
+		expect(h.heldOf(Y)).toBe("outside");
+		await h.untilEnded(Y, [[www(Y), OLD]]);
+	}, 240_000);
+
 	it("9.27 digby's rummage.config.mjs has actions.transactions on", () => {
 		const text = readFileSync(path.resolve(path.dirname(serverDir), "digby", "src", "rummage.config.mjs"), "utf8");
 		expect(text).toMatch(/actions:\s*\{[^}]*transactions:\s*true/);
 	});
+});
+
+describe("a pass between validate and the commit, or not covering the zone (rows 9.30, 9.31)", () => {
+	it("9.30 a privacy save lands between the tick and its pass, the zone not on that pass's list: the push of that pass doesn't give the old address outside at any point", async () => {
+		const A = "s30a.example.com.";
+		const B = "s30b.example.com.";
+		await h.makeZone(A);
+		await h.makeZone(B);
+		const queue = h.holdQueue();
+		await h.t.api.zones.record.set({ zone: A, name: www(A), type: 1, records: [{ address: "203.0.113.30" }] });
+		const running = h.queuePass();
+		await h.applyAs(visibilityOn(h.ids[B], "private"));
+		expect(h.heldOf(B)).toBe("outside");
+		h.outsideNever(www(B), OLD);
+		const before = h.pushes.length;
+		queue();
+		await running;
+		h.outsideNever(www(B), OLD);
+		await h.nextPush(before);
+		h.outsideNever(www(B), OLD);
+		await h.untilEnded(B, [[www(B), OLD]]);
+		expect(h.ask("outside", www(B)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.31 a pass starts after validate and before the commit, for a zone never pushed: its push brings the old version, held; no reply outside carries the old data", async () => {
+		const N = "s31a.example.com.";
+		const queue = h.holdQueue();
+		const made = await h.t.api.zones.record.set({ name: N, kind: "primary", soa: SOA, defaultTtl: 3600 });
+		h.ids[N] = made.record.id;
+		await h.t.api.zones.record.set({ zone: N, name: N, type: 2, records: [{ target: "ns1.example.com." }] });
+		await h.t.api.zones.record.set({ zone: N, name: www(N), type: 1, records: [{ address: OLD }] });
+		const store = h.gateWrite(touches);
+		const save = h.applyAs(visibilityOn(h.ids[N], "private"));
+		await store.reached;
+		// Validate has run and the hold is open, the commit has not happened: the pass goes now.
+		const before = h.pushes.length;
+		queue();
+		await h.nextPush(before);
+		expect(h.index().zones.has(N)).toBe(true);
+		expect(h.heldOf(N)).not.toBe(null);
+		h.outsideNever(www(N), OLD);
+		store.go();
+		await save;
+		h.outsideNever(www(N), OLD);
+		await h.untilEnded(N, [[www(N), OLD]]);
+		expect(h.ask("outside", www(N)).rcode).toBe(REFUSED);
+	}, 180_000);
+
+	it("9.31 a zone deleted and created again as private in one action: no reply outside or inside carries the old data while the switch is made", async () => {
+		const F = "s31b.example.org.";
+		const made = await h.t.api.zones.record.set({ name: F, kind: "forward", forward: { to: ["203.0.113.53"], views: ["*"] } });
+		h.ids[F] = made.record.id;
+		await h.untilEnded(F, []);
+		const queue = h.holdQueue();
+		await h.applyAs({
+			recordType: "zone",
+			op: "batch",
+			items: [
+				{ op: "delete", id: h.ids[F] },
+				{
+					op: "create",
+					id: uuid(),
+					fields: { name: F, kind: "forward", forward: { to: ["203.0.113.53"], views: ["*"] }, visibility: "private" }
+				}
+			]
+		});
+		expect(h.heldOf(F)).not.toBe(null);
+		queue();
+		await h.untilEnded(F, []);
+		expect(h.index().zones.get(F)?.hidden).toBe(true);
+	}, 180_000);
+});
+
+describe("the zone loses its last public address and its NS record (row 9.36)", () => {
+	it("9.36 together: older with lan, LAN served, outside SERVFAIL and never the old address; the NS added again: private, no zone outside", async () => {
+		const Z = "s36.example.com.";
+		await h.makeZone(Z);
+		const ns = (await h.t.api.zones.get(Z)).rrsets.find((r) => r.type === 2);
+		const queue = h.holdQueue();
+		await h.applyAs({
+			recordType: "rrset",
+			op: "batch",
+			items: [
+				{ op: "delete", id: h.ids[www(Z)] },
+				{ op: "delete", id: ns.id }
+			]
+		});
+		expect(h.heldOf(Z)).toBe("outside");
+		expect(h.outsideNever(www(Z), OLD).rcode).toBe(SERVFAIL);
+		queue();
+		await expect
+			.poll(
+				async () => {
+					await h.fire();
+					await h.barrier();
+					h.outsideNever(www(Z), OLD);
+					return h.opens(Z).length;
+				},
+				{ timeout: 30_000, interval: 100 }
+			)
+			.toBe(0);
+		// The zone has no usable NS now: its last good version serves the LAN only, and outside never gets the old address.
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
+		expect(h.outsideNever(www(Z), OLD).rcode).not.toBe(OK);
+		await h.t.api.zones.record.set({ zone: Z, name: Z, type: 2, records: [{ target: "ns1.example.com." }] });
+		await expect
+			.poll(
+				async () => {
+					await h.fire();
+					await h.barrier();
+					h.outsideNever(www(Z), OLD);
+					return h.ask("outside", www(Z)).rcode;
+				},
+				{ timeout: 30_000, interval: 100 }
+			)
+			.toBe(REFUSED);
+	}, 180_000);
+});
+
+describe("two saves at once (rummage restarts the second action)", () => {
+	it("each deletes one of the two public addresses and both have read before either writes: the restarted one sees the other's commit, one hold is placed and one is settled", async () => {
+		const Z = "s2.example.com.";
+		await h.makeZone(Z, { extra: [["b", "203.0.113.20"]] });
+		const queue = h.holdQueue();
+		const first = h.gateWrite((m) => m?.op === "delete" && m?.id === h.ids[www(Z)]);
+		const one = h.applyAs({ recordType: "rrset", op: "delete", id: h.ids[www(Z)] });
+		await first.reached;
+		// The second save reads, validates (the first address is still there: no hold) and commits while the first waits at the store.
+		await h.applyAs({ recordType: "rrset", op: "delete", id: h.ids[`b.${Z}`] });
+		expect(h.opens(Z)).toHaveLength(0);
+		const before = h.pushes.length;
+		first.go();
+		await one;
+		expect(h.opens(Z)).toHaveLength(1);
+		expect(h.heldOf(Z)).toBe("outside");
+		for (const address of [OLD, "203.0.113.20"]) h.outsideNever(www(Z), address);
+		h.outsideNever(`b.${Z}`, "203.0.113.20");
+		queue();
+		await h.untilEnded(Z, [
+			[www(Z), OLD],
+			[`b.${Z}`, "203.0.113.20"]
+		]);
+		expect(h.pushes.slice(before).flatMap((p) => p.settled)).toHaveLength(1);
+	}, 180_000);
 });
