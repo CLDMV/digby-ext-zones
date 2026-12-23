@@ -438,7 +438,7 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		expect(tick.isDirty()).toBe(false);
 	});
 
-	it("a due zone the pass could not compile keeps its mark and is retried after the 5 s back-off", async () => {
+	it("a due zone the pass could not compile keeps its mark: the regular pass compiles it after the quiet window, with no back-off", async () => {
 		const { now, advance } = clock();
 		const calls = [];
 		let fail = true;
@@ -458,11 +458,12 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		tick.due("example.com.");
 		advance(1000);
 		await tick.tick();
+		expect(calls).toEqual([["example.com."]]);
 		expect(tick.isDirty()).toBe(true);
 		fail = false;
-		await tick.tick(); // backing off
-		expect(calls).toEqual([["example.com."]]);
-		advance(5000);
+		await tick.tick(); // inside the quiet window of the failed attempt: nothing yet
+		expect(calls).toHaveLength(1);
+		advance(250);
 		await tick.tick();
 		expect(calls).toEqual([["example.com."], ["example.com."]]);
 		expect(tick.isDirty()).toBe(false);

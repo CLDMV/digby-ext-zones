@@ -114,8 +114,11 @@ export function compileTick({
 		const keep = (zones) => {
 			if (zones.length === 0) return;
 			for (const zone of zones) dirty.zones.add(zone);
-			// What the pass could not compile is retried the way a failed regular pass is: after the 5 s back-off.
-			dirty.retryAfter = Math.max(dirty.retryAfter, now() + RETRY_MS);
+			// What the pass could not compile is compiled by the regular pass once the quiet window has passed, as before the privacy
+			// switch: no back-off here, so a created zone is never made to wait 5 s for a first attempt that went wrong.
+			const t = now();
+			dirty.firstMark ??= t;
+			dirty.lastMark = t;
 		};
 		// A zone whose hold the pass did not settle (a fault in it, a rejected pass) is due again after the same 5 s as any other.
 		const again = () => {
