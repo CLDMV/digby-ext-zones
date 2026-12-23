@@ -35,7 +35,7 @@ function isViewName(tag) {
 
 /**
  * @returns {Promise<Array<{ view: string, zones: string[], forwards: string[] }>>} one entry per distinct
- *   referenced view name; `zones` lists the zone names with rrsets tagged with it and `forwards` the forward or
+ *   referenced view name; `zones` lists the stored zone names with rrsets tagged with it and `forwards` the forward or
  *   stub zone names whose view list names it, both sorted by `foldKey`
  */
 export default async function references() {
