@@ -106,6 +106,17 @@ export function compileTick({
 		const ready = [...dueAt].filter(([, at]) => at <= t).map(([zone]) => zone);
 		if (ready.length === 0) return null;
 		for (const zone of ready) dueAt.delete(zone);
+		// The due pass serves the dirty marks of its own zones: a second pass for them right behind it, in the same tick, compiled
+		// the same rows again and met the first pass's own late commits (a created zone then waited out the 5 s back-off). A mark
+		// that lands while the pass runs is a new mark, and a zone the pass did not compile gets its mark back below.
+		const served = ready.filter((zone) => dirty.zones.delete(zone));
+		if (!dirty.all && dirty.zones.size === 0) dirty.firstMark = null;
+		const keep = (zones) => {
+			if (zones.length === 0) return;
+			for (const zone of zones) dirty.zones.add(zone);
+			// What the pass could not compile is retried the way a failed regular pass is: after the 5 s back-off.
+			dirty.retryAfter = Math.max(dirty.retryAfter, now() + RETRY_MS);
+		};
 		// A zone whose hold the pass did not settle (a fault in it, a rejected pass) is due again after the same 5 s as any other.
 		const again = () => {
 			const at = now() + RETRY_MS;
@@ -115,6 +126,11 @@ export function compileTick({
 		// `run` is started from a promise so that a throw where it is called is a rejection too, and `again` still runs.
 		return Promise.allSettled([Promise.resolve().then(() => run(ready))]).then(([outcome]) => {
 			again();
+			if (outcome.status === "fulfilled") {
+				// A zone the pass reports with a fault (or does not report) keeps its mark; the regular pass retries it.
+				const done = new Set(Array.isArray(outcome.value) ? outcome.value.filter((r) => r?.ok === true && !r.fault).map((r) => foldKey(r.zone)) : []);
+				keep(served.filter((zone) => !done.has(zone)));
+			} else keep(served);
 			if (outcome.status === "rejected")
 				log(
 					`the compile pass of the zones due now failed; they are tried again after ${RETRY_MS / 1000} s: ${outcome.reason?.message ?? String(outcome.reason)}`
@@ -174,9 +190,7 @@ export function compileTick({
 				}
 				dirty.retryAfter = now() + RETRY_MS;
 				dirty.firstMark = null;
-				log(
-					`the compile pass reported ${faulted.length} operational fault${faulted.length === 1 ? "" : "s"} (${faulted.map((f) => f.zone).join(", ")}); the zones stay dirty and the next tick retries them`
-				);
+				log(`the compile pass reported ${faulted.length} operational fault${faulted.length === 1 ? "" : "s"} (${faulted.map((f) => f.zone).join(", ")}); the zones stay dirty and the next tick retries them`);
 			};
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
