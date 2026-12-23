@@ -734,7 +734,7 @@ function validateRrset(zone, zoneLabels, zoneKey, rr, index) {
 			refuse(ZoneErrorCode.BAD_OWNER, `rrset for "${rr.name}" claims zone ${JSON.stringify(rr.zone)}, which does not parse as an absolute name`, { ...ctx, cause: err });
 		}
 	}
-	checkWildcard(labels, rr.name, ctx);
+	checkWildcard(labels, zoneLabels, rr.name, ctx);
 	if (!Number.isInteger(rr.type) || rr.type < 0 || rr.type > 0xffff) {
 		refuse(ZoneErrorCode.BAD_RECORD, `rrset for "${rr.name}" has type ${JSON.stringify(rr.type)}, which is not a type number (0-65535)`, ctx);
 	}
@@ -779,22 +779,24 @@ function isTtl(ttl) {
 
 /**
  * The wildcard rule: a `*` may appear only as the sole character of the owner's FIRST label (a normal `*.example.` style
- * wildcard one or more labels below the apex); a `*` in any other label, or inside a label (`ab*d`), is refused. The apex
- * itself can never carry the `*` (it is a different name), so no separate apex check is needed. Escapes do NOT exempt a
- * star: the parser decodes presentation escapes before labels reach this check, so `\*` and `\052` arrive as the byte
+ * wildcard one or more labels below the apex); a `*` in any other label, or inside a label (`ab*d`), is refused. The zone's
+ * own labels are checked too, so a zone named `a.*.example.` can hold no records. Escapes do NOT exempt a
+ * star: the parser decodes presentation escapes before labels reach this check, so `\*` and `\042` arrive as the byte
  * 0x2a like any other star — inside a label it is refused, and as the sole character of the first label it IS the wildcard.
  *
  * A wildcard cannot delegate (CLDMV/digby#71): an NS rrset whose owner's first label is a lone `*` is refused
  * BAD_WILDCARD, whatever its view tag, ttl or source. RFC 4592 section 4.2 leaves a wildcard delegation undefined, and
  * the engine would answer SERVFAIL for every name the wildcard matches. The refusal names the `type` field. It runs
  * after the placement check, so a `*` in the wrong place is still refused first, with its own message and field.
- * Every other type stays allowed at a wildcard. The rule lives here because every write path (record save, zone check,
+ * Every other type stays allowed at a wildcard, and so does the apex NS of a zone that is itself named `*.example.com.`
+ * (RFC 4592 section 4.1): that is no delegation. The rule lives here because every write path (record save, zone check,
  * file import) reaches it through the compiler's rrset validation.
  * @param {Uint8Array[]} labels
+ * @param {Uint8Array[]} zoneLabels - the zone's own name
  * @param {string} name - for the message only
  * @param {{ zone: string, view: string|null, type?: unknown }} ctx - `type` is the rrset's type as given
  */
-function checkWildcard(labels, name, ctx) {
+function checkWildcard(labels, zoneLabels, name, ctx) {
 	for (let i = 0; i < labels.length; i++) {
 		let stars = 0;
 		for (const byte of labels[i]) if (byte === 0x2a) stars++;
@@ -802,8 +804,9 @@ function checkWildcard(labels, name, ctx) {
 		if (i === 0 && labels[i].length === 1) continue;
 		refuse(ZoneErrorCode.BAD_WILDCARD, `"${name}" places a \`*\` outside the owner's first label`, ctx);
 	}
-	if (ctx.type === TYPE.NS && labels.length > 0 && labels[0].length === 1 && labels[0][0] === 0x2a) {
-		refuse(ZoneErrorCode.BAD_WILDCARD, `"${name}" is a wildcard, and a wildcard cannot delegate — put the NS records on the subdomain's own name instead`, { ...ctx, field: "type" });
+	if (ctx.type === TYPE.NS && labels.length > zoneLabels.length && labels[0].length === 1 && labels[0][0] === 0x2a) {
+		const tag = ctx.view ? ` (view ${JSON.stringify(ctx.view)})` : "";
+		refuse(ZoneErrorCode.BAD_WILDCARD, `the NS records at "${name}"${tag} can't be used: a wildcard cannot delegate — put them on the subdomain's own name instead`, { ...ctx, field: "type" });
 	}
 }
 
