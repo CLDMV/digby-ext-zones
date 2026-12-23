@@ -161,7 +161,7 @@ Every refusal throws `ZoneError` — the package's own error type (`src/lib/erro
 | `BAD_OWNER` | an rrset whose name does not parse, is not inside the zone, claims a different zone, or is missing |
 | `BAD_TTL` | a ttl that is neither null/absent nor a non-negative integer (on the rrset or `zone.defaultTtl`) |
 | `BAD_VIEW` | (ZR-1/ZR-2, CLDMV/digby#64, the list made required by the M6 amendment) an rrset tagged a name that does not match the view-name grammar, or tagged `all`; a view-list entry (`forward.views`, or a stub's `secondary.views`) that is not a view name, is `all`, is `*` beside other entries, or appears twice; a forward or stub zone whose list is missing |
-| `BAD_SOURCE` | a source outside `manual`/`machines`/`transfer`/`acme` |
+| `BAD_SOURCE` | a source outside `manual`/`machines`/`transfer`/`acme`, or (`view.resolve`) a record another extension writes |
 | `BAD_RECORD` | an rrset with no records, a non-array `records`, a `type` that is not a number in 0-65535, or not an object |
 | `BAD_WILDCARD` | a `*` anywhere but the owner's first label (see the wildcard rule) |
 | `CNAME_AT_APEX` | a CNAME at the zone apex |

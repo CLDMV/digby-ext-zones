@@ -131,8 +131,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 
 /**
  * Assert a batch's result item for item: the status must be `applied` with one result per item and each landed. A
- * `conflict` result is the RS-8 race and is rethrown as RESOLVE_STALE by the leaf's catch; any other refusal
- * rethrows as itself. `rebased` is refused (the parent-mandated nit): rrset declares no mergeable fields today, so
+ * result that did not land (a `conflict`, the RS-8 race, or a `review`) throws RESOLVE_STALE here. `rebased` is refused (the parent-mandated nit): rrset declares no mergeable fields today, so
  * a rebase cannot happen — and if one ever could, silently accepting a rebased write would weaken the
  * compare-and-swap the plan's ifRevision guard promises.
  * @param {object|null} res - the batch's apply outcome

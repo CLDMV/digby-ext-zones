@@ -7,7 +7,7 @@
  * @fileoverview The view.resolve PLAN BUILDER (CLDMV/digby#15 §11.3): for every zone in the references of `view`, the
  * writes the view's resolution needs, the dry-run report, the conflicts (§11.4) and their choices, and the RS-6
  * post-state preview. Pure: the rows are injected (the leaf reads them), the writes are DESCRIBED here and applied by
- * the leaf — no store access, no catch (the leaf's single always-throws site wraps the applies, RS-8). M6 is built
+ * the leaf — no store access, and no catch but the preview's, which only reports ZoneErrors (the leaf's single always-throws site wraps the applies, RS-8). M6 is built
  * in: a zone's view list is `forward.views` on a forward zone and `secondary.views` on a stub, REQUIRED (ZR-2); a
  * drop may empty it to `[]` (RS-4 is gone — nothing widens); a `["*"]` list never names `view`, so it is untouched.
  */
