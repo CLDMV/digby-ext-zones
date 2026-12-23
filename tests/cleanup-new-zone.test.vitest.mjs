@@ -207,7 +207,7 @@ const stored = async (name) => {
 	const zone = await t.api.zones.get(name);
 	return zone ? zone.rrsets.map((r) => `${r.name}/${r.type}`).sort() : null;
 };
-const both = (name) => [`${name}/${NS}`, `gw.${name}/${A}`];
+const both = (name) => [`${name}/${NS}`, `gw.${name}/${A}`].sort();
 
 /**
  * Run `self.zones.recompile()` (a full pass on the real store), hold it once at the repository — right after the
