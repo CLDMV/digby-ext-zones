@@ -17,7 +17,8 @@
  * @fileoverview The throwaway two-package fixture the boot-probe suites compose: a copy of this package whose
  * manifest still `requires` wire, beside a minimal stand-in wire package whose `errors.is` misbehaves in one of the
  * two ways activate()'s boot probe guards against (CLDMV/digby#53 follow-up). The zones side is the real production
- * files (symlinked) with the real manifest — only the wire side differs per fixture:
+ * files (symlinked) with the real manifest, except that `requires` names wire alone: the real server would bring
+ * the real codec in beside the stand-in. Only the wire side differs per fixture:
  *
  * - "unpublished": the wire manifest carries no `public` list at all, so `errors.is` sits on the composed tree but is
  *   NOT published — the READ hands zones a function (property reads are not gated), the CALL is refused
@@ -35,7 +36,7 @@
 
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { scratchDir } from "@cldmv/rummage/testing";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -67,14 +68,14 @@ export function writeProbeFixture(kind) {
 	const zonesDir = path.join(fixture, "zones");
 	const wireDir = path.join(fixture, "wire");
 
-	// The zones side: the real package files, symlinked — the fixture's only difference from production is where its
-	// `requires` resolves to. The real manifest still names the wire dependency, still publishes the four leaves.
+	// The zones side: the real package files, symlinked. The fixture differs from production in two ways: its manifest
+	// requires wire alone, not the server, and that wire is the stand-in. The rest of the real manifest is kept.
 	mkdirSync(zonesDir, { recursive: true });
 	writeFileSync(
 		path.join(zonesDir, "package.json"),
 		JSON.stringify({ name: "@cldmv/digby-ext-zones", version: "0.0.1", type: "module", main: "./src/api/zones/zones.mjs", dependencies: { "@cldmv/rummage": "workspace:*", "@cldmv/digby-ext-wire": "workspace:*" } }, null, "\t") + "\n"
 	);
-	symlinkSync(path.join(root, "rummage.manifest.mjs"), path.join(zonesDir, "rummage.manifest.mjs"));
+	writeFileSync(path.join(zonesDir, "rummage.manifest.mjs"), `import manifest from ${JSON.stringify(pathToFileURL(path.join(root, "rummage.manifest.mjs")).href)};\nexport default { ...manifest, requires: ["@cldmv/digby-ext-wire"] };\n`);
 	symlinkSync(path.join(root, "src"), path.join(zonesDir, "src"), "dir");
 	symlinkSync(path.join(root, "sql"), path.join(zonesDir, "sql"), "dir");
 	// The `requires` resolution is node resolution from the zones fixture's own directory: link the stand-in wire

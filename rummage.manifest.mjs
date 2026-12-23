@@ -44,8 +44,9 @@ export default {
 	protocol: { version: "1.0" },
 	i18n: { prefix: "zones" },
 	// The DNS wire codec lives in the wire extension; the root leaf captures its surface
-	// (self.wire) into the codec seam at activate (src/lib/codec.mjs). Built by CLDMV/digby#42.
-	requires: ["@cldmv/digby-ext-wire"],
+	// (self.wire) into the codec seam at activate (src/lib/codec.mjs). Built by CLDMV/digby#42. The server takes the
+	// compiled zones: the root leaf captures its `snapshot.zones.set` at activate and pushes to it (CLDMV/digby#13).
+	requires: ["@cldmv/digby-ext-wire", "@cldmv/digby-ext-server"],
 	// The validated zone/rrset store (CLDMV/digby#55, the plan's §6.4): the two record types the ext-host composes
 	// under the shared `records` namespace, their rules as leaves at src/api/records/<type>/validate.mjs. The store
 	// partition is this package's own; the framework's record apply performs every write (its CAS/merge policy, the

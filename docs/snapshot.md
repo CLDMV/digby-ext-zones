@@ -19,7 +19,7 @@ An rrset's `view` only has to match the view-name grammar (ZR-1, below) and neve
 
 ```js
 {
-  zone: "example.com.",         // the zone name as given (absolute, trailing dot)
+  zone: "example.com.",         // the zone name in the codec's form (absolute, trailing dot), case kept
   kind: "primary",              // primary | secondary | forward | stub
   disabled: false,              // true => variants is {} and soa is null (below)
   serial: 2026112201,           // this compile's serial (the SOA serial to serve)
@@ -68,7 +68,7 @@ A variant entry is `{ nodes }` — the compiled content one view serves — and 
 
 ### Name keys
 
-Node keys are lowercase absolute names: the codec's canonical form (`formatName(parseName(name))`, escape-normalized) with ASCII case folded. For ordinary names that is simply the lowercase name (`app.example.com.`). The server lowercases a query name the same way before lookup, so a snapshot lookup is a plain property read. The zone name itself is stored on `snapshot.zone` exactly as given; only the keys are folded.
+Node keys are lowercase absolute names: the codec's canonical form (`formatName(parseName(name))`, escape-normalized) with ASCII case folded. For ordinary names that is simply the lowercase name (`app.example.com.`). The server lowercases a query name the same way before lookup, so a snapshot lookup is a plain property read. The zone name itself is stored on `snapshot.zone` in the codec's form, `formatName(parseName(name))`, with its case kept (`my home.` is `my\032home.`); only the keys are folded. The server checks that the key of a pushed zone is the folded `snapshot.zone`, so a name written some other way would get the whole push refused.
 
 ### The SOA
 

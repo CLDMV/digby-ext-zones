@@ -66,6 +66,7 @@
 		"fix:headers": "fix-headers --config .configs/fix-headers.json"
 	},
 	"dependencies": {
+		"@cldmv/digby-ext-server": "workspace:*",
 		"@cldmv/digby-ext-wire": "workspace:*"
 	},
 	"peerDependencies": {

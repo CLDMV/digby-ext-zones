@@ -45,8 +45,10 @@ const SRC_DIR = fileURLToPath(new URL("../src", import.meta.url));
  */
 const EXEMPT = [
 	{ file: "compile-run.mjs", fn: "defaultLog", label: "the logger — a throwing logger must not take the pass down" },
-	{ file: "compile-run.mjs", fn: "compileAll", label: "the queue chain — the previous pass's failure must not poison the next one" },
-	{ file: "compile-run.mjs", fn: "compileAll", label: "the queue chain — the pass reference is the queue's own runner; its body is compileAllOnce, whose catches are checked" },
+	{ file: "compile-run.mjs", fn: "enqueue", label: "the queue chain — the previous job's failure must not poison the next one" },
+	{ file: "compile-run.mjs", fn: "enqueue", label: "the queue chain — the job is the queue's own runner: a pass (compileAllOnce) or a push (push.mjs), whose catches are checked" },
+	{ file: "push.mjs", fn: "send", label: "the push was refused or failed — logged; the set stays unpushed and is sent again after the backoff" },
+	{ file: "privacy.mjs", fn: "visibilityNow", label: "the compiler refuses the zone's content — its visibility is unknown, and the caller is told so, never a guess; anything classifyPassError calls a fault propagates" },
 	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)" },
 	{ file: "compile-run.mjs", fn: "compileAllOnce", label: "the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)" },
 	{ file: "zones.mjs", fn: "keepFaultedDirty", label: "the listener's mark-all posture — a zone name that cannot fold marks everything dirty; a missed retry must not happen" },

@@ -178,7 +178,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
 			views: viewList.length === 1 && viewList[0] === "*" ? "*" : [...viewList]
 		};
-		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(shape), visibility: forwardVisibility(zone, resolveTable(options)), ...shape });
+		return deepFreeze({ zone: formatName(parseName(zone.name)), kind: zone.kind, disabled: false, fingerprint: zoneFingerprint(shape), visibility: forwardVisibility(zone, resolveTable(options)), ...shape });
 	}
 
 	// An ENABLED secondary that has not been transferred (no SOA yet) is not served: the compile reports
@@ -222,7 +222,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	const serial = nextSerial(zone, variants, previous, now);
 
 	return deepFreeze({
-		zone: zone.name,
+		zone: formatName(parseName(zone.name)),
 		kind: zone.kind,
 		disabled: false,
 		serial,
@@ -1242,12 +1242,12 @@ function disabledSnapshot(zone, previous, now, extras = {}) {
 			...(zone.kind === "forward" ? { forward: { to: [...zone.forward.to] } } : { stub: { primaries: [...zone.secondary.primaries] } }),
 			views: viewList.length === 1 && viewList[0] === "*" ? "*" : [...viewList]
 		};
-		return deepFreeze({ zone: zone.name, kind: zone.kind, disabled: true, fingerprint: zoneFingerprint(shape), visibility: extras.visibility ?? null, ...shape });
+		return deepFreeze({ zone: formatName(parseName(zone.name)), kind: zone.kind, disabled: true, fingerprint: zoneFingerprint(shape), visibility: extras.visibility ?? null, ...shape });
 	}
 	const prev = previous && typeof previous.serial === "number" ? previous.serial : null;
 	const serial = prev ?? baseSerial(zone.serialPolicy ?? "date", now);
 	return deepFreeze({
-		zone: zone.name,
+		zone: formatName(parseName(zone.name)),
 		kind: zone.kind,
 		disabled: true,
 		serial,

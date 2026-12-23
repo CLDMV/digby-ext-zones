@@ -24,7 +24,7 @@ describe("rummage.manifest.mjs", () => {
 	});
 
 	it("requires the wire extension — the DNS codec lives there (CLDMV/digby#42)", () => {
-		expect(manifest.requires).toEqual(["@cldmv/digby-ext-wire"]);
+		expect(manifest.requires).toEqual(["@cldmv/digby-ext-wire", "@cldmv/digby-ext-server"]);
 	});
 
 	it("requires only packages the package.json declares — a dropped dependency must fail here, not at a fresh install", () => {

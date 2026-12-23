@@ -33,7 +33,9 @@ import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 // import { someTable } from "../../../sql/schema.mjs";
 import { setWire } from "../../lib/codec.mjs";
 import { foldKey } from "../../lib/compiler.mjs";
-import { compileAll } from "../../lib/compile-run.mjs";
+import { randomUUID } from "node:crypto";
+import { compileAll, enqueue } from "../../lib/compile-run.mjs";
+import { buildContainer, createPush } from "../../lib/push.mjs";
 import { clearSnapshots } from "../../lib/state.mjs";
 
 /** The compile cadence (the r4 review's M11): the tick is a real DEBOUNCE with a maximum wait — a dirty zone compiles
@@ -190,10 +192,11 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 	};
 }
 
-/** This activation's teardown: the data:changed subscription and this activation's two scheduler jobs. */
+/** This activation's teardown: the data:changed subscription, its two scheduler jobs and its push. */
 const _offs = [];
 let _bootJob = null;
 let _changedJob = null;
+let _push = null;
 
 export function activate(context) {
 	// Wire this extension's settings declaration to its storage scope so the
@@ -274,6 +277,14 @@ export function activate(context) {
 	// `context.storage.settings.get` captured HERE — the jobs run with no verified caller, where
 	// `self.host.settings.get` would throw. The `run` closure below carries it into every pass.
 	const settingsGet = context.storage.settings.get;
+	// THE PUSH TARGET (CLDMV/digby#13, section 4.6): the server extension (manifest `requires`) is mounted and activated
+	// BEFORE this leaf runs, after the codec, whose error comes first. `self` is in-call-only, so the capture is here.
+	const serverSet = self.server?.snapshot?.zones?.set;
+	if (typeof serverSet !== "function") {
+		throw new Error(
+			"digby-ext-zones requires the @cldmv/digby-ext-server extension — self.server.snapshot.zones.set is not a function: the server is not mounted or does not publish it to zones"
+		);
+	}
 	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones,
 	// whose rows the pass reads by the stored folded `zone` field through the keyed read (the r4 review's M11) —
 	// never a full read of the rrset table per tick.
@@ -303,7 +314,24 @@ export function activate(context) {
 		if (key === "privateRanges") tickState.markAll();
 	});
 	if (typeof settingsOff === "function") _offs.push(settingsOff);
-	_changedJob = schedulerEvery(QUIET_MS, tickState.tick, { name: CHANGED_JOB });
+	// THE PUSH (section 4.6): this activation's id, and a counter of its pushes. The push goes out through the queue the
+	// passes use, once a full pass of this activation has finished, and only when something changed since the last one.
+	const activation = randomUUID();
+	let version = 0;
+	_push?.stop();
+	const push = createPush({ push: serverSet, container: () => buildContainer({ activation, version: ++version }), enqueue });
+	_push = push;
+	// The 250 ms job runs the tick and returns ITS promise (the scheduler never overlaps a job with itself, and the composed
+	// suites await the pass through it); `push.run()` returns at once and never adds a second job.
+	_changedJob = schedulerEvery(
+		QUIET_MS,
+		() => {
+			const pass = tickState.tick();
+			push.run();
+			return pass;
+		},
+		{ name: CHANGED_JOB }
+	);
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });
 	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
 	// `data:changed` goes out on (emitHost: the ext-host's own listeners hear every emit whatever its addressee).
@@ -332,4 +360,7 @@ export function deactivate() {
 	_bootJob = null;
 	_changedJob?.cancel();
 	_changedJob = null;
+	// A push that is queued when zones is switched off must not go out afterwards.
+	_push?.stop();
+	_push = null;
 }

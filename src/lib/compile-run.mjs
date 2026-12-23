@@ -35,7 +35,21 @@ import { compileZone, foldKey } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { zoneValueOf } from "./records.mjs";
-import { snapshotOf, setSnapshot, snapshotNames, dropSnapshot } from "./state.mjs";
+import {
+	snapshotOf,
+	setSnapshot,
+	snapshotNames,
+	dropSnapshot,
+	metaOf,
+	epoch,
+	finish,
+	failures,
+	setFailed,
+	keepFailed,
+	older,
+	setOlder
+} from "./state.mjs";
+import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
 
 /**
  * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
@@ -79,6 +93,9 @@ export function classifyPassError(err) {
 /** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
+/** The lib state's marks, as {@link compileAll}'s `marks` shape: the epoch, and the failed and older marks (section 4.6). */
+const libMarks = { epoch, finish, metaOf, failures, setFailed, keepFailed, older, setOlder };
+
 /**
  * The default sink for the pass's operational lines (an `ok:false` write, orphaned rrsets): the host's console, best
  * effort — a throwing logger must not fail the pass. Injectable as {@link compileAll}'s `log` for the suite.
@@ -93,8 +110,27 @@ function defaultLog(message) {
 	}
 }
 
-/** The pass in flight, so passes run one after another (the r2 review's S6) — a recompile and a scheduler tick queue. */
+/** The job in flight, so passes and pushes run one after another (the r2 review's S6) — a recompile, a scheduler tick and a push queue. */
 let _queue = Promise.resolve();
+
+/**
+ * Run a job after the ones before it, whatever became of them. The persisted compile passes and the push of their
+ * result share this one queue (CLDMV/digby#13, section 4.6), so a push never runs beside a pass.
+ * @template T
+ * @param {() => Promise<T>|T} job
+ * @returns {Promise<T>} what the job answers
+ */
+export function enqueue(job) {
+	// The previous job's failure must not poison the queue: the next job runs whatever happened to the last one.
+	// catch-exempt: the queue chain — the job is the queue's own runner: a pass (compileAllOnce) or a push (push.mjs), whose catches are checked
+	const gated = _queue.then(job, job);
+	// catch-exempt: the queue chain — the previous job's failure must not poison the next one
+	_queue = gated.then(
+		() => {},
+		() => {}
+	);
+	return gated;
+}
 
 /**
  * Run the persisted compile pass over every stored zone. One pass at a time: a call made while another pass is
@@ -112,9 +148,14 @@ let _queue = Promise.resolve();
  * @param {(mutation: object) => Promise<object>} opts.apply - the record write (the serial and fingerprint land through
  *   it, so the zone record's `serial`/`fingerprint` stay server-written)
  * @param {{ now?: Date|number }} [opts.options] - pinned clock for the `date` serial policy (tests)
- * @param {{ get(name: string): object|null, set(name: string, snapshot: object): void, names?: () => string[],
+ * @param {{ get(name: string): object|null, set(name: string, snapshot: object, meta?: object): void, names?: () => string[],
  *   forget?: (name: string) => void }} [opts.snapshots] - the snapshot store (default: the lib state); `names` and
  *   `forget` turn on the deleted-zone snapshot sweep (the r2 review's S7)
+ * @param {{ epoch(): number, finish(epoch: number): void, metaOf(name: string): object|null, failures(): Map<string, object>, setFailed(name: string, mark: object|null): void, keepFailed(names: Iterable<string>): void, older(): Map<string, object>, setOlder(name: string, reason: object|null): void }|null} [opts.marks] - the
+ *   failed and older marks and the epoch (section 4.6). Default: the lib state's, when `snapshots` is the lib state's too;
+ *   otherwise none, and the pass keeps no marks
+ * @param {(zoneValue: object, rrsets: object[], ranges: string[]) => "all"|"private"|null} [opts.visibility] - a zone's
+ *   effective visibility now (default {@link visibilityNow}); the suite swaps it to make the work fault
  * @param {(message: string) => void} [opts.log] - the operational-line sink (default: console.warn)
  * @param {(name: string) => Promise<unknown>} [opts.readSetting] - the captured own-settings read (the root leaf
  *   hands `context.storage.settings.get` captured at activate — the jobs are not wrapped in `lockCaller`, so
@@ -127,17 +168,20 @@ let _queue = Promise.resolve();
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
  *   one entry per zone record, in store order
  */
-export async function compileAll({ query, apply, find, options = {}, snapshots = libSnapshots, log = defaultLog, zones, readSetting } = {}) {
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, log, zones, readSetting });
-	// The previous pass's failure must not poison the queue: the next pass runs whatever happened to the last one.
-	// catch-exempt: the queue chain — the pass reference is the queue's own runner; its body is compileAllOnce, whose catches are checked
-	const gated = _queue.then(run, run);
-	// catch-exempt: the queue chain — the previous pass's failure must not poison the next one
-	_queue = gated.then(
-		() => {},
-		() => {}
-	);
-	return gated;
+export async function compileAll({
+	query,
+	apply,
+	find,
+	options = {},
+	snapshots = libSnapshots,
+	marks = snapshots === libSnapshots ? libMarks : null,
+	visibility = visibilityNow,
+	log = defaultLog,
+	zones,
+	readSetting
+} = {}) {
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting });
+	return enqueue(run);
 }
 
 /**
@@ -145,18 +189,25 @@ export async function compileAll({ query, apply, find, options = {}, snapshots =
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, log, zones, readSetting }) {
+async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting }) {
+	// The epoch this pass began in (section 4.6): a pass from an earlier epoch leaves the marks alone and can't finish the
+	// activation that came after it. With no marks the pass keeps none.
+	const startEpoch = marks ? marks.epoch() : 0;
+	const live = () => marks !== null && marks.epoch() === startEpoch;
 	const zoneRows = await query("zone");
 	// THE PRIVATE-RANGE READ (CLDMV/digby#64 §10.8): at the start of every pass, through the captured own-settings
 	// read. A rejected read is a fault — the throw rejects the pass, the tick keeps everything dirty and retries
 	// with the backoff. The table's warnings are the pass's to report: an entry that does not parse is skipped with
 	// BAD_PRIVATE_RANGE, an empty table is NO_PRIVATE_RANGES (§15.2).
 	let privateTable = [];
+	let ranges = [];
 	if (typeof readSetting === "function") {
 		// The schema default is the CALLER's to apply (rummage resolves stored → app-pinned default → null): the pass
 		// applies its own `[]`, so an unpinned, unstored setting is the empty table — never NOT_A_LIST (MF3).
-		const parsed = parsePrivateRanges((await readSetting("privateRanges")) ?? []);
-		for (const warning of parsed.warnings) log(`the private-range table: ${warning.code}${warning.reason ? ` (${warning.reason})` : ""}: ${warning.message}`);
+		ranges = (await readSetting("privateRanges")) ?? [];
+		const parsed = parsePrivateRanges(ranges);
+		for (const warning of parsed.warnings)
+			log(`the private-range table: ${warning.code}${warning.reason ? ` (${warning.reason})` : ""}: ${warning.message}`);
 		privateTable = parsed.table;
 	}
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
@@ -204,78 +255,117 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 				: Number.isInteger(zone.soa?.serial)
 					? { serial: zone.soa.serial }
 					: null);
-		try {
-			const snap = compileZone(zoneValueOf(zone), mine, previous, { ...options, privateTable });
-			// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
-			// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
-			// (the in-memory previous is gone; the persisted stub carries none).
-			if (snap.visibility) {
-				const before = previous && typeof previous === "object" ? previous.visibility?.effective ?? null : null;
-				if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
-				else if (before !== snap.visibility.effective) log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
-			}
-			// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled
-			// zone's content is the empty one). A snapshot that carries no serial changes only by its fingerprint,
-			// and its write carries none either — the pass never writes a serial for one.
-			const serialOf = snap.serial !== undefined && snap.serial !== null;
-			const changed = (serialOf ? snap.serial !== zone.serial : false) || snap.fingerprint !== zone.fingerprint;
-			if (changed) {
-				const res = await apply({
-					recordType: "zone",
-					op: "update",
-					id: zone.id,
-					fields: { ...(serialOf ? { serial: snap.serial } : {}), fingerprint: snap.fingerprint },
-					ifRevision: zone.rowVersion,
-					// The row as THIS pass read it, as rummage's repository expects (src/lib/repository.mjs:645-656):
-					// a backup restore marks the counters it removed superseded, and a write that reuses one without
-					// a matching `base` is answered with a review — thrown back as the `conflict` answer — so every
-					// later pass would conflict forever (the r4 review's M1, the reviewer's F6: 720 conflicts an
-					// hour). With the base the write lands; a genuine race still answers conflict and retries with
-					// a FRESH base (the next pass re-reads the row).
-					base: { ...zone }
-				});
-				// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
-				// failure used to be swallowed and the stored serial left behind the compiled content. A throw here
-				// leaves the zone's last good snapshot standing and reports the zone not compiled.
-				// `rebased` is landed too (rummage src/ext-host/records.mjs:649 — the write was applied and rebased
-				// onto the record as it stands; it cannot occur today, the zone record carries no mergeable fields,
-				// but the shape is accepted so a future one does not class a landed write as a refusal).
-				if (!res || (res.status !== "applied" && res.status !== "noop" && res.status !== "rebased")) {
-					throw new ZoneError(
-						ZoneErrorCode.SERIAL_SERVER_WRITTEN,
-						`the serial write for zone "${zone.name}" did not land (status ${JSON.stringify(res?.status ?? null)})`,
-						{ zone: zone.name }
-					);
+		const value = zoneValueOf(zone);
+		// What happened to the zone's turn: nothing yet, or the failure its compile ended in. A failed compile is followed
+		// by a second phase that settles the zone's marks, so a fault there is the zone's own and the catch below sees it.
+		let failure = null;
+		let entry = null;
+		const situation = { zone, value, rrsets: mine, ranges, snapshots, marks, visibility, live, now: options.now };
+		for (const phase of ["compile", "marks"]) {
+			if (phase === "marks" && (failure === null || !live())) break;
+			try {
+				if (phase === "marks") {
+					settleMarks(situation, failure);
+					break;
 				}
-			}
-			// The snapshot is recorded only after the write succeeded (the r2 review's S6): a serial write that did not
-			// land must not leave a snapshot ahead of the record.
-			snapshots.set(zone.name, snap);
-			results.push({ zone: zone.name, ok: true, serial: snap.serial, changed });
-			// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)
-		} catch (err) {
-			// LOGGED, not silent (the r2 review's M1). CLASSIFIED (digby#59 part 3, the r2 reviews' S1 + the r3
-			// review's A1). A REFUSAL is the write's "no", reported with its code — the zone's next record write
-			// re-marks it, the tick never retries it: a ZoneError is one, and so is an ANSWER (rummage throws
-			// refusals as answers, `answer: true` — src/lib/records/answer.mjs:20-26: an answer is reverted, never
-			// retried and never parked; the reviewer's D2 showed a SERIAL_SERVER_WRITTEN answer on the hot-enable
-			// path looping a pass every 5 s forever). The TRANSIENT answers are the exception — a fault: `conflict`
-			// is rummage's own ifRevision race answer (src/ext-host/records.mjs:403, the apply doc at :650 —
-			// "review the change and apply it again"), a race the next pass can win; no other answer code is
-			// documented retryable (rummage's answer() accepts any short code, answer.mjs:33-35, and marks every
-			// answer retryable:false at :56 — zones' own transient list is deliberate, and rummage's storage-layer
-			// retryable errors — action-reverted, action-deadline, shutting-down — carry no answer flag, so they
-			// are faults here anyway). An OPERATIONAL FAULT is everything else — an apply rejection, a store
-			// error, a TypeError from a broken wire leaf, and WIRE_NOT_READY (a ZoneError, but the wire is not up
-			// yet — a transient state the retry can outlive). A fault is reported fault:true and the TICK keeps
-			// the zone dirty with the backoff, exactly as for a rejected pass. The predicate is SHARED with the
-			// removed-zone sweep's catch below (the r4 review's M2), so the two can never drift apart again.
-			if (classifyPassError(err) === "refusal") {
-				log(`the compile pass could not persist zone "${zone.name}" (${err.code}): ${err?.message ?? String(err)}`);
-				results.push({ zone: zone.name, ok: false, code: err.code, message: err?.message ?? String(err) });
-			} else {
-				log(`the compile pass hit an operational fault persisting zone "${zone.name}" — it stays dirty and is retried: ${err?.message ?? String(err)}`);
-				results.push({ zone: zone.name, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
+				const snap = compileZone(value, mine, previous, { ...options, privateTable });
+				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
+				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
+				// (the in-memory previous is gone; the persisted stub carries none).
+				if (snap.visibility) {
+					const before = previous && typeof previous === "object" ? (previous.visibility?.effective ?? null) : null;
+					if (before === null) log(`zone "${zone.name}" visibility: ${snap.visibility.effective} (${snap.visibility.reason}) (initial)`);
+					else if (before !== snap.visibility.effective)
+						log(`zone "${zone.name}" visibility ${before} → ${snap.visibility.effective} (${snap.visibility.reason})`);
+				}
+				// Changed: the serial moved, or the fingerprint did (a first compile stores the fingerprint; a disabled
+				// zone's content is the empty one). A snapshot that carries no serial changes only by its fingerprint,
+				// and its write carries none either — the pass never writes a serial for one.
+				const serialOf = snap.serial !== undefined && snap.serial !== null;
+				const changed = (serialOf ? snap.serial !== zone.serial : false) || snap.fingerprint !== zone.fingerprint;
+				if (changed) {
+					const res = await apply({
+						recordType: "zone",
+						op: "update",
+						id: zone.id,
+						fields: { ...(serialOf ? { serial: snap.serial } : {}), fingerprint: snap.fingerprint },
+						ifRevision: zone.rowVersion,
+						// The row as THIS pass read it, as rummage's repository expects (src/lib/repository.mjs:645-656):
+						// a backup restore marks the counters it removed superseded, and a write that reuses one without
+						// a matching `base` is answered with a review — thrown back as the `conflict` answer — so every
+						// later pass would conflict forever (the r4 review's M1, the reviewer's F6: 720 conflicts an
+						// hour). With the base the write lands; a genuine race still answers conflict and retries with
+						// a FRESH base (the next pass re-reads the row).
+						base: { ...zone }
+					});
+					// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
+					// failure used to be swallowed and the stored serial left behind the compiled content. A throw here
+					// leaves the zone's last good snapshot standing and reports the zone not compiled.
+					// `rebased` is landed too (rummage src/ext-host/records.mjs:649 — the write was applied and rebased
+					// onto the record as it stands; it cannot occur today, the zone record carries no mergeable fields,
+					// but the shape is accepted so a future one does not class a landed write as a refusal).
+					if (!res || (res.status !== "applied" && res.status !== "noop" && res.status !== "rebased")) {
+						throw new ZoneError(
+							ZoneErrorCode.SERIAL_SERVER_WRITTEN,
+							`the serial write for zone "${zone.name}" did not land (status ${JSON.stringify(res?.status ?? null)})`,
+							{ zone: zone.name }
+						);
+					}
+				}
+				// The snapshot is recorded only after the write succeeded (the r2 review's S6): a serial write that did not
+				// land must not leave a snapshot ahead of the record.
+				snapshots.set(zone.name, snap, compiledUnder(zone, value, ranges));
+				// A zone that compiled has neither mark, and nothing is older than it (section 4.6).
+				if (live()) {
+					marks.setFailed(zone.name, null);
+					marks.setOlder(zone.name, null);
+				}
+				results.push({ zone: zone.name, ok: true, serial: snap.serial, changed });
+				// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)
+			} catch (err) {
+				// LOGGED, not silent (the r2 review's M1). CLASSIFIED (digby#59 part 3, the r2 reviews' S1 + the r3
+				// review's A1). A REFUSAL is the write's "no", reported with its code — the zone's next record write
+				// re-marks it, the tick never retries it: a ZoneError is one, and so is an ANSWER (rummage throws
+				// refusals as answers, `answer: true` — src/lib/records/answer.mjs:20-26: an answer is reverted, never
+				// retried and never parked; the reviewer's D2 showed a SERIAL_SERVER_WRITTEN answer on the hot-enable
+				// path looping a pass every 5 s forever). The TRANSIENT answers are the exception — a fault: `conflict`
+				// is rummage's own ifRevision race answer (src/ext-host/records.mjs:403, the apply doc at :650 —
+				// "review the change and apply it again"), a race the next pass can win; no other answer code is
+				// documented retryable (rummage's answer() accepts any short code, answer.mjs:33-35, and marks every
+				// answer retryable:false at :56 — zones' own transient list is deliberate, and rummage's storage-layer
+				// retryable errors — action-reverted, action-deadline, shutting-down — carry no answer flag, so they
+				// are faults here anyway). An OPERATIONAL FAULT is everything else — an apply rejection, a store
+				// error, a TypeError from a broken wire leaf, and WIRE_NOT_READY (a ZoneError, but the wire is not up
+				// yet — a transient state the retry can outlive). A fault is reported fault:true and the TICK keeps
+				// the zone dirty with the backoff, exactly as for a rejected pass. The predicate is SHARED with the
+				// removed-zone sweep's catch below (the r4 review's M2), so the two can never drift apart again.
+				// The marks' own phase failed (a fault working out a zone's privacy, section 4.6): the zone's turn is a fault, and
+				// the marks stay as they were, except that a zone with nothing at all gets the failed mark with the safe guess.
+				if (phase === "marks") {
+					log(
+						`the compile pass hit an operational fault working out the privacy of zone "${zone.name}" — it stays dirty and is retried: ${err?.message ?? String(err)}`
+					);
+					results.splice(results.indexOf(entry), 1, {
+						zone: zone.name,
+						ok: false,
+						fault: true,
+						error: err,
+						message: err?.message ?? String(err)
+					});
+					faultMarks(situation, value.disabled === true);
+				} else if (classifyPassError(err) === "refusal") {
+					log(`the compile pass could not persist zone "${zone.name}" (${err.code}): ${err?.message ?? String(err)}`);
+					entry = { zone: zone.name, ok: false, code: err.code, message: err?.message ?? String(err) };
+					results.push(entry);
+					failure = { fault: false, code: err.code ?? null, message: err?.message ?? String(err) };
+				} else {
+					log(
+						`the compile pass hit an operational fault persisting zone "${zone.name}" — it stays dirty and is retried: ${err?.message ?? String(err)}`
+					);
+					entry = { zone: zone.name, ok: false, fault: true, error: err, message: err?.message ?? String(err) };
+					results.push(entry);
+					failure = { fault: true, code: err.code ?? null, message: err?.message ?? String(err) };
+				}
 			}
 		}
 	}
@@ -304,7 +394,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 			tombstoned++; // the tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2)
 			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
-			log(`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`);
+			log(
+				`the removed-zone sweep could not tombstone the orphaned rrset ${rr.id} ("${rr.name}" in ${rr.zone}): ${err?.message ?? String(err)}`
+			);
 			if (classifyPassError(err) === "refusal") {
 				// A REFUSAL (a BAD_SOURCE answer on the hot-enable path, or an orphan whose name does not parse —
 				// the reviewer's F9): reported with its code, the tick clears it, the sweep never retries it.
@@ -329,5 +421,93 @@ async function compileAllOnce({ query, apply, find, options, snapshots, log, zon
 	for (const key of swept) {
 		if (typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
 	}
+	// The marks of zones that are no longer stored go (section 4.6, clause R15): a filtered pass clears the names it was
+	// given, a full pass keeps the marks of every STORED zone and drops the rest. Only a full pass of this epoch finishes it.
+	if (live()) {
+		if (only) {
+			for (const key of only) {
+				if (stored.has(key)) continue;
+				marks.setFailed(key, null);
+				marks.setOlder(key, null);
+			}
+		} else {
+			marks.keepFailed(stored);
+			marks.finish(startEpoch);
+		}
+	}
 	return results;
+}
+
+/**
+ * Whether a stored zone whose turn ended in a fault must get the failed mark: it has nothing that may be served or left
+ * out as it is stored now (section 4.6, clause R14) — no snapshot and no mark, or, if it is enabled, only a disabled
+ * snapshot or a mark with `disabled: true`. In every other case its marks stay.
+ * @param {object} situation - the zone's turn, see {@link settleMarks}
+ * @returns {boolean}
+ */
+function needsFailedMark({ zone, value, snapshots, marks }) {
+	const held = snapshots.get(zone.name);
+	const mark = marks.failures().get(foldKey(zone.name));
+	if (!held && !mark) return true;
+	if (value.disabled) return false;
+	return mark?.disabled === true || (!mark && held?.disabled === true);
+}
+
+/**
+ * Give a stored zone whose turn ended in a fault the failed mark, when it needs one. Without it the first push would
+ * leave the zone out and the server would hand its names to the parent or to public DNS. The next good pass clears it.
+ * @param {object} situation - the zone's turn, see {@link settleMarks}
+ * @param {boolean} hidden - whether the zone is hidden from clients outside the LAN
+ * @returns {void}
+ */
+function faultMarks(situation, hidden) {
+	if (!situation.live() || !needsFailedMark(situation)) return;
+	situation.marks.setFailed(situation.zone.name, { hidden, disabled: situation.value.disabled === true });
+	situation.marks.setOlder(situation.zone.name, null);
+}
+
+/**
+ * Work out the failed and older marks of a stored zone whose compile failed, from the table of section 4.6. A fault
+ * here is the zone's own: the caller catches it and the marks stay as they were.
+ * @param {object} situation - the zone's turn: `{ zone, value, rrsets, ranges, snapshots, marks, visibility, live, now }`
+ * @param {{ fault: boolean, code: string|null, message: string }} failure
+ * @returns {void}
+ */
+function settleMarks(situation, failure) {
+	const { zone, value, rrsets, ranges, snapshots, marks, visibility } = situation;
+	const key = foldKey(zone.name);
+	const held = snapshots.get(zone.name);
+	const meta = marks.metaOf(zone.name);
+	const hidden = () => hiddenOf({ id: zone.id, zoneValue: value, rrsets, ranges, snapshot: held, meta, now: visibility });
+	// A fault keeps the marks, and the first one it has to make is the failed mark.
+	if (failure.fault) {
+		if (needsFailedMark(situation)) faultMarks(situation, hidden());
+		return;
+	}
+	// Failed and disabled: the zone is absent as decision 1 (a) says, and the server still knows its name. A held
+	// snapshot is dropped, or an old one would serve a zone that is switched off.
+	if (value.disabled) {
+		marks.setFailed(zone.name, { hidden: hidden(), disabled: true });
+		marks.setOlder(zone.name, null);
+		snapshots.forget?.(zone.name);
+		return;
+	}
+	const inService =
+		held && held.disabled !== true && meta && meta.id === zone.id && meta.kind === value.kind && sameViews(meta.views, viewsOf(value));
+	if (inService) {
+		// A zone in service got a bad edit: its last good snapshot keeps serving, from the first failed compile on.
+		const before = marks.older().get(key);
+		const lan = lanOf({ zoneValue: value, rrsets, ranges, snapshot: held, meta, lan: before?.lan === true, now: visibility });
+		marks.setFailed(zone.name, null);
+		marks.setOlder(zone.name, {
+			since: before?.since ?? new Date(situation.now ?? Date.now()).toISOString(),
+			code: before ? before.code : failure.code,
+			message: before ? before.message : failure.message,
+			lan
+		});
+		return;
+	}
+	// No snapshot, a disabled one, or one the zone's kind or view list no longer fits: the zone has no usable version.
+	marks.setFailed(zone.name, { hidden: hidden(), disabled: false });
+	marks.setOlder(zone.name, null);
 }
