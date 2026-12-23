@@ -112,9 +112,13 @@ export function compileTick({
 			for (const zone of ready) if (pending(zone) && !dueAt.has(zone)) dueAt.set(zone, at);
 		};
 		// The pass is settled, not caught: its rejection is data here, and the zones are asked for again by `again`.
-		return Promise.allSettled([run(ready)]).then(([outcome]) => {
+		// `run` is started from a promise so that a throw where it is called is a rejection too, and `again` still runs.
+		return Promise.allSettled([Promise.resolve().then(() => run(ready))]).then(([outcome]) => {
 			again();
-			if (outcome.status === "rejected") log(`the compile pass of the zones due now failed; they are tried again after ${RETRY_MS / 1000} s: ${outcome.reason?.message ?? String(outcome.reason)}`);
+			if (outcome.status === "rejected")
+				log(
+					`the compile pass of the zones due now failed; they are tried again after ${RETRY_MS / 1000} s: ${outcome.reason?.message ?? String(outcome.reason)}`
+				);
 		});
 	};
 	const api = {
@@ -170,7 +174,9 @@ export function compileTick({
 				}
 				dirty.retryAfter = now() + RETRY_MS;
 				dirty.firstMark = null;
-				log(`the compile pass reported ${faulted.length} operational fault${faulted.length === 1 ? "" : "s"} (${faulted.map((f) => f.zone).join(", ")}); the zones stay dirty and the next tick retries them`);
+				log(
+					`the compile pass reported ${faulted.length} operational fault${faulted.length === 1 ? "" : "s"} (${faulted.map((f) => f.zone).join(", ")}); the zones stay dirty and the next tick retries them`
+				);
 			};
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
@@ -432,6 +438,9 @@ export function deactivate() {
 	// A push that is queued when zones is switched off must not go out afterwards.
 	_push?.stop();
 	_push = null;
-	// The leaves ask for no holds once zones is off: the server ends them with the next activation's first push.
+	// The leaves ask for no holds once zones is off. The holds that are open stay on the server on purpose: releasing them would send the old
+	// version back out for the names a privacy save held. Until zones is switched on again, clients outside the LAN get SERVFAIL for those
+	// names (everyone gets it for a hold made for everyone), and the rest of the last pushed set is served as it was. The first full push of
+	// the next activation ends them (design 4.7, step 8); there is nothing more to do here.
 	setHolds(null);
 }

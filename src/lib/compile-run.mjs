@@ -284,7 +284,18 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		// by a second phase that settles the zone's marks, so a fault there is the zone's own and the catch below sees it.
 		let failure = null;
 		let entry = null;
-		const situation = { zone, value, rrsets: mine, ranges, snapshots, marks, visibility, live, now: options.now, ends: taken.has(foldKey(zone.name)) };
+		const situation = {
+			zone,
+			value,
+			rrsets: mine,
+			ranges,
+			snapshots,
+			marks,
+			visibility,
+			live,
+			now: options.now,
+			ends: taken.has(foldKey(zone.name))
+		};
 		for (const phase of ["compile", "marks"]) {
 			if (phase === "marks" && (failure === null || !live())) break;
 			try {
@@ -415,7 +426,12 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// removed or dropped, so a pass with nothing to clean up costs no extra read.
 	// A zone with a committed hold that isn't in the list is up for the second read too: "no longer stored" is only known after it (section 4.7).
 	const heldGone = [...taken.keys()].filter((key) => !stored.has(key) && (!only || only.has(key)));
-	const suspects = new Set([...orphans.map((rr) => foldKey(rr.zone)), ...swept, ...(only ? [...only].filter((key) => !stored.has(key)) : []), ...heldGone]);
+	const suspects = new Set([
+		...orphans.map((rr) => foldKey(rr.zone)),
+		...swept,
+		...(only ? [...only].filter((key) => !stored.has(key)) : []),
+		...heldGone
+	]);
 	// When the second read cannot be made, nothing is removed, dropped or cleared for the zones that were up for it, and they
 	// are reported as an operational fault, like a store error in the sweep below: the tick keeps them dirty and retries
 	// them with the backoff, so the clean-up is tried again by the next pass. The rest of the pass goes on and ends as
@@ -432,7 +448,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			swept = [];
 			// Whether these zones are stored now is not known, so their marks are left as they are (not cleared below).
 			for (const key of suspects) stored.add(key);
-			log(`the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`);
+			log(
+				`the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`
+			);
 			for (const key of suspects) results.push({ zone: key, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
 		}
 	}
@@ -597,7 +615,19 @@ function settleMarks(situation, failure) {
 	if (inService) {
 		// A zone in service got a bad edit: its last good snapshot keeps serving, from the first failed compile on.
 		const before = marks.older().get(key);
-		const lan = lanOf({ zoneValue: value, rrsets, ranges, snapshot: held, meta, lan: before?.lan === true || situation.ends === true, now: visibility });
+		// `lan` is also true when this pass ends a hold on the zone and the zone's visibility can't be worked out (section 4.6, line 3 of the
+		// table). The hold can be one with nothing to do with the bad edit (a save of a view list, say), so a zone can go LAN-only for a
+		// pass it didn't need to: only clients outside the LAN get less, for a moment, until the edit is fixed or the visibility can be
+		// worked out again. The LAN loses nothing: it is served the same older version either way.
+		const lan = lanOf({
+			zoneValue: value,
+			rrsets,
+			ranges,
+			snapshot: held,
+			meta,
+			lan: before?.lan === true || situation.ends === true,
+			now: visibility
+		});
 		marks.setFailed(zone.name, null);
 		marks.setOlder(zone.name, {
 			since: before?.since ?? new Date(situation.now ?? Date.now()).toISOString(),
