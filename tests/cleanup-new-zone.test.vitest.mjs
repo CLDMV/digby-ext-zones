@@ -61,7 +61,7 @@ const rowsOf = (zone, prefix) => [
  * hands out the rows as they are when the read is made, so a save made during the hold shows only in later reads.
  */
 function gatedStore({ zones = [], rrsets = [] } = {}) {
-	const s = { zones, rrsets, reads: [], applied: [], deleted: [], lines: [], gate: null, failZoneRead: 0, zoneReads: 0 };
+	const s = { zones, rrsets, reads: [], applied: [], deleted: [], reviews: [], lines: [], gate: null, failZoneRead: 0, zoneReads: 0 };
 	const pause = async (point) => {
 		const g = s.gate;
 		if (!g || g.point !== point || g.used) return;
@@ -94,10 +94,9 @@ function gatedStore({ zones = [], rrsets = [] } = {}) {
 		s.applied.push(mutation);
 		if (mutation.recordType === "rrset" && mutation.op === "delete") {
 			const row = s.rrsets.find((r) => r.id === mutation.id);
-			// The store's own answer for a write based on a revision the record has left (rummage's `conflict` answer).
-			if (row && Number.isInteger(mutation.ifRevision) && row.rowVersion !== mutation.ifRevision) {
-				throw Object.assign(new Error("This record changed after the change was made"), { answer: true, code: "conflict" });
-			}
+			// The store's own behaviour for a DELETE (rummage-ext-store repository.mjs): it applies whatever revision the
+			// request carries, files a review item for a revision it has left, and answers `tombstoned`. It never answers `conflict`.
+			if (row && Number.isInteger(mutation.ifRevision) && row.rowVersion !== mutation.ifRevision) s.reviews.push(mutation.id);
 			s.deleted.push(mutation.id);
 			s.rrsets = s.rrsets.filter((r) => r.id !== mutation.id);
 			return { status: "tombstoned", record: null };
@@ -294,19 +293,17 @@ describe("part 1b — the clean-up reads the zone list again (CLDMV/digby#84)", 
 		expect(out).toEqual([expect.objectContaining({ zone: GONE, ok: false, fault: true })]);
 	});
 
-	it("RED — a left-over record changed between the read and its delete is not deleted by this pass (conflict), the next pass looks at it again", async () => {
+	it("a left-over record changed between the read and its delete: the store deletes it anyway and files a review item (the pass alone does not protect it; the action's write gate does, see the app suite)", async () => {
 		const s = withLeftovers();
 		const out = await heldPass(s, "delete", FULL, () => {
 			const row = s.rrsets.find((r) => r.id === "g1");
 			row.rowVersion = 2;
 			row.records = ["10.0.10.9"];
 		});
-		expect({ left: s.idsOf(GONE), deleted: s.deleted }).toEqual({ left: ["g1"], deleted: ["g2"] });
-		expect(out.filter((r) => r.zone === GONE)).toEqual([expect.objectContaining({ ok: false, fault: true })]);
-		// The delete carried the revision it read.
-		expect(s.applied.find((m) => m.id === "g1")).toMatchObject({ op: "delete", ifRevision: 1 });
-		await passOver(s);
-		expect({ left: s.idsOf(GONE), deleted: s.deleted.sort() }).toEqual({ left: [], deleted: ["g1", "g2"] });
+		expect({ left: s.idsOf(GONE), deleted: s.deleted.sort(), reviews: s.reviews }).toEqual({ left: [], deleted: ["g1", "g2"], reviews: ["g1"] });
+		expect(out.filter((r) => r.zone === GONE)).toEqual([]);
+		// The delete carried the revision and the row it read, which is what the store compares and files the review with.
+		expect(s.applied.find((m) => m.id === "g1")).toMatchObject({ op: "delete", ifRevision: 1, base: { id: "g1" } });
 	});
 
 	it("a zone deleted between the reads: its records stay in this pass (its zone was in the list) and go in the next one", async () => {
@@ -350,6 +347,42 @@ describe("part 1b — the clean-up reads the zone list again (CLDMV/digby#84)", 
 		expect(next).toEqual([expect.objectContaining({ zone: NEW, ok: true, changed: true })]);
 		expect({ kept: s.idsOf(NEW), serial: Number.isInteger(s.zones.find((z) => z.id === "zn").serial) }).toEqual({ kept: ["n1", "n2"], serial: true });
 	});
+
+	/** The marks of the lib state's shape, over plain maps: the removed zone carries a failed mark and an older mark. */
+	const marksStore = () => {
+		const failed = new Map([[foldKey(GONE), { reason: "failed" }]]);
+		const older = new Map([[foldKey(GONE), { reason: "older" }]]);
+		return {
+			failed,
+			older,
+			epoch: () => 1,
+			finish: () => {},
+			metaOf: () => null,
+			failures: () => new Map(failed),
+			setFailed: (name, mark) => (mark === null ? failed.delete(name) : failed.set(name, mark)),
+			keepFailed: (names) => {
+				const keep = new Set(names);
+				for (const map of [failed, older]) for (const key of [...map.keys()]) if (!keep.has(key)) map.delete(key);
+			},
+			older: () => new Map(older),
+			setOlder: (name, reason) => (reason === null ? older.delete(name) : older.set(name, reason))
+		};
+	};
+
+	for (const [label, extra] of [
+		["full pass", {}],
+		["partial pass", { zones: [GONE] }]
+	]) {
+		it(`the second zone read fails in a ${label}: a removed zone keeps its failed mark and its older mark, and the next good pass clears them`, async () => {
+			const s = withLeftovers();
+			const marks = marksStore();
+			s.failZoneRead = 2;
+			await passOver(s, { marks, ...extra });
+			expect({ left: s.idsOf(GONE), failed: [...marks.failed.keys()], older: [...marks.older.keys()] }).toEqual({ left: ["g1", "g2"], failed: [foldKey(GONE)], older: [foldKey(GONE)] });
+			await passOver(s, { marks, ...extra });
+			expect({ left: s.idsOf(GONE), failed: [...marks.failed.keys()], older: [...marks.older.keys()] }).toEqual({ left: [], failed: [], older: [] });
+		});
+	}
 });
 
 const req = createRequire(import.meta.url);
@@ -422,7 +455,7 @@ async function recompileHeld(point, during) {
 
 describe("part 2 — a real recompile on the composed host and the real store (CLDMV/digby#84)", () => {
 	// The store takes a save while the pass is held: both reads are plain reads with no write gate or transaction open
-	// (the pass is not an action), and the hold sits after a read has resolved or before the next one starts.
+	// (a `recompile` outside the scheduler is not an action; the tick runs each job as its own transactional action, see the app suite), and the hold sits after a read has resolved or before the next one starts.
 	for (const [label, point] of [
 		["after the zone list was read", { type: "zone" }],
 		["before the records read starts (the setting read lies before it)", { type: "rrset", before: true }]

@@ -423,9 +423,10 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	let sweepFaulted = 0;
 	for (const rr of orphans) {
 		try {
-			// The tombstone is conditional on the record as this pass read it (CLDMV/digby#84), the way the serial write above
-			// is: a record changed since the read answers `conflict` and is not deleted — a fault, so the removed zone stays
-			// dirty and the next pass looks at it again.
+			// The tombstone carries the revision and the row as this pass read them (CLDMV/digby#84), the way the serial write
+			// above does. The store's delete does not refuse on them: it applies, files a review item for a record that moved
+			// on, and answers `tombstoned`. What stops a delete after a change since the read is the write gate of the action
+			// the pass runs in (the scheduler's tick): the delete fails with `action-conflict` and the next pass reads again.
 			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id, ifRevision: rr.rowVersion, base: { ...rr } });
 			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
 				// The same classification the catch below runs (the r4 review's M2, the nit: consistent, not a bare
