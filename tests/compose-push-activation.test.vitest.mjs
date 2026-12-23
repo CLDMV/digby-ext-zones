@@ -85,7 +85,7 @@ describe("an id per activation, and the old pass (clause 5, row 9.14)", () => {
 		]);
 	});
 
-	it("clause 5 and 9.14 a pass of the old activation, ended after the new one began, finishes nothing of the new one; the new push carries a new id", async () => {
+	it("clause 5 and 9.14 the push of the new activation comes after its own full pass and carries a new id", async () => {
 		const id = zonesId();
 		expect(id, "the ext-host activated zones under an id").toBeTruthy();
 		// A real pass of the old activation, held in the queue: dirty a zone, then fire the job until its answer waits.
@@ -104,19 +104,17 @@ describe("an id per activation, and the old pass (clause 5, row 9.14)", () => {
 			if (!settled) oldPass = answer;
 			else await pause(50);
 		}
-		// Switched off and on while that pass is held: the new activation has a new epoch.
+		// Switched off and on while that pass is held: the new activation has a new epoch. Its first run starts its full pass at
+		// once, and that pass waits in the one queue behind the held old one, so the run's promise is not awaited here.
 		expect((await t.setEnabled(id, false)).ok).toBe(true);
 		expect((await t.setEnabled(id, true)).ok).toBe(true);
-		for (let i = 0; i < 5; i++) {
-			await t.scheduler.run(CHANGED_JOB);
-			await pause(50);
-		}
+		const fresh = t.scheduler.run(CHANGED_JOB);
+		await new Promise((resolve) => setImmediate(resolve));
 		expect(complete()).toBe(false);
 		expect(pushed()).toBe(first); // nothing went out for the new activation, and the old one's pass is still held
 		release();
 		await oldPass;
-		// The old pass has ended after the new activation began: it did not finish the new activation's first pass.
-		// The push of the new activation goes out only after its own full pass, and it carries its own id.
+		await fresh;
 		await pushOnce(first);
 		expect(complete()).toBe(true);
 		expect(pushed()).not.toBe(first);

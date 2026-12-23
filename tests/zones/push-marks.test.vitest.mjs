@@ -26,12 +26,12 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
-import { compileAll } from "../../src/lib/compile-run.mjs";
+import { compileAll, enqueue } from "../../src/lib/compile-run.mjs";
 import { compileZone, foldKey } from "../../src/lib/compiler.mjs";
 import { TYPE, formatName, parseName } from "../../src/lib/codec.mjs";
 import { ZoneError, ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { buildContainer } from "../../src/lib/push.mjs";
-import { clearSnapshots, complete, failures, older } from "../../src/lib/state.mjs";
+import { clearSnapshots, complete, failures, older, snapshotNames } from "../../src/lib/state.mjs";
 
 const req = createRequire(import.meta.url);
 const { buildIndex } = await import(
@@ -40,7 +40,7 @@ const { buildIndex } = await import(
 
 const T1 = new Date(Date.UTC(2026, 11, 1));
 const T2 = new Date(Date.UTC(2026, 11, 2));
-const RANGES = ["192.0.2.0/24"];
+const RANGES = ["10.0.10.0/24"];
 const soa = (name) => ({
 	mname: `ns1.${name}`,
 	rname: `host.${name}`,
@@ -65,7 +65,7 @@ const forward = (id, name, over = {}) => ({
 	rowVersion: 1,
 	name,
 	kind: "forward",
-	forward: { to: ["192.0.2.53"], views: ["lan"] },
+	forward: { to: ["10.0.10.53"], views: ["lan"] },
 	disabled: false,
 	...over
 });
@@ -85,9 +85,9 @@ const rr = (id, zone, name, type, records, over = {}) => ({
 const ns = (id, zone) => rr(id, zone, zone, TYPE.NS, [{ target: `ns1.${zone}` }]);
 const a = (id, zone, host, address) => rr(id, zone, `${host}.${zone}`, TYPE.A, [{ address }]);
 /** A record whose owner lies outside its zone: refused whether the zone is enabled or not. */
-const bad = (id, zone) => rr(id, zone, "elsewhere.example.invalid.", TYPE.A, [{ address: "192.0.2.9" }]);
+const bad = (id, zone) => rr(id, zone, "elsewhere.example.invalid.", TYPE.A, [{ address: "10.0.10.9" }]);
 
-/** An in-memory store; `broken` holds the ids of records whose write throws. */
+/** An in-memory store; `broken` holds the ids of records whose write throws, `holdId` the id whose write waits for `gate`. */
 function store({ zones = [], rrsets = [] } = {}) {
 	const s = {
 		zones,
@@ -96,6 +96,10 @@ function store({ zones = [], rrsets = [] } = {}) {
 		ranges: RANGES,
 		query: async (type) => (type === "zone" ? s.zones : s.rrsets).map((row) => ({ ...row })),
 		apply: async (mutation) => {
+			if (s.holdId === mutation.id) {
+				s.reached?.();
+				await s.gate;
+			}
 			if (s.broken.has(mutation.id)) throw new Error("the store is down");
 			const row = s.zones.find((z) => z.id === mutation.id);
 			if (row && mutation.fields) Object.assign(row, mutation.fields);
@@ -164,6 +168,44 @@ describe("a pass that finishes, and one that doesn't (rows 9.11, 9.14)", () => {
 		await full(s);
 		expect(complete()).toBe(true);
 		expect(pushed().failed).toEqual(["example.com."]);
+	});
+
+	it("9.14 a pass of an earlier activation that compiles a zone writes no snapshot into the new one", async () => {
+		const s = store({
+			zones: [primary("z1", "example.com.")],
+			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "203.0.113.9")]
+		});
+		let release;
+		let reach;
+		s.holdId = "z1";
+		s.gate = new Promise((resolve) => (release = resolve));
+		const reached = new Promise((resolve) => (reach = resolve));
+		s.reached = reach;
+		const old = full(s); // asked for in the first activation, held in its serial write
+		await reached;
+		clearSnapshots(); // zones switched off and on
+		release();
+		await old;
+		expect(snapshotNames()).toEqual([]);
+		// the new activation's own full pass has a store error for that zone, with a record changed since: nothing to serve
+		s.holdId = null;
+		s.rrsets.push(a("r3", "example.com.", "ftp", "203.0.113.10"));
+		s.broken.add("z1");
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: [], failed: ["example.com."] });
+	});
+
+	it("9.14 a full pass queued behind another one when zones is switched off and on does not finish the new activation", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		let release;
+		const held = new Promise((resolve) => (release = resolve));
+		void enqueue(() => held);
+		const queued = full(s); // asked for before the switch, still waiting
+		clearSnapshots();
+		release();
+		await queued;
+		expect(complete()).toBe(false);
+		expect(snapshotNames()).toEqual([]);
 	});
 
 	it("a pass that has a zone with a fault still finishes", async () => {
@@ -253,7 +295,7 @@ describe("who still gets an older version (row 9.21)", () => {
 	const served = async () => {
 		const s = store({
 			zones: [primary("z1", "example.com.")],
-			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "192.0.2.5")]
+			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "10.0.10.5")]
 		});
 		await full(s);
 		return s;
@@ -296,7 +338,7 @@ describe("who still gets an older version (row 9.21)", () => {
 	it("the last public address and the NS record gone together, private addresses left: LAN only", async () => {
 		const s = store({
 			zones: [primary("z1", "example.com.")],
-			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "192.0.2.5"), a("r3", "example.com.", "open", "203.0.113.9")]
+			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "10.0.10.5"), a("r3", "example.com.", "open", "203.0.113.9")]
 		});
 		await full(s);
 		s.rrsets.splice(0, 1);
@@ -361,17 +403,34 @@ describe("whether a failed or disabled zone is hidden (row 9.20)", () => {
 		it(`a ${kind} zone with broken content and nothing held is ${disabled}`, async () => {
 			expect(await hiddenOf(primary("z1", "example.com.", { disabled }), broken("example.com."))).toBe(disabled);
 		});
-		it(`a ${kind} zone with broken content and a snapshot held under the same settings is what that says`, async () => {
-			const zone = primary("z1", "example.com.", { disabled });
-			const s = store({ zones: [zone], rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "192.0.2.5")] });
-			await full(s);
-			s.zones[0] = { ...zone, id: "z9" }; // another record: the snapshot no longer fits an enabled zone
-			s.rrsets.push(bad("r3", "example.com."));
-			await full(s);
-			const out = buildContainer({ activation: "a", version: 1 });
-			expect([...out.failed, ...out.disabled].map((e) => e.hidden)).toEqual([true]);
-		});
 	}
+
+	it("9.20 a failed zone whose own disabled snapshot says private: hidden, with the same id and settings", async () => {
+		// 1. stored disabled, with private addresses only: the held snapshot is disabled and says "private".
+		const s = store({
+			zones: [primary("z1", "example.com.", { disabled: true })],
+			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "10.0.10.5")]
+		});
+		await full(s);
+		// 2. switched on, and in the same window the content is one the compiler refuses.
+		s.zones[0].disabled = false;
+		s.rrsets.push(bad("r3", "example.com."));
+		await full(s);
+		// 3. an enabled zone with only a disabled snapshot is failed, and its own snapshot gives the answer.
+		expect(buildContainer({ activation: "a", version: 1 }).failed).toEqual([{ zone: "example.com.", hidden: true }]);
+	});
+
+	it("9.20 a disabled zone that was in service with a public address, same id: hidden false, which only its snapshot can say", async () => {
+		const s = store({
+			zones: [primary("z1", "example.com.")],
+			rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "203.0.113.9")]
+		});
+		await full(s);
+		s.zones[0].disabled = true;
+		s.rrsets.push(bad("r3", "example.com."));
+		await full(s);
+		expect(buildContainer({ activation: "a", version: 1 }).disabled).toEqual([{ zone: "example.com.", hidden: false }]);
+	});
 
 	it("9.20 a zone created again under the same name is not judged by the held snapshot of the one before", async () => {
 		const first = primary("z1", "example.com.");
@@ -385,7 +444,7 @@ describe("whether a failed or disabled zone is hidden (row 9.20)", () => {
 	});
 
 	it("a zone that lacks only its NS record is judged by what it holds", async () => {
-		expect(await hiddenOf(primary("z1", "example.com."), [a("r1", "example.com.", "www", "192.0.2.5")])).toBe(true);
+		expect(await hiddenOf(primary("z1", "example.com."), [a("r1", "example.com.", "www", "10.0.10.5")])).toBe(true);
 		expect(await hiddenOf(primary("z1", "example.com."), [a("r1", "example.com.", "www", "203.0.113.9")])).toBe(false);
 	});
 });
@@ -450,13 +509,99 @@ describe("a fault in a zone's turn (rows 9.39, 9.40, clauses R13-R15)", () => {
 		expect(pushed()).toMatchObject({ zones: [], failed: ["example.com."] });
 	});
 
+	it("R14 a zone in service that is switched off while the store has an error is in disabled; enabled again with the error, in failed", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		await full(s);
+		expect(pushed().zones).toEqual(["example.com."]);
+		s.zones[0].disabled = true;
+		s.broken.add("z1");
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: [], failed: [], disabled: ["example.com."], older: [] });
+		expect(snapshotNames()).toEqual([]); // the enabled snapshot is dropped, not only left out
+		s.zones[0].disabled = false;
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: [], failed: ["example.com."], disabled: [] });
+	});
+
+	it("R14 a failed zone that is switched off while the store has an error is in disabled", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [] });
+		await full(s);
+		expect(pushed().failed).toEqual(["example.com."]);
+		s.zones[0].disabled = true;
+		s.broken.add("z1");
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: [], failed: [], disabled: ["example.com."] });
+	});
+
+	it("R14 the store error lasts several passes and then clears: the zone is in disabled throughout, then compiled as switched off", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		await full(s);
+		s.zones[0].disabled = true;
+		s.broken.add("z1");
+		for (let i = 0; i < 3; i++) {
+			await full(s);
+			expect(pushed()).toMatchObject({ zones: [], disabled: ["example.com."] });
+		}
+		s.broken.clear();
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: ["example.com."], failed: [], disabled: [] });
+		expect(pushed().container.zones["example.com."].disabled).toBe(true);
+	});
+
+	it("R14 the admin still gets the warning about the failed write, and the pass reports the fault", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		await full(s);
+		s.zones[0].disabled = true;
+		s.broken.add("z1");
+		const lines = [];
+		const out = await full(s, { log: (line) => lines.push(line) });
+		expect(out).toEqual([expect.objectContaining({ zone: "example.com.", ok: false, fault: true, message: "the store is down" })]);
+		expect(
+			lines.some((line) => line.includes('operational fault persisting zone "example.com."') && line.includes("the store is down"))
+		).toBe(true);
+	});
+
 	it("R14 in every other case the marks stay: a zone in service keeps its snapshot through a store error", async () => {
 		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
 		await full(s);
-		s.rrsets.push(a("r2", "example.com.", "www", "192.0.2.5"));
+		s.rrsets.push(a("r2", "example.com.", "www", "10.0.10.5"));
 		s.broken.add("z1");
 		await full(s);
 		expect(pushed()).toMatchObject({ zones: ["example.com."], failed: [], disabled: [], older: [] });
+	});
+
+	it("a pass that rejects after it has read the zone list marks a zone created since: failed, then served by the next good pass", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		await full(s);
+		s.zones.push(primary("z2", "example.net."));
+		s.rrsets.push(ns("r2", "example.net."));
+		const find = async () => {
+			throw new Error("the keyed read failed");
+		};
+		await expect(full(s, { zones: ["example.net."], find })).rejects.toThrow("the keyed read failed");
+		expect(pushed()).toMatchObject({ zones: ["example.com."], failed: ["example.net."] });
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: ["example.com.", "example.net."], failed: [] });
+	});
+
+	it("a full pass whose setting read rejects marks a new enabled zone failed and a new disabled one disabled, and leaves a zone in service alone", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		await full(s);
+		s.zones.push(primary("z2", "example.net.", { visibility: "private" }), primary("z3", "example.org.", { disabled: true }));
+		await expect(full(s, { readSetting: async () => Promise.reject(new Error("settings are down")) })).rejects.toThrow("settings are down");
+		const out = pushed();
+		expect(out).toMatchObject({ zones: ["example.com."], failed: ["example.net."], disabled: ["example.org."] });
+		expect(out.container.failed).toEqual([{ zone: "example.net.", hidden: true }]);
+		expect(complete()).toBe(true);
+	});
+
+	it("a view list that isn't an array marks the zone failed, not a fault with the old version still served", async () => {
+		const s = store({ zones: [forward("z1", "example.net.")] });
+		await full(s);
+		s.zones[0].forward = { to: ["10.0.10.53"], views: null };
+		const out = await full(s);
+		expect(out[0].fault).toBeUndefined();
+		expect(pushed()).toMatchObject({ zones: [], failed: ["example.net."] });
 	});
 
 	it("R15 a deleted zone whose records can't be removed is in no list", async () => {

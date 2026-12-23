@@ -153,7 +153,7 @@ describe("what goes out and when (rows 9.1-9.5)", () => {
 		h.push.run();
 		await settled();
 		const serial = h.sent[0].zones["example.com."].serial;
-		s.ranges = ["192.0.2.0/24"];
+		s.ranges = ["10.0.10.0/24"];
 		await pass(s);
 		h.push.run();
 		await settled();
@@ -182,6 +182,54 @@ describe("what goes out and when (rows 9.1-9.5)", () => {
 		await settled();
 		expect(h.sent).toHaveLength(2);
 		expect(Object.keys(h.sent[1].zones)).toEqual(["example.com.", "example.net."]);
+	});
+
+	it("an accepted push ends the backoff: a clock set back afterwards doesn't hold the next push", async () => {
+		const s = store([zone("z1", "example.com.")], [ns("r1", "example.com.")]);
+		const h = harness();
+		h.refuse = 1;
+		h.clock = 1000;
+		await pass(s);
+		h.push.run();
+		await settled(); // refused: held back until 6000
+		h.clock = 6000;
+		h.push.run();
+		await settled(); // accepted
+		expect(h.sent).toHaveLength(2);
+		s.zones.push(zone("z2", "example.net."));
+		s.rrsets.push(ns("r2", "example.net."));
+		await pass(s);
+		h.clock = 10; // a clock that was set back
+		h.push.run();
+		await settled();
+		expect(h.sent).toHaveLength(3);
+	});
+
+	it("a log sink that throws doesn't leave a rejected job behind: the default sink is the guarded one", async () => {
+		const s = store([zone("z1", "example.com.")], [ns("r1", "example.com.")]);
+		const warn = console.warn;
+		console.warn = () => {
+			throw new Error("the console is closed");
+		};
+		try {
+			const jobs = [];
+			const h = harness({
+				log: undefined,
+				enqueue: (job) => {
+					const queued = enqueue(job);
+					jobs.push(queued);
+					return queued;
+				}
+			});
+			h.refuse = 1;
+			await pass(s);
+			h.push.run();
+			await settled();
+			expect(h.sent).toHaveLength(1);
+			expect((await Promise.allSettled(jobs)).map((result) => result.status)).toEqual(["fulfilled"]);
+		} finally {
+			console.warn = warn;
+		}
 	});
 
 	it("a push whose container can't be made is logged and retried like a refused one", async () => {

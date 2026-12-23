@@ -44,7 +44,7 @@ const SOA = {
 	expire: 1209600,
 	minimum: 3600
 };
-const RANGES = ["192.0.2.0/24"];
+const RANGES = ["10.0.10.0/24"];
 
 let t;
 beforeAll(async () => {
@@ -56,7 +56,7 @@ beforeAll(async () => {
 		overrides: { "digby.zones": { settings: { privateRanges: { default: RANGES } } } }
 	});
 	for (const [name, address] of [
-		["lan.example.com.", "192.0.2.5"],
+		["lan.example.com.", "10.0.10.5"],
 		["example.net.", "203.0.113.9"]
 	]) {
 		await t.api.zones.record.set({ name, kind: "primary", soa: SOA, defaultTtl: 3600 });
