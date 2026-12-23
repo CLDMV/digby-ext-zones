@@ -149,7 +149,7 @@ describe("the clean-up's line in the app: written when the action commits (CLDMV
 			const named = lines.filter((line) => /: deleted /.test(line));
 			expect(named).toHaveLength(1);
 			for (const id of ids) expect(named[0]).toContain(id);
-			expect(named[0]).toMatch(/^2 orphaned rrset records tombstoned /);
+			expect(named[0]).toMatch(/^\[digby-ext-zones\] 2 orphaned rrset records tombstoned /);
 		} finally {
 			await t.close();
 			rmSync(data, { recursive: true, force: true });
