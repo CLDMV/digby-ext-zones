@@ -132,6 +132,9 @@ export function defaultLog(message) {
 	}
 }
 
+/** The most record ids the removed-zone sweep's summary line names; the rest is counted ("and N more"). */
+const SWEEP_LOG_IDS = 20;
+
 /** The job in flight, so passes and pushes run one after another (the r2 review's S6) — a recompile, a scheduler tick and a push queue. */
 let _queue = Promise.resolve();
 
@@ -487,6 +490,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	let sweepRefused = 0;
 	let sweepFaulted = 0;
 	let sweepConflicted = 0;
+	const deletedIds = []; // the ids of the records this pass really deleted, in the order it read them (CLDMV/digby#86)
 	for (const rr of orphans) {
 		try {
 			// The tombstone carries the revision and the row as this pass read them (CLDMV/digby#84), the way the serial write
@@ -501,6 +505,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				throw new Error(`the tombstone did not land (status ${JSON.stringify(res?.status ?? null)})`);
 			}
 			tombstoned++; // the tombstone LANDED — the only shape the final log counts as tombstoned (the r5 review's N2)
+			// A `noop` is a record that was already gone: it counts as landed, but this pass did not delete it, so it is not named.
+			if (res.status !== "noop") deletedIds.push(rr.id);
 			// catch-exempt: the sweep's fault is classified by the shared predicate — a refusal reports and clears, a fault stays dirty and is retried (B3, M2)
 		} catch (err) {
 			if (due && isConflict(err)) {
@@ -531,7 +537,13 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		const parts = [`${tombstoned} orphaned rrset record${tombstoned === 1 ? "" : "s"} tombstoned`];
 		if (sweepRefused > 0) parts.push(`${sweepRefused} refused`);
 		if (sweepFaulted > 0) parts.push(`${sweepFaulted} faulted`);
-		log(`${parts.join(", ")} (their zone was removed — the r3 review's S-new-3)`);
+		// The ids of the deleted records follow, up to SWEEP_LOG_IDS, then "and N more": ids only, no names and no content. A pass
+		// that deletes nothing adds nothing, and neither does one with a conflict restart: its action is rolled back and run again,
+		// so what it deleted is not deleted, and the repeated pass names its own.
+		const shown = sweepConflicted === 0 ? deletedIds.slice(0, SWEEP_LOG_IDS) : [];
+		const rest = sweepConflicted === 0 ? deletedIds.length - shown.length : 0;
+		const named = shown.length > 0 ? `: deleted ${shown.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}` : "";
+		log(`${parts.join(", ")} (their zone was removed — the r3 review's S-new-3)${named}`);
 	}
 	for (const key of swept) {
 		if (mayWrite() && typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
