@@ -289,8 +289,8 @@ describe("a zone the server doesn't have, and an activation in between (rows 9.2
 		await h.makeZone(Y);
 		const id = zonesId();
 		expect((await h.t.setEnabled(id, false)).ok).toBe(true);
-		// The host can't drive a save into the time between deactivate and the unmount (nothing hooks it): the leaves are still mounted
-		// for a moment, and this is what they find there, through the same object they ask.
+		// The leaves are still mounted for a moment after deactivate, and this is what they find there, through the same object they ask.
+		// The row after this one drives a save into that moment.
 		const stopped = activeHolds();
 		expect(stopped).not.toBe(null);
 		const asked = h.opens(Y).length;
@@ -305,13 +305,37 @@ describe("a zone the server doesn't have, and an activation in between (rows 9.2
 		});
 		expect(h.opens(Y)).toHaveLength(asked);
 		expect(activeHolds()).toBe(stopped);
+		const before = h.pushes.length; // nothing is pushed while zones is off, so the next push is the new activation's
 		expect((await h.t.setEnabled(id, true)).ok).toBe(true);
-		const before = h.pushes.length;
 		await h.until(() => activeHolds() !== stopped, true, { timeout: 30_000, interval: 100 });
 		await h.nextPush(before);
 		await h.applyAs(visibilityOn(h.ids[Y], "private"));
 		expect(h.heldOf(Y)).toBe("outside");
 		await h.untilEnded(Y, [[www(Y), OLD]]);
+	}, 240_000);
+
+	it("9.28 a privacy save whose validate is under way when zones is switched off is refused NOT_READY: nothing is written and nothing asked of the server", async () => {
+		const Y = "s28e.example.com.";
+		await h.makeZone(Y);
+		const id = zonesId();
+		const queue = h.holdQueue();
+		const read = h.gateRead(([type, where]) => type === "rrset" && where?.zone === Y);
+		const save = h.applyAs(visibilityOn(h.ids[Y], "private")).then(
+			() => "applied",
+			(err) => err?.code ?? `refused: ${err?.message}`
+		);
+		await h.waitFor(read.reached, "the save's validate to read the zone's records");
+		expect((await h.waitFor(h.t.setEnabled(id, false), "zones to be switched off")).ok).toBe(true);
+		read.go();
+		expect(await h.waitFor(save, "the save's answer")).toBe("NOT_READY");
+		expect(h.opens(Y)).toHaveLength(0);
+		expect(h.heldOf(Y)).toBe(null);
+		queue();
+		const before = h.pushes.length;
+		expect((await h.t.setEnabled(id, true)).ok).toBe(true);
+		await h.nextPush(before);
+		expect((await h.t.api.zones.get(Y)).visibility ?? "auto").toBe("auto");
+		expect(h.hasAddress(h.ask("outside", www(Y)), OLD), "the zone is still public, as stored").toBe(true);
 	}, 240_000);
 
 	it("9.27 digby's rummage.config.mjs has actions.transactions on", () => {

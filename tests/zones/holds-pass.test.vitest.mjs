@@ -471,7 +471,8 @@ describe("holds that outlive their save's activation or its unclear answer (sect
 		return s;
 	};
 	/** The first pass and push of an activation after the commit: the pass settles the hold, the accepted push ends it. */
-	const passAndPush = async () => {
+	/** A pass and the push after it; the push names `count` settled holds, and none is left in zones. */
+	const passAndPush = async (count = 1) => {
 		await pass(good());
 		const settled = settledHolds();
 		const sent = [];
@@ -487,21 +488,23 @@ describe("holds that outlive their save's activation or its unclear answer (sect
 		await expect.poll(() => sent.length).toBe(1);
 		await new Promise((resolve) => setImmediate(resolve));
 		expect(sent).toEqual([settled]);
-		expect(settled).toHaveLength(1);
+		expect(settled).toHaveLength(count);
 		expect(holdsKept()).toEqual([]);
 	};
 	const down = async () => {
 		throw Object.assign(new Error("the server went away"), { code: "DOWN" });
 	};
 
-	it("a save that validated before stop() and commits after it: its hold stays, its zone is due, and the first pass and push of the next activation end it", async () => {
+	it("a save that validated before stop() and commits after it: its hold stays and its zone is due; the next activation starts empty, and its first push names no number (it frees the hold by being from another activation)", async () => {
 		const s = holdsOf();
 		await s.save();
 		s.made.stop();
 		s.commits[0]();
 		expect(s.due).toEqual(["example.com."]);
 		expect(heldNow()).toHaveLength(1);
-		await passAndPush();
+		clearSnapshots(); // as activate() does
+		expect(holdsKept()).toEqual([]);
+		await passAndPush(0);
 	});
 
 	it("an unclear answer to the hold and a release that fails as well: the hold counts as committed, its zone is due, and a pass and a push end it", async () => {

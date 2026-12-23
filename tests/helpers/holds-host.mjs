@@ -69,8 +69,8 @@ export async function startHost() {
 		actions: { observe: true, transactions: true, effects: true },
 		overrides: { "digby.zones": { settings: { privateRanges: { default: RANGES } } } }
 	});
-	/** What the rows steer at the store: `gates` hold a write, `failWrite` and `failRead` make one reject. */
-	const ctl = { gates: [], failWrite: null, failRead: null, writes: [] };
+	/** What the rows steer at the store: `gates` hold a write, `reads` a keyed read, `failWrite` and `failRead` make one reject. */
+	const ctl = { gates: [], reads: [], failWrite: null, failRead: null, writes: [] };
 	t.fault("store.partition", {
 		answer: (partition) => ({
 			...partition,
@@ -88,6 +88,12 @@ export async function startHost() {
 								return gate.go.promise.then(() => member.apply(target, args));
 							}
 							if (ctl.failWrite?.(args[0])) return Promise.reject(new Error("the store is down"));
+						}
+						const held = key === "findByFields" ? ctl.reads.find((g) => !g.used && g.match(args)) : undefined;
+						if (held) {
+							held.used = true;
+							held.reached.resolve();
+							return held.go.promise.then(() => member.apply(target, args));
 						}
 						if ((key === "query" || key === "findByFields") && ctl.failRead?.(args)) return Promise.reject(new Error("the store is down"));
 						return member.apply(target, args);
@@ -211,6 +217,13 @@ export async function startHost() {
 		h.cleanups.push(() => gate.go.resolve());
 		return { reached: gate.reached.promise, go: () => gate.go.resolve(), drop: () => ctl.gates.splice(ctl.gates.indexOf(gate), 1) };
 	};
+	/** Hold the first keyed read AT THE STORE that `match(args)` names (it is asynchronous there); `reached` settles when it is held, `go()` lets it through. */
+	h.gateRead = (match) => {
+		const gate = { match, used: false, reached: Promise.withResolvers(), go: Promise.withResolvers() };
+		ctl.reads.push(gate);
+		h.cleanups.push(() => gate.go.resolve());
+		return { reached: gate.reached.promise, go: () => gate.go.resolve() };
+	};
 	/** Poll `read` until it answers `want`, with a deadline; usable anywhere, also in a setup (`expect.poll` is for a test body only). */
 	h.until = async (read, want, { timeout = 20_000, interval = 50 } = {}) => {
 		const deadline = Date.now() + timeout;
@@ -227,6 +240,7 @@ export async function startHost() {
 	h.reset = () => {
 		for (const go of h.cleanups.splice(0)) go();
 		ctl.gates.length = 0;
+		ctl.reads.length = 0;
 		ctl.failWrite = null;
 		ctl.failRead = null;
 		ctl.writes.length = 0;
