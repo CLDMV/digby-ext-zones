@@ -114,12 +114,12 @@ const chosen = async (zone, choice) => {
 	const first = await call("view.resolve", input);
 	expect(first.conflicts).toHaveLength(1);
 	const c = first.conflicts[0];
-	return { ...input, conflicts: [{ zone, owner: c.owner, type: c.type, source: c.source, choice, existing: c.existing, moved: c.moved }] };
+	return { ...input, conflicts: [{ zone, owner: c.owner, type: c.type, source: c.source, choice, existing: c.existing, moved: c.moved, merge: c.merge }] };
 };
 /** The input that drops the zone's rows as the dry run shows them now, as the dialog submits it. */
 const dropSeen = async (zone) => {
-	const plan = await call("view.resolve", { view: "lan", resolutions: {}, dryRun: true });
-	return { view: "lan", resolutions: { [zone]: { drop: true, rows: plan.zones.find((z) => z.zone === zone).rows } } };
+	const { rows, forward } = (await call("view.resolve", { view: "lan", resolutions: { [zone]: { drop: true } }, dryRun: true })).zones.find((z) => z.zone === zone);
+	return { view: "lan", resolutions: { [zone]: { drop: true, rows, forward } } };
 };
 const both = (view) => [view, [{ address: view === "lan" ? "10.0.10.2" : "10.0.10.1" }, { address: "10.0.10.3" }]];
 
@@ -195,6 +195,47 @@ describe("view.resolve, data changed after the plan was read — inside one acti
 			});
 		});
 	}
+
+	it("merge: the zone's default TTL changed after the review, so the merged TTL is another one — asked again", async () => {
+		const zone = "ttl.example.";
+		await primary(zone);
+		await put(zone, "www", "office", [{ address: "10.0.10.1" }]);
+		expect((await call("record.set", { zone, name: `www.${zone}`, type: A, view: "lan", ttl: 7200, records: [{ address: "10.0.10.2" }] })).status).toBe("applied");
+		const input = await chosen(zone, "merge");
+		expect((await call("record.set", { name: zone, defaultTtl: 60 })).status).toBe("applied");
+		const out = await outcome(call("view.resolve", input));
+		expect({ is: out.is, merge: out.value?.conflicts?.map((c) => c.merge), after: state(zone) }).toEqual({ is: "conflicts", merge: [{ ttl: 60 }], after: ["lan www 1 10.0.10.2", "office www 1 10.0.10.1"] });
+	});
+
+	it("drop: a forward zone's list changed after the review is asked about — the list stays", async () => {
+		const zone = "fwd.example.net.";
+		const forward = { to: ["10.0.10.53:5353"], views: ["lan", "guest"] };
+		expect((await call("record.set", { name: zone, kind: "forward", forward })).status).toBe("applied");
+		const input = await dropSeen(zone);
+		expect((await call("record.set", { name: zone, forward: { ...forward, views: ["lan"] } })).status).toBe("applied");
+		const out = await outcome(call("view.resolve", input));
+		expect({ is: out.is, forward: out.value?.conflicts?.map((c) => c.forward), after: live("zone").find((z) => z.name === zone).forward.views }).toEqual({ is: "conflicts", forward: [{ before: ["lan"], after: [] }], after: ["lan"] });
+		const [{ rows, forward: now }] = out.value.conflicts;
+		const again = await outcome(call("view.resolve", { ...input, resolutions: { [zone]: { drop: true, rows, forward: now } } }));
+		expect({ is: again.is, after: live("zone").find((z) => z.name === zone).forward.views }).toEqual({ is: "resolved", after: [] });
+	});
+
+	it("two conflicts, one of them edited: only that one is asked again, and the other choice still counts", async () => {
+		const zone = "two.example.";
+		await pair(zone);
+		await put(zone, "mail", "office", [{ address: "10.0.10.4" }]);
+		await put(zone, "mail", "lan", [{ address: "10.0.10.5" }]);
+		const input = toOffice(zone);
+		const carry = (c) => ({ zone, owner: c.owner, type: c.type, source: c.source, choice: "keep", existing: c.existing, moved: c.moved, merge: c.merge });
+		const choices = (await call("view.resolve", input)).conflicts.map(carry);
+		expect(choices).toHaveLength(2);
+		await put(zone, "www", ...both("lan"));
+		const again = await outcome(call("view.resolve", { ...input, conflicts: choices }));
+		expect({ is: again.is, asked: again.value?.conflicts?.map((c) => [c.owner, c.changed]) }).toEqual({ is: "conflicts", asked: [[`www.${zone}`, true]] });
+		const rest = choices.filter((c) => c.owner !== `www.${zone}`);
+		const done = await outcome(call("view.resolve", { ...input, conflicts: [...rest, ...again.value.conflicts.map(carry)] }));
+		expect({ is: done.is, after: state(zone) }).toEqual({ is: "resolved", after: ["office mail 1 10.0.10.4", "office www 1 10.0.10.1"] });
+	});
 
 	it("a row added to the view after the plan was read moves with the rest", async () => {
 		const zone = "added.example.";
