@@ -783,9 +783,16 @@ function isTtl(ttl) {
  * itself can never carry the `*` (it is a different name), so no separate apex check is needed. Escapes do NOT exempt a
  * star: the parser decodes presentation escapes before labels reach this check, so `\*` and `\052` arrive as the byte
  * 0x2a like any other star — inside a label it is refused, and as the sole character of the first label it IS the wildcard.
+ *
+ * A wildcard cannot delegate (CLDMV/digby#71): an NS rrset whose owner's first label is a lone `*` is refused
+ * BAD_WILDCARD, whatever its view tag, ttl or source. RFC 4592 section 4.2 leaves a wildcard delegation undefined, and
+ * the engine would answer SERVFAIL for every name the wildcard matches. The refusal names the `type` field. It runs
+ * after the placement check, so a `*` in the wrong place is still refused first, with its own message and field.
+ * Every other type stays allowed at a wildcard. The rule lives here because every write path (record save, zone check,
+ * file import) reaches it through the compiler's rrset validation.
  * @param {Uint8Array[]} labels
  * @param {string} name - for the message only
- * @param {{ zone: string, view: string|null }} ctx
+ * @param {{ zone: string, view: string|null, type?: unknown }} ctx - `type` is the rrset's type as given
  */
 function checkWildcard(labels, name, ctx) {
 	for (let i = 0; i < labels.length; i++) {
@@ -794,6 +801,9 @@ function checkWildcard(labels, name, ctx) {
 		if (stars === 0) continue;
 		if (i === 0 && labels[i].length === 1) continue;
 		refuse(ZoneErrorCode.BAD_WILDCARD, `"${name}" places a \`*\` outside the owner's first label`, ctx);
+	}
+	if (ctx.type === TYPE.NS && labels.length > 0 && labels[0].length === 1 && labels[0][0] === 0x2a) {
+		refuse(ZoneErrorCode.BAD_WILDCARD, `"${name}" is a wildcard, and a wildcard cannot delegate — put the NS records on the subdomain's own name instead`, { ...ctx, field: "type" });
 	}
 }
 

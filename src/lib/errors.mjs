@@ -49,7 +49,7 @@ export const ZoneErrorCode = Object.freeze({
 	BAD_VIEW: "BAD_VIEW", // an rrset tagged with a view the zone does not have (or tagged at all on a viewless zone)
 	BAD_SOURCE: "BAD_SOURCE", // a source other than manual/machines/transfer/acme, or (view.resolve) a record another extension writes
 	BAD_RECORD: "BAD_RECORD", // an rrset with no records, or a non-array records value
-	BAD_WILDCARD: "BAD_WILDCARD", // a `*` that is not the sole character of the owner's first label
+	BAD_WILDCARD: "BAD_WILDCARD", // a `*` that is not the sole character of the owner's first label, or an NS rrset at a wildcard owner (a wildcard cannot delegate; field `type`)
 	// CNAME rules
 	CNAME_AT_APEX: "CNAME_AT_APEX", // a CNAME at the zone apex
 	CNAME_COEXISTENCE: "CNAME_COEXISTENCE", // a CNAME beside other data for the same name in the same view

@@ -163,7 +163,7 @@ Every refusal throws `ZoneError` — the package's own error type (`src/lib/erro
 | `BAD_VIEW` | (ZR-1/ZR-2, CLDMV/digby#64, the list made required by the M6 amendment) an rrset tagged a name that does not match the view-name grammar, or tagged `all`; a view-list entry (`forward.views`, or a stub's `secondary.views`) that is not a view name, is `all`, is `*` beside other entries, or appears twice; a forward or stub zone whose list is missing |
 | `BAD_SOURCE` | a source outside `manual`/`machines`/`transfer`/`acme`, or (`view.resolve`) a record another extension writes |
 | `BAD_RECORD` | an rrset with no records, a non-array `records`, a `type` that is not a number in 0-65535, or not an object |
-| `BAD_WILDCARD` | a `*` anywhere but the owner's first label (see the wildcard rule) |
+| `BAD_WILDCARD` | a `*` anywhere but the owner's first label, or an NS rrset at a wildcard owner (a wildcard cannot delegate, RFC 4592 section 4.2; the answer's field is `type`) (see the wildcard rule) |
 | `CNAME_AT_APEX` | a CNAME at the zone apex |
 | `CNAME_COEXISTENCE` | a CNAME beside any other data for the same name in the same variant — judged AFTER the override (ZR-6) |
 | `CNAME_MULTIPLE` | more than one CNAME record for the same name in the same variant |
