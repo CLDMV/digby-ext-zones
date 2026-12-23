@@ -353,8 +353,8 @@ describe("part 1b — the clean-up reads the zone list again (CLDMV/digby#84)", 
 		const failed = new Map([[foldKey(GONE), { reason: "failed" }]]);
 		const older = new Map([[foldKey(GONE), { reason: "older" }]]);
 		return {
-			failed,
-			older,
+			failedMap: failed,
+			olderMap: older,
 			epoch: () => 1,
 			finish: () => {},
 			metaOf: () => null,
@@ -378,9 +378,9 @@ describe("part 1b — the clean-up reads the zone list again (CLDMV/digby#84)", 
 			const marks = marksStore();
 			s.failZoneRead = 2;
 			await passOver(s, { marks, ...extra });
-			expect({ left: s.idsOf(GONE), failed: [...marks.failed.keys()], older: [...marks.older.keys()] }).toEqual({ left: ["g1", "g2"], failed: [foldKey(GONE)], older: [foldKey(GONE)] });
+			expect({ left: s.idsOf(GONE), failed: [...marks.failedMap.keys()], older: [...marks.olderMap.keys()] }).toEqual({ left: ["g1", "g2"], failed: [foldKey(GONE)], older: [foldKey(GONE)] });
 			await passOver(s, { marks, ...extra });
-			expect({ left: s.idsOf(GONE), failed: [...marks.failed.keys()], older: [...marks.older.keys()] }).toEqual({ left: [], failed: [], older: [] });
+			expect({ left: s.idsOf(GONE), failed: [...marks.failedMap.keys()], older: [...marks.olderMap.keys()] }).toEqual({ left: [], failed: [], older: [] });
 		});
 	}
 });
