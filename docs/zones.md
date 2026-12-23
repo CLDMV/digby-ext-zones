@@ -108,9 +108,26 @@ After a full pass has finished in this activation, zones sends the compiled zone
 - `zones` holds the zones that have a snapshot and no failed mark, keyed by their folded name. A snapshot's `zone` is the codec's form of the name, with its case kept.
 - `failed` names a stored zone that has nothing to serve: its last compile was refused, or its pass ended in a store error and nothing held fits it. `disabled` names a stored zone whose pass ended in a store error while it is stored switched off, or whose compile was refused while switched off. Each entry carries `hidden`, whether the zone is hidden from clients outside the LAN.
 - `older` names a zone in `zones` whose current content no longer compiles, so its last good version is still served: `since` is the time of the first failed compile, `code` and `message` are that failure's, and `lan` says whether the older version now goes to LAN clients only.
-- `settled` is always empty here.
+- `settled` holds the numbers of the holds that end with this push (see "The privacy switch"). It stays in the set until a push that named them is accepted.
 
 A zone that is deleted is in none of the lists. What the server answers for a zone in `failed` or `disabled` is the server's own rule, not decided in this package.
+
+## The privacy switch (CLDMV/digby#13)
+
+When a save changes what a client outside the LAN may see of a zone, the server stops using the zone's old version for those clients before the record is written, so that no reply made from the moment the save returns uses the old setting. The zone's `validate` leaf (and the rrset `validate` leaf, for a record write) asks `self.server.snapshot.zones.hold` for it, once the rules have accepted the write and before anything is written. The hold is for clients outside the LAN (`everyone: false`), or for everyone when the view list or the `kind` changed or the zone is created (`everyone: true`, since the old list may let in a view the new one doesn't). The name sent is the zone's folded name.
+
+| Write | Hold |
+|---|---|
+| an update that changes `forward.views`, `secondary.views` or `kind` | for everyone, whatever else changed with it |
+| an update that changes `visibility` or `privateAddresses`, also of a zone that is switched off, or `forward.to` or `secondary.primaries` so that an automatic zone turns private | for clients outside the LAN |
+| the creation of a zone | for everyone |
+| a record write that turns an automatic zone (`visibility: "auto"`, `privateAddresses: "local"`) private: its last public address goes while private ones stay, or the first address it ever gets is private | for clients outside the LAN |
+
+A delete holds nothing, and neither does a save that changes none of these values or the pass's own serial write. Which owner's addresses count is the compiler's own derivation (over all variants, after the override, with the address hints of SVCB and HTTPS). Zones keeps a list per zone of which owners have a public address and which only private ones, made by the first write that needs it; one other address in the zone is enough to settle the question, and every "yes" from the list is checked in the store. With no list, with nobody left on it that fits, or after 8 candidates that were not what it said, the zone's records are read once and the zone's visibility with the write applied and without it decides, and what can't be worked out is held.
+
+The hold ends with the push that was compiled from the record as it is after the commit. The commit callback marks the hold as committed and its zone as due now: the next 250 ms job compiles it whatever the debounce and the back-off say, in a pass of its own that covers only the due zones and changes nobody else's back-off. A pass takes the committed holds when it starts and settles them at their zone's own turn only (the zone compiled, marked failed or older, or found no longer stored); a zone with a store error keeps its holds, and so does a zone the pass wasn't asked for. The next push names the settled numbers, and keeps naming them until a push that did so is accepted. A rolled-back save releases its hold. A hold that was neither committed nor released after 15 minutes (the commit itself failed) counts as committed, and so does one whose release threw.
+
+A save that needs a hold and runs without a transaction is refused (`NO_TRANSACTION`, with the field that changed); creating a zone or turning one private by a record goes through with a warning in the log, and the old version stays in use until the next compile. A save is refused with `NOT_READY` ("Digby is still starting. Try again in a few seconds.") when the server refuses the hold, which it does for the first moments of an activation. Replies sent before the hold are out, and clients keep them for their TTL.
 
 ## Private-address protection and zone visibility (CLDMV/digby#64)
 

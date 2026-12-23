@@ -34,6 +34,10 @@ const failedMarks = new Map();
 const olderMarks = new Map();
 /** The counter the push reads: it goes up with every change to a snapshot or a mark. */
 let counter = 0;
+/** number → `{ number, zone, everyone, since, committed, settled }`: the holds placed by this activation (section 4.7). */
+const holds = new Map();
+/** The last hold number given out. It never goes back: a number is new for every attempt, within an activation and beyond. */
+let lastHold = 0;
 /** The epoch of this activation, and whether a full pass has finished in it. */
 let currentEpoch = 0;
 let finished = false;
@@ -133,6 +137,7 @@ export function clearSnapshots() {
 	metas.clear();
 	failedMarks.clear();
 	olderMarks.clear();
+	holds.clear();
 	currentEpoch++;
 	finished = false;
 	counter++;
@@ -225,4 +230,122 @@ export function finish(of) {
  */
 export function complete() {
 	return finished;
+}
+
+/**
+ * The next hold number. A hold's number is new for every attempt (section 4.1), so it is never given out twice.
+ * @returns {number}
+ */
+export function nextHoldNumber() {
+	return ++lastHold;
+}
+
+/**
+ * Note a hold that was asked of the server (section 4.7, step 1): not committed yet, not settled.
+ * @param {{ number: number, zone: string, everyone: boolean, since: number }} hold - `zone` folded, `since` on the monotonic clock
+ * @returns {void}
+ */
+export function placeHold({ number, zone, everyone, since }) {
+	holds.set(number, { number, zone, everyone, since, committed: false, settled: false });
+}
+
+/**
+ * Forget a hold: its release went through, or the server refused it.
+ * @param {number} number
+ * @returns {void}
+ */
+export function forgetHold(number) {
+	holds.delete(number);
+}
+
+/**
+ * Count a hold as committed (section 4.7, step 5, and the two cases that have no callback to say so).
+ * @param {number} number
+ * @returns {string|null} the hold's zone (folded), or null when the hold isn't known
+ */
+export function commitHold(number) {
+	const hold = holds.get(number);
+	if (hold === undefined) return null;
+	hold.committed = true;
+	return hold.zone;
+}
+
+/**
+ * Count the holds that have been neither committed nor released for `limit` milliseconds as committed.
+ * @param {number} now - the monotonic clock, in milliseconds
+ * @param {number} limit
+ * @returns {string[]} the zones (folded) of the holds that now count as committed
+ */
+export function expireHolds(now, limit) {
+	const zones = [];
+	for (const hold of holds.values()) {
+		if (hold.committed || now - hold.since < limit) continue;
+		hold.committed = true;
+		zones.push(hold.zone);
+	}
+	return zones;
+}
+
+/**
+ * The committed holds no pass has settled: what a pass takes when it starts (section 4.7).
+ * @returns {Array<{ number: number, zone: string }>}
+ */
+export function heldNow() {
+	const out = [];
+	for (const hold of holds.values()) if (hold.committed && !hold.settled) out.push({ number: hold.number, zone: hold.zone });
+	return out;
+}
+
+/**
+ * Whether a zone has a committed hold that is not settled yet.
+ * @param {string} zone - folded
+ * @returns {boolean}
+ */
+export function pendingHold(zone) {
+	for (const hold of holds.values()) if (hold.zone === zone && hold.committed && !hold.settled) return true;
+	return false;
+}
+
+/**
+ * Mark holds as settled: a pass compiled their zone (or found it gone) after the commit. The next push names them. A number
+ * that isn't a committed hold changes nothing.
+ * @param {Iterable<number>} numbers
+ * @returns {void}
+ */
+export function settleHolds(numbers) {
+	let changed = false;
+	for (const number of numbers) {
+		const hold = holds.get(number);
+		if (hold === undefined || !hold.committed || hold.settled) continue;
+		hold.settled = true;
+		changed = true;
+	}
+	if (changed) counter++;
+}
+
+/**
+ * The numbers of the settled holds, which the next push names in `settled`.
+ * @returns {number[]}
+ */
+export function settledHolds() {
+	const out = [];
+	for (const hold of holds.values()) if (hold.settled) out.push(hold.number);
+	return out.sort((a, b) => a - b);
+}
+
+/**
+ * Drop the holds an accepted push named: the server ended them with it.
+ * @param {Iterable<number>} numbers
+ * @returns {void}
+ */
+export function acknowledgeHolds(numbers) {
+	for (const number of numbers) if (holds.get(number)?.settled === true) holds.delete(number);
+}
+
+/**
+ * Every hold kept, for tests.
+ * @returns {Array<{ number: number, zone: string, everyone: boolean, since: number, committed: boolean, settled: boolean }>}
+ */
+export function holdsKept() {
+	return [...holds.values()].map((hold) => ({ ...hold }));
 }

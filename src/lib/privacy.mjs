@@ -21,21 +21,25 @@
  * parent) or, for a disabled zone, as `true`.
  */
 
-import { visibilityOf } from "./compiler.mjs";
+import { visibilityDetail } from "./compiler.mjs";
 import { classifyPassError } from "./compile-run.mjs";
 
 /**
  * The zone's effective visibility from what is stored now: `"all"`, `"private"`, or null when the compiler refuses the
- * zone's content and so no one can say. A fault propagates.
+ * zone's content and so no one can say. A fault propagates. With `detail` it answers what `visibilityDetail` does (the
+ * visibility and the addresses it came from), or null in the same case: the privacy switch (section 4.7) reads an
+ * owner's addresses through it.
  * @param {object} zoneValue - the zone value (`zoneValueOf` of the row)
  * @param {object[]} rrsets - the zone's rrset rows
  * @param {string[]} ranges - the raw `privateRanges` setting
- * @returns {"all"|"private"|null}
+ * @param {boolean} [detail] - answer the visibility with its address summary
+ * @returns {"all"|"private"|null|{ visibility: object, addresses: object[] }}
  * @throws anything `classifyPassError` calls a fault
  */
-export function visibilityNow(zoneValue, rrsets, ranges) {
+export function visibilityNow(zoneValue, rrsets, ranges, detail = false) {
 	try {
-		return visibilityOf(zoneValue, rrsets, ranges).effective;
+		const found = visibilityDetail(zoneValue, rrsets, ranges);
+		return detail ? found : found.visibility.effective;
 		// catch-exempt: the compiler refuses the zone's content — its visibility is unknown, and the caller is told so, never a guess; anything classifyPassError calls a fault propagates
 	} catch (err) {
 		if (classifyPassError(err) === "fault") throw err;

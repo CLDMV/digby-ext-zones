@@ -35,8 +35,9 @@ import { setWire } from "../../lib/codec.mjs";
 import { foldKey } from "../../lib/compiler.mjs";
 import { randomUUID } from "node:crypto";
 import { compileAll, enqueue } from "../../lib/compile-run.mjs";
+import { createHolds, setHolds } from "../../lib/holds.mjs";
 import { buildContainer, createPush } from "../../lib/push.mjs";
-import { clearSnapshots } from "../../lib/state.mjs";
+import { clearSnapshots, pendingHold } from "../../lib/state.mjs";
 
 /** The compile cadence (the r4 review's M11): the tick is a real DEBOUNCE with a maximum wait — a dirty zone compiles
  * once the writes have been quiet for `QUIET_MS`, and no later than `MAX_WAIT_MS` after the first unserved mark, even
@@ -77,16 +78,56 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
  * the unit suite (the debounce and retry shape is lib-adjacent and the root leaf is the one place it lives); activate
  * is the only production caller.
  *
- * @param {{ run(zones?: string[]): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number }} deps - `run`
+ * A zone that is DUE NOW (CLDMV/digby#13, section 4.7: the commit of a save that needs a hold, a hold that counts as committed by
+ * itself) is compiled by the next tick whatever the debounce and the back-off say, in a pass of its own that covers only the due
+ * zones and changes nobody else's back-off. A due zone that still has a committed hold no pass has settled, because its pass had a
+ * fault or rejected, is due again 5 s later.
+ *
+ * @param {{ run(zones?: string[]): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number, pending?(zone: string): boolean }} deps - `run`
  *   is the pass (its argument the dirty zones, absent for all); `readRow` reads the changed record (`records.get`, the
- *   tombstone included); `log` the failure line (default console.warn); `now` the clock (tests pin it)
- * @returns {{ tick(): Promise, markDirty(frame: object): void, isDirty(): boolean }} — `tick` always answers a
+ *   tombstone included); `log` the failure line (default console.warn); `now` the clock (tests pin it); `pending` whether a
+ *   zone (folded) has a committed hold no pass has settled (default: the lib state's)
+ * @returns {{ tick(): Promise, markDirty(frame: object): void, due(zone: string): void, isDirty(): boolean }} — `tick` always answers a
  *   promise (a no-op tick a resolved one)
  */
-export function compileTick({ run, readRow, log = (message) => void (console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`), now = () => Date.now() } = {}) {
+export function compileTick({
+	run,
+	readRow,
+	log = (message) => void (console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`),
+	now = () => Date.now(),
+	pending = pendingHold
+} = {}) {
 	const dirty = { all: true, zones: new Set(), retryAfter: 0, firstMark: null, lastMark: 0 };
-	return {
+	/** The zones due now (folded) → the time they may run: 0 at once, or 5 s after a pass that left their hold standing. */
+	const dueAt = new Map();
+	/** The pass of the due zones, or null when none is ready. It touches neither the dirty zones nor the back-off. */
+	const runDue = () => {
+		const t = now();
+		const ready = [...dueAt].filter(([, at]) => at <= t).map(([zone]) => zone);
+		if (ready.length === 0) return null;
+		for (const zone of ready) dueAt.delete(zone);
+		// A zone whose hold the pass did not settle (a fault in it, a rejected pass) is due again after the same 5 s as any other.
+		const again = () => {
+			const at = now() + RETRY_MS;
+			for (const zone of ready) if (pending(zone)) dueAt.set(zone, at);
+		};
+		// The pass is settled, not caught: its rejection is data here, and the zones are asked for again by `again`.
+		return Promise.allSettled([run(ready)]).then(([outcome]) => {
+			again();
+			if (outcome.status === "rejected") log(`the compile pass of the zones due now failed; they are tried again after ${RETRY_MS / 1000} s: ${outcome.reason?.message ?? String(outcome.reason)}`);
+		});
+	};
+	const api = {
+		due(zone) {
+			dueAt.set(zone, 0);
+		},
+		// `tick` is handed to the scheduler as a bare function, so it reaches its own parts through `api`, never `this`.
 		tick() {
+			const duePass = runDue();
+			const rest = api.regular();
+			return duePass === null ? rest : Promise.all([duePass, rest]).then(() => undefined);
+		},
+		regular() {
 			// A no-op tick (nothing dirty, the backoff holding the retry off, or the debounce holding the compile
 			// until the writes go quiet) still answers a resolved promise, so every caller chains the same way.
 			if (!dirty.all && dirty.zones.size === 0) return Promise.resolve();
@@ -190,6 +231,7 @@ export function compileTick({ run, readRow, log = (message) => void (console.war
 		},
 		isDirty: () => dirty.all || dirty.zones.size > 0
 	};
+	return api;
 }
 
 /** This activation's teardown: the data:changed subscription, its two scheduler jobs and its push. */
@@ -285,6 +327,19 @@ export function activate(context) {
 			"digby-ext-zones requires the @cldmv/digby-ext-server extension — self.server.snapshot.zones.set is not a function: the server is not mounted or does not publish it to zones"
 		);
 	}
+	// THE HOLD TARGETS (section 4.7): the server's two other leaves and the host's two action callbacks, captured here for the same reason.
+	const serverHold = self.server.snapshot.zones.hold;
+	const serverRelease = self.server.snapshot.zones.release;
+	const afterCommit = self.host.actions?.afterCommit;
+	const onRollback = self.host.actions?.onRollback;
+	if (typeof serverHold !== "function" || typeof serverRelease !== "function") {
+		throw new Error(
+			"digby-ext-zones requires the @cldmv/digby-ext-server extension — self.server.snapshot.zones.hold and release are not functions: the server is not mounted or does not publish them to zones"
+		);
+	}
+	if (typeof afterCommit !== "function" || typeof onRollback !== "function") {
+		throw new Error("digby-ext-zones needs the host's self.host.actions.afterCommit and onRollback — the host does not publish them");
+	}
 	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones,
 	// whose rows the pass reads by the stored folded `zone` field through the keyed read (the r4 review's M11) —
 	// never a full read of the rrset table per tick.
@@ -321,11 +376,24 @@ export function activate(context) {
 	_push?.stop();
 	const push = createPush({ push: serverSet, container: () => buildContainer({ activation, version: ++version }), enqueue });
 	_push = push;
+	// The privacy switch: the validate leaves ask for their holds through it, and the commit of a save makes its zone due now.
+	const holds = createHolds({
+		activation,
+		hold: serverHold,
+		release: serverRelease,
+		afterCommit,
+		onRollback,
+		due: (zone) => tickState.due(zone),
+		readSetting: (name) => settingsGet(name)
+	});
+	setHolds(holds);
 	// The 250 ms job runs the tick and returns ITS promise (the scheduler never overlaps a job with itself, and the composed
 	// suites await the pass through it); `push.run()` returns at once and never adds a second job.
 	_changedJob = schedulerEvery(
 		QUIET_MS,
 		() => {
+			// Holds that were neither committed nor released after 15 minutes count as committed first, so their zones are due in this tick.
+			holds.expire();
 			const pass = tickState.tick();
 			push.run();
 			return pass;
@@ -363,4 +431,6 @@ export function deactivate() {
 	// A push that is queued when zones is switched off must not go out afterwards.
 	_push?.stop();
 	_push = null;
+	// The leaves ask for no holds once zones is off: the server ends them with the next activation's first push.
+	setHolds(null);
 }

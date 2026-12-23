@@ -21,7 +21,7 @@
  */
 
 import { defaultLog } from "./compile-run.mjs";
-import { changes as changesOf, complete as completeNow, failures, older, snapshotNames, snapshotOf } from "./state.mjs";
+import { acknowledgeHolds, changes as changesOf, complete as completeNow, failures, older, settledHolds, snapshotNames, snapshotOf } from "./state.mjs";
 
 /** How long a refused or failed push waits before the next one (the same 5 s the views push waits). */
 const RETRY_MS = 5000;
@@ -55,7 +55,7 @@ export function buildContainer({ activation, version }) {
 		failed: Object.freeze(failed),
 		disabled: Object.freeze(disabled),
 		older: Object.freeze(behind),
-		settled: Object.freeze([])
+		settled: Object.freeze(settledHolds())
 	});
 }
 
@@ -67,6 +67,7 @@ export function buildContainer({ activation, version }) {
  * @param {() => number} [deps.changes] - how often a snapshot or mark changed (default: the lib state's)
  * @param {() => boolean} [deps.complete] - whether a full pass has finished in this activation (default: the lib state's)
  * @param {(job: () => Promise<void>) => Promise<unknown>} deps.enqueue - the queue the compile passes run in
+ * @param {(numbers: number[]) => void} [deps.acknowledge] - drops the holds an accepted push named in `settled` (default: the lib state's)
  * @param {() => number} [deps.now] - a monotonic clock, in milliseconds (default `performance.now`: a wall clock set back would stop the pushes)
  * @param {(message: string) => void} [deps.log] - the sink for the line a refused push leaves
  * @returns {{ run(): void, stop(): void }}
@@ -77,6 +78,7 @@ export function createPush({
 	changes = changesOf,
 	complete = completeNow,
 	enqueue,
+	acknowledge = acknowledgeHolds,
 	now = () => performance.now(),
 	log = defaultLog
 }) {
@@ -89,7 +91,10 @@ export function createPush({
 	async function send() {
 		const seen = changes();
 		try {
-			await push(container());
+			const sent = container();
+			await push(sent);
+			// The server ended the holds the push named with it: they are done here too. A refused push leaves them named for the next one.
+			acknowledge(sent.settled ?? []);
 			last = seen;
 			backoffUntil = 0;
 			// catch-exempt: the push was refused or failed — logged; the set stays unpushed and is sent again after the backoff

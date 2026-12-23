@@ -47,7 +47,9 @@ import {
 	setFailed,
 	keepFailed,
 	older,
-	setOlder
+	setOlder,
+	heldNow,
+	settleHolds
 } from "./state.mjs";
 import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
 
@@ -93,8 +95,8 @@ export function classifyPassError(err) {
 /** The lib state's snapshot store, as {@link compileAll}'s `snapshots` shape. */
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
-/** The lib state's marks, as {@link compileAll}'s `marks` shape: the epoch, and the failed and older marks (section 4.6). */
-const libMarks = { epoch, finish, metaOf, failures, setFailed, keepFailed, older, setOlder };
+/** The lib state's marks, as {@link compileAll}'s `marks` shape: the epoch, the failed and older marks (section 4.6) and the holds (4.7). */
+const libMarks = { epoch, finish, metaOf, failures, setFailed, keepFailed, older, setOlder, heldNow, settle: settleHolds };
 
 /**
  * The default sink for the pass's operational lines (an `ok:false` write, orphaned rrsets): the host's console, best
@@ -151,8 +153,8 @@ export function enqueue(job) {
  * @param {{ get(name: string): object|null, set(name: string, snapshot: object, meta?: object): void, names?: () => string[],
  *   forget?: (name: string) => void }} [opts.snapshots] - the snapshot store (default: the lib state); `names` and
  *   `forget` turn on the deleted-zone snapshot sweep (the r2 review's S7)
- * @param {{ epoch(): number, finish(epoch: number): void, metaOf(name: string): object|null, failures(): Map<string, object>, setFailed(name: string, mark: object|null): void, keepFailed(names: Iterable<string>): void, older(): Map<string, object>, setOlder(name: string, reason: object|null): void }|null} [opts.marks] - the
- *   failed and older marks and the epoch (section 4.6). Default: the lib state's, when `snapshots` is the lib state's too;
+ * @param {{ epoch(): number, finish(epoch: number): void, metaOf(name: string): object|null, failures(): Map<string, object>, setFailed(name: string, mark: object|null): void, keepFailed(names: Iterable<string>): void, older(): Map<string, object>, setOlder(name: string, reason: object|null): void, heldNow?(): Array<{ number: number, zone: string }>, settle?(numbers: number[]): void }|null} [opts.marks] - the
+ *   failed and older marks, the epoch (section 4.6) and the committed holds (4.7: `heldNow` is what a pass takes when it starts, `settle` ends the ones it served). Default: the lib state's, when `snapshots` is the lib state's too;
  *   otherwise none, and the pass keeps no marks
  * @param {(zoneValue: object, rrsets: object[], ranges: string[]) => "all"|"private"|null} [opts.visibility] - a zone's
  *   effective visibility now (default {@link visibilityNow}); the suite swaps it to make the work fault
@@ -198,6 +200,17 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
 	const live = () => marks !== null && marks.epoch() === startEpoch;
 	const mayWrite = () => marks === null || live();
+	// THE HOLDS THIS PASS MAY END (section 4.7): the committed ones, taken here, after the wait in the queue and before anything is read.
+	// A hold committed later (a save that lands while this pass runs) is not in the list, so this pass cannot end it, whatever it read.
+	const taken = new Map();
+	if (marks !== null && live() && typeof marks.heldNow === "function") {
+		for (const { number, zone } of marks.heldNow()) taken.set(zone, [...(taken.get(zone) ?? []), number]);
+	}
+	// Settle the holds of a zone at its own turn: it was compiled, marked failed or older, or found no longer stored.
+	const settleAt = (key) => {
+		const numbers = taken.get(key);
+		if (numbers !== undefined && live() && typeof marks.settle === "function") marks.settle(numbers);
+	};
 	const zoneRows = await query("zone");
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
@@ -271,12 +284,14 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		// by a second phase that settles the zone's marks, so a fault there is the zone's own and the catch below sees it.
 		let failure = null;
 		let entry = null;
-		const situation = { zone, value, rrsets: mine, ranges, snapshots, marks, visibility, live, now: options.now };
+		const situation = { zone, value, rrsets: mine, ranges, snapshots, marks, visibility, live, now: options.now, ends: taken.has(foldKey(zone.name)) };
 		for (const phase of ["compile", "marks"]) {
 			if (phase === "marks" && (failure === null || !live())) break;
 			try {
 				if (phase === "marks") {
 					settleMarks(situation, failure);
+					// A zone marked failed or older has had its turn; one with a fault keeps its holds (section 4.7).
+					if (!failure.fault) settleAt(foldKey(zone.name));
 					break;
 				}
 				const snap = compileZone(value, mine, previous, { ...options, privateTable });
@@ -330,6 +345,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				if (live()) {
 					marks.setFailed(zone.name, null);
 					marks.setOlder(zone.name, null);
+					settleAt(foldKey(zone.name));
 				}
 				results.push({ zone: zone.name, ok: true, serial: snap.serial, changed });
 				// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)
@@ -397,7 +413,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// by now is stored, whatever the first list said: its records stay, its snapshot stays, its marks stay (the zone was
 	// marked dirty by its own save, so a later pass compiles it). The second read is made only when something would be
 	// removed or dropped, so a pass with nothing to clean up costs no extra read.
-	const suspects = new Set([...orphans.map((rr) => foldKey(rr.zone)), ...swept, ...(only ? [...only].filter((key) => !stored.has(key)) : [])]);
+	// A zone with a committed hold that isn't in the list is up for the second read too: "no longer stored" is only known after it (section 4.7).
+	const heldGone = [...taken.keys()].filter((key) => !stored.has(key) && (!only || only.has(key)));
+	const suspects = new Set([...orphans.map((rr) => foldKey(rr.zone)), ...swept, ...(only ? [...only].filter((key) => !stored.has(key)) : []), ...heldGone]);
 	// When the second read cannot be made, nothing is removed, dropped or cleared for the zones that were up for it, and they
 	// are reported as an operational fault, like a store error in the sweep below: the tick keeps them dirty and retries
 	// them with the backoff, so the clean-up is tried again by the next pass. The rest of the pass goes on and ends as
@@ -464,6 +482,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	for (const key of swept) {
 		if (mayWrite() && typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
 	}
+	// A zone that is no longer stored has had its turn: the holds on it end with the push that no longer has it.
+	for (const key of heldGone) if (!stored.has(key)) settleAt(key);
 	// The marks of zones that are no longer stored go (section 4.6, clause R15): a filtered pass clears the names it was
 	// given, a full pass keeps the marks of every STORED zone and drops the rest. Only a full pass of this epoch finishes it.
 	if (live()) {
@@ -577,7 +597,7 @@ function settleMarks(situation, failure) {
 	if (inService) {
 		// A zone in service got a bad edit: its last good snapshot keeps serving, from the first failed compile on.
 		const before = marks.older().get(key);
-		const lan = lanOf({ zoneValue: value, rrsets, ranges, snapshot: held, meta, lan: before?.lan === true, now: visibility });
+		const lan = lanOf({ zoneValue: value, rrsets, ranges, snapshot: held, meta, lan: before?.lan === true || situation.ends === true, now: visibility });
 		marks.setFailed(zone.name, null);
 		marks.setOlder(zone.name, {
 			since: before?.since ?? new Date(situation.now ?? Date.now()).toISOString(),

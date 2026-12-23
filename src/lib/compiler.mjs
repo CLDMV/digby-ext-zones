@@ -334,13 +334,27 @@ function forwarderHost(target) {
  * @returns {{ setting: string, effective: "all"|"private", reason: string, detail: string|null }}
  */
 export function visibilityOf(zoneValue, rrsets, privateRanges) {
+	return visibilityDetail(zoneValue, rrsets, privateRanges).visibility;
+}
+
+/**
+ * {@link visibilityOf} with the address summary it was derived from, for the privacy switch (CLDMV/digby#13, section 4.7):
+ * the addresses every variant serves after the override, each with its owner. A forward or stub zone and a disabled zone
+ * derive without one, so their list is empty.
+ * @param {object} zoneValue - the zone value (see `zoneValueOf`)
+ * @param {object[]} rrsets - the zone's rrset rows (stored strings or parsed values)
+ * @param {string[]} [privateRanges] - the raw `privateRanges` setting
+ * @returns {{ visibility: { setting: string, effective: "all"|"private", reason: string, detail: string|null }, addresses: Array<{ owner: string, type: number, address: string, bytes: Uint8Array }> }}
+ */
+export function visibilityDetail(zoneValue, rrsets, privateRanges) {
 	const table = parsePrivateRanges(privateRanges ?? []).table;
-	if (zoneValue.kind === "forward" || zoneValue.kind === "stub") return forwardVisibility(zoneValue, table);
+	if (zoneValue.kind === "forward" || zoneValue.kind === "stub") return { visibility: forwardVisibility(zoneValue, table), addresses: [] };
 	if (zoneValue.disabled === true) {
-		return compileZone(zoneValue, rrsets ?? [], null, { preview: true, privateRanges: privateRanges ?? [] }).visibility;
+		return { visibility: compileZone(zoneValue, rrsets ?? [], null, { preview: true, privateRanges: privateRanges ?? [] }).visibility, addresses: [] };
 	}
 	const { variants } = compileZone(zoneValue, rrsets ?? [], null, { preview: true });
-	return deriveVisibility(zoneValue, addressRecords(variants), table);
+	const addresses = addressRecords(variants);
+	return { visibility: deriveVisibility(zoneValue, addresses, table), addresses };
 }
 
 /**

@@ -33,6 +33,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey } from "../../../lib/compiler.mjs";
+import { activeHolds } from "../../../lib/holds.mjs";
 import { rrsetOwnerOf, toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
 
 /**
@@ -48,6 +49,14 @@ export async function validate(mutation, current, by) {
 	let zoneOf;
 	let rrsetsOf;
 	let priorRowsOf;
+	// What the privacy switch (section 4.7) needs of the reads below: the zone's key and row, the write's owner and the owner it leaves.
+	let find = null;
+	let zoneKey = null;
+	let ownerKey = null;
+	let priorKey = null;
+	let zoneRow = null;
+	let ownerRows = [];
+	let priorRows = [];
 	if (typeof zoneName === "string" && zoneName.length > 0 && typeof ownerName === "string" && ownerName.length > 0) {
 		// The write's names parse first — the ONE failure this leaf swallows: a zone or owner name the codec refuses
 		// (a wire error whose code is a name-parse failure, the `isNameParseFailure` allowlist) reads nothing, and
@@ -59,8 +68,6 @@ export async function validate(mutation, current, by) {
 		// that throws where it is made — propagates, and the write fails with it. A plain Error inside a record write
 		// is a code fault the journal parks, which is exactly right: running the rules with no store behind them
 		// would skip the zone-existence check and both previews, and a write the previews never saw must not land.
-		let zoneKey = null;
-		let ownerKey = null;
 		try {
 			zoneKey = foldKey(zoneName);
 			ownerKey = rrsetOwnerOf({ zone: zoneName, name: ownerName });
@@ -76,7 +83,6 @@ export async function validate(mutation, current, by) {
 			// failure (the `isNameParseFailure` allowlist) is an unreadable record — no departing read, the lib rules
 			// decide with what they have. A TypeError from a broken wire leaf PROPAGATES: swallowing it here would
 			// skip the departing preview and let the write through unpreviewed.
-			let priorKey = null;
 			if (current && mutation?.op !== "delete" && typeof current.zone === "string" && typeof current.name === "string") {
 				try {
 					const key = rrsetOwnerOf({ zone: current.zone, name: current.name });
@@ -86,19 +92,32 @@ export async function validate(mutation, current, by) {
 					priorKey = null; // an unreadable record: no departing read, the lib rules decide with what they have
 				}
 			}
-			const reads = [self.host.records.find("zone", { key: zoneKey }), self.host.records.find("rrset", { owner: ownerKey })];
-			if (priorKey !== null) reads.push(self.host.records.find("rrset", { owner: priorKey }));
-			const [zoneRows, ownerRows, priorRows] = await Promise.all(reads);
+			find = self.host.records.find;
+			const reads = [find("zone", { key: zoneKey }), find("rrset", { owner: ownerKey })];
+			if (priorKey !== null) reads.push(find("rrset", { owner: priorKey }));
+			const [zoneRows, ownerRead, priorRead] = await Promise.all(reads);
 			zoneOf = () => zoneRows[0] ?? null;
+			zoneRow = zoneRows[0] ?? null;
+			ownerRows = ownerRead;
+			priorRows = priorRead ?? [];
 			// The owner read returns the owner's stored rows; the lib's owner-group filter is a no-op over them (and
 			// keeps the preview honest for the unit stores, which hand it the whole zone).
 			rrsetsOf = () => ownerRows;
-			if (priorKey !== null) priorRowsOf = () => priorRows ?? [];
+			if (priorKey !== null) priorRowsOf = () => priorRows;
 		}
 	}
+	let result;
 	try {
-		return validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, ...(priorRowsOf ? { priorRowsOf } : {}) });
+		result = validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, ...(priorRowsOf ? { priorRowsOf } : {}) });
 	} catch (err) {
 		throw toAnswer(err);
 	}
+	// THE PRIVACY SWITCH (CLDMV/digby#13, section 4.7): a write the rules accepted that turns an automatic zone private asks the server to stop
+	// using the zone's old version for clients outside the LAN, before anything is written. With nothing captured (a unit test of this leaf,
+	// zones switched off) or no stored zone to turn, it reads nothing more.
+	const holds = activeHolds();
+	if (holds !== null && zoneRow !== null) {
+		await holds.recordWrite({ zone: zoneRow, zoneKey, current, fields: result?.fields, ownerKey, ownerRows, priorKey, priorRows, find });
+	}
+	return result;
 }
