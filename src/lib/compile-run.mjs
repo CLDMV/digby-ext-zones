@@ -118,7 +118,8 @@ let _queue = Promise.resolve();
  * @param {(message: string) => void} [opts.log] - the operational-line sink (default: console.warn)
  * @param {(name: string) => Promise<unknown>} [opts.readSetting] - the captured own-settings read (the root leaf
  *   hands `context.storage.settings.get` captured at activate — the jobs are not wrapped in `lockCaller`, so
- *   `self.host.settings.get` must not be used there, §10.8): the pass reads `privateRanges` at its start, a
+ *   `self.host.settings.get` must not be used there, §10.8; the `recompile` leaf runs in a call, so it hands
+ *   `self.host.settings.get`): the pass reads `privateRanges` at its start, a
  *   rejected read faulting the pass
  * @param {string[]} [opts.zones] - the zones to compile, by name or folded key (the tick's dirty-zones pass, the r3
  *   review's M7.6): only these zone records are compiled, and the removed-zone sweep covers only these keys. Default

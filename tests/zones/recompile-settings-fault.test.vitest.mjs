@@ -66,7 +66,7 @@ describe("recompile() with a rejected settings read", () => {
 		const asked = [];
 		state.settings = async (name) => {
 			asked.push(name);
-			return ["192.0.2.0/24"];
+			return ["10.0.10.0/24"];
 		};
 		const out = await recompile();
 		expect(asked).toEqual(["privateRanges"]);
