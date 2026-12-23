@@ -18,7 +18,7 @@
  * visibility as it stands now, whether a zone that has no usable version is hidden, and whether an older version goes
  * to the LAN only. The server is told less when anything is unclear: a hidden zone is absent for clients outside the
  * LAN, and an unknown one is reported as `false` (hiding a zone that is really public would hand its names to the
- * parent) or, for a disabled zone, as `true` (clients outside lose nothing but a 60-second limit).
+ * parent) or, for a disabled zone, as `true`.
  */
 
 import { visibilityOf } from "./compiler.mjs";

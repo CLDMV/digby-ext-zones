@@ -372,6 +372,15 @@ describe("a bad edit that the zone no longer fits (row 9.29)", () => {
 		expect(pushed()).toMatchObject({ zones: [], failed: ["example.net."] });
 	});
 
+	it("a primary zone that becomes a secondary not transferred yet is failed, although neither kind has a view list", async () => {
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
+		await full(s);
+		expect(pushed().zones).toEqual(["example.com."]);
+		s.zones[0] = { ...s.zones[0], kind: "secondary", soa: null, secondary: { primaries: ["10.0.10.53"] } };
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: [], failed: ["example.com."], older: [] });
+	});
+
 	it("a deleted forward zone created again as a primary that doesn't compile is failed, not served", async () => {
 		const s = store({ zones: [forward("z1", "example.net.")] });
 		await full(s);
@@ -509,7 +518,7 @@ describe("a fault in a zone's turn (rows 9.39, 9.40, clauses R13-R15)", () => {
 		expect(pushed()).toMatchObject({ zones: [], failed: ["example.com."] });
 	});
 
-	it("R14 a zone in service that is switched off while the store has an error is in disabled; enabled again with the error, in failed", async () => {
+	it("R14 a zone in service that is switched off while the store has an error is in disabled; switched on again during the error, it is served when nothing changed and failed when a record did", async () => {
 		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
 		await full(s);
 		expect(pushed().zones).toEqual(["example.com."]);
@@ -518,7 +527,17 @@ describe("a fault in a zone's turn (rows 9.39, 9.40, clauses R13-R15)", () => {
 		await full(s);
 		expect(pushed()).toMatchObject({ zones: [], failed: [], disabled: ["example.com."], older: [] });
 		expect(snapshotNames()).toEqual([]); // the enabled snapshot is dropped, not only left out
+		// The record still carries the serial and fingerprint of this content: no write is needed, so nothing can fail.
 		s.zones[0].disabled = false;
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: ["example.com."], failed: [], disabled: [], older: [] });
+		expect(pushed().container.zones["example.com."].disabled).toBe(false);
+		// Off once more, then on together with a changed record: that needs a write, and the write fails.
+		s.zones[0].disabled = true;
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: [], disabled: ["example.com."] });
+		s.zones[0].disabled = false;
+		s.rrsets.push(a("r2", "example.com.", "www", "10.0.10.5"));
 		await full(s);
 		expect(pushed()).toMatchObject({ zones: [], failed: ["example.com."], disabled: [] });
 	});
@@ -546,6 +565,10 @@ describe("a fault in a zone's turn (rows 9.39, 9.40, clauses R13-R15)", () => {
 		await full(s);
 		expect(pushed()).toMatchObject({ zones: ["example.com."], failed: [], disabled: [] });
 		expect(pushed().container.zones["example.com."].disabled).toBe(true);
+		s.zones[0].disabled = false; // switched on again after the error
+		await full(s);
+		expect(pushed()).toMatchObject({ zones: ["example.com."], failed: [], disabled: [], older: [] });
+		expect(pushed().container.zones["example.com."].disabled).toBe(false);
 	});
 
 	it("R14 the admin still gets the warning about the failed write, and the pass reports the fault", async () => {

@@ -532,8 +532,8 @@ function settleMarks(situation, failure) {
 		if (needsFailedMark(situation)) faultMarks(situation, hidden());
 		return;
 	}
-	// Failed and disabled: the zone is absent as decision 1 (a) says, and the server still knows its name. A held
-	// snapshot is dropped, or an old one would serve a zone that is switched off.
+	// Failed and disabled: the server is told that the zone is stored and switched off. A held snapshot is dropped, or
+	// an old one would serve a zone that is switched off.
 	if (value.disabled) {
 		marks.setFailed(zone.name, { hidden: hidden(), disabled: true });
 		marks.setOlder(zone.name, null);
