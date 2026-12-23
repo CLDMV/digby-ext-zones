@@ -135,26 +135,35 @@ export async function startHost() {
 
 	const h = { t, ctl, pushes, finds, ids: {}, cleanups: [] };
 	/**
-	 * The zones on the list of the next pass, from its keyed rrset reads. It only watches: the hook on `host.records.find` is synchronous, so a read
-	 * can't be held there. A pass issues all its keyed reads in one synchronous go, so the list is closed one microtask after the first; what comes
-	 * later belongs to another pass, also when the job's action restarts after a conflict and its handler runs again at once.
+	 * The zones on the list of the next pass, from its keyed rrset reads, or `"every zone"` when the pass reads all rrsets at once. It only watches:
+	 * the hooks on `host.records` are synchronous, so a read can't be held there. A pass issues all its keyed reads in one synchronous go, so the
+	 * list is closed one microtask after the first; what comes later belongs to another pass (also when the job's action restarts after a conflict
+	 * and its handler runs again at once) or to the validation of the pass's own serial write, which reads that one zone's rrsets by key too.
 	 */
 	h.nextList = () => {
 		const { promise, resolve } = Promise.withResolvers();
 		const list = [];
 		let closed = false;
-		t.fault("host.records.find", {
-			when: (args) => {
-				if (closed || args[0] !== "rrset") return false;
-				if (list.length === 0)
-					queueMicrotask(() => {
-						closed = true;
-						resolve(list);
-					});
-				list.push(args[1]?.zone ?? null);
-				return false;
-			},
-			answer: (value) => value
+		const watch = (path, seen) =>
+			t.fault(path, {
+				when: (args) => {
+					if (!closed && args[0] === "rrset") seen(args);
+					return false;
+				},
+				answer: (value) => value
+			});
+		watch("host.records.find", (args) => {
+			if (list.length === 0)
+				queueMicrotask(() => {
+					closed = true;
+					resolve(list);
+				});
+			list.push(args[1]?.zone ?? null);
+		});
+		watch("host.records.query", () => {
+			if (list.length > 0) return;
+			closed = true;
+			resolve("every zone");
 		});
 		return promise;
 	};
@@ -365,7 +374,7 @@ export async function startHost() {
 			0,
 			{ timeout: 30_000, interval: 100 }
 		);
-	/** A zone with one public host `www` and one private host `lan`, compiled and pushed. */
+	/** A zone with one public host `www` and one private host `lan`, compiled and pushed: it returns when the LAN gets every address, not at the first version. */
 	h.makeZone = async (zone, { extra = [] } = {}) => {
 		const made = await h.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
 		h.ids[zone] = made.record.id;
@@ -382,7 +391,9 @@ export async function startHost() {
 			async () => {
 				await h.fire();
 				await h.barrier();
-				return h.index()?.zones.get(zone)?.closed === null && h.opens(zone).length === 0;
+				if (h.index()?.zones.get(zone)?.closed !== null || h.opens(zone).length > 0) return false;
+				const hosts = [["www", "203.0.113.9"], ["lan", "10.0.10.5"], ...extra];
+				return hosts.every(([name, address]) => h.hasAddress(h.ask("lan", `${name}.${zone}`), address));
 			},
 			true,
 			{ timeout: 30_000, interval: 100 }
