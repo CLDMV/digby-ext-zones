@@ -176,7 +176,7 @@ A tag or view-list entry (`forward.views`, or a stub's `secondary.views`) is a v
 
 ### The wildcard rule
 
-A `*` may appear ONLY as the sole character of the owner's first label — the ordinary `*.example.` form, one or more labels below the apex. Refused: a `*` in any other label (`foo.*.example.`), a `*` inside a label (`ab*d.example.`), and any second `*` anywhere. The apex itself can never carry a wildcard (its name is fixed by the zone), so no separate apex check exists. A backslash-escaped octet is never a wildcard, whatever it escapes. Wildcard nodes are stored under their literal name; expanding `*` against query names is the server's lookup, not the compiler's.
+A `*` may appear ONLY as the sole character of the owner's first label — the ordinary `*.example.` form, one or more labels below the apex. Refused: a `*` in any other label (`foo.*.example.`), a `*` inside a label (`ab*d.example.`), and any second `*` anywhere. The apex itself can never carry a wildcard (its name is fixed by the zone), so no separate apex check exists. A backslash-escaped octet is never a wildcard, whatever it escapes. Wildcard nodes are stored under their literal name; expanding `*` against query names is the server's lookup, not the compiler's. A wildcard cannot delegate: an NS rrset whose owner's first label is a lone `*` is refused `BAD_WILDCARD` with the answer field `type`, whatever its view tag, ttl or source (RFC 4592 section 4.2 leaves a wildcard delegation undefined, and the engine would answer SERVFAIL for every name it matches). Put the NS records on the subdomain's own name instead. Every other type stays allowed at a wildcard.
 
 ### The CNAME rules
 
