@@ -258,10 +258,10 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 		s.conflicts = new Set(["z1"]);
 		const lines = [];
 		const log = (line) => lines.push(line);
-		await pass(s, { log, visibility: () => "private" });
+		await pass(s, { log });
 		expect(lines.filter((line) => /visibility/.test(line))).toEqual([]);
 		s.conflicts.clear();
-		await pass(s, { log, visibility: () => "private" });
+		await pass(s, { log });
 		expect(lines.filter((line) => /visibility/.test(line))).toHaveLength(1);
 	});
 
