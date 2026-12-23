@@ -114,16 +114,34 @@ export async function startHost() {
 		}
 	});
 
-	/** The keyed rrset reads the compile passes make (`records.find`), so a row can say which zones a pass listed. */
+	/**
+	 * The keyed rrset reads the compile passes make (`host.records.find`), recorded at the moment of the call (a `when` that answers false, so
+	 * the read goes on untouched), so a row can say which zones a pass listed: all of a pass's keyed reads are issued in one go.
+	 */
 	const finds = [];
-	t.fault("records.find", {
-		answer: (value, args) => {
+	t.fault("host.records.find", {
+		when: (args) => {
 			finds.push({ type: args[0], zone: args[1]?.zone ?? null });
-			return value;
-		}
+			return false;
+		},
+		answer: (value) => value
 	});
 
 	const h = { t, ctl, pushes, finds, ids: {}, cleanups: [] };
+	/** Hold the first keyed read `match(args)` names; `reached` settles when the pass is at it, `go()` lets it through. */
+	h.holdFind = (match) => {
+		const gate = { reached: Promise.withResolvers(), go: Promise.withResolvers() };
+		t.fault("host.records.find", {
+			when: (args) => match(args),
+			times: 1,
+			answer: (value) => {
+				gate.reached.resolve();
+				return gate.go.promise.then(() => value);
+			}
+		});
+		h.cleanups.push(() => gate.go.resolve());
+		return { reached: gate.reached.promise, go: () => gate.go.resolve() };
+	};
 	h.index = () => serverState.current("zones");
 	h.heldOf = (zone) => h.index()?.zones.get(zone)?.held ?? null;
 	h.opens = (zone) => serverHolds.inspect().holds.filter((hold) => hold.zone === zone);
@@ -184,6 +202,8 @@ export async function startHost() {
 		ctl.gates.length = 0;
 		ctl.failWrite = null;
 		ctl.failRead = null;
+		ctl.writes.length = 0;
+		finds.length = 0;
 	};
 	h.isServing = (mutation) => mutation?.recordType === "zone" && mutation?.fields?.serial !== undefined;
 	/**
@@ -198,12 +218,13 @@ export async function startHost() {
 		return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 	};
 	/**
-	 * Fire the job until its pass is queued behind something that holds the queue (its promise is still waiting), and answer `{ done }` AT THAT
-	 * MOMENT: the pass is waiting, `done` settles when it has run. Await the call before the next step of a row, `done` after the queue is let go. When no fire leaves a pass waiting for 15 s it fails with what it saw, for a diagnosis: `fires` and `quick` (how many of them
-	 * ended within one turn of the event loop, that is, found nothing to compile), `queueHeld` (a full pass `recompile` is queued behind the
-	 * gate too: false means the queue is NOT held, so the gate is not where the row thinks it is), `holds` (the committed holds no pass has
-	 * settled) and `pushes`. Many `quick` and `queueHeld: true` mean the tick had nothing dirty (the mark of the save never arrived, or the
-	 * back-off holds it); `quick` 0 with fires done late mean passes ran through (the gate is not held).
+	 * Fire the job until its pass is queued behind something that holds the queue, and answer `{ done }` AT THAT MOMENT: the pass is waiting,
+	 * `done` settles when it has run. Await the call before the next step of a row, `done` after the queue is let go. A run that is still
+	 * waiting after a turn of the event loop and again 300 ms later is in the queue (nothing else the job does takes that long). When no fire
+	 * leaves a pass waiting for 15 s it fails with what it saw, for a diagnosis: `fires` and `quick` (how many of them ended within one turn
+	 * of the event loop, that is, found nothing to compile), `queueHeld` (a full pass `recompile` is queued behind the gate too: false means
+	 * the queue is NOT held), `holds` (the committed holds no pass has settled) and `pushes`. Many `quick` and `queueHeld: true` mean the tick
+	 * had nothing dirty (the mark of the save never arrived, or the back-off holds it); `quick` 0 with fires done late mean passes ran through.
 	 */
 	h.queuePass = async () => {
 		const deadline = Date.now() + 15_000;
@@ -222,8 +243,12 @@ export async function startHost() {
 			fires++;
 			const run = h.fire();
 			let done = false;
-			void run.then(() => (done = true));
+			void run.then(
+				() => (done = true),
+				() => (done = true)
+			);
 			await new Promise((resolve) => setImmediate(resolve));
+			if (!done) await new Promise((resolve) => setTimeout(resolve, 300));
 			if (!done) {
 				void run.catch(() => {}); // the caller reports a failure where it awaits `done`
 				return { done: run };

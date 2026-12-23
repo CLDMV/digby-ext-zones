@@ -306,15 +306,19 @@ describe("a pass between validate and the commit, or not covering the zone (rows
 		h.outsideNever(www(B), OLD);
 		const before = h.pushes.length;
 		const from = h.finds.length;
+		// The pass is held at its first keyed read once the queue is let go: it has started after B's save, and it has issued all its reads.
+		const atRead = h.holdFind((args) => args[0] === "rrset");
 		queue();
-		await h.waitFor(pass.done, "the waiting pass of zone A to finish after the queue was let go");
-		// The pass that ran was A's alone: it read A's rrsets, never B's. (B's own pass is the next tick's, started after this one ended.)
+		await h.waitFor(atRead.reached, "the waiting pass to start and make its first keyed read");
+		await new Promise((resolve) => setImmediate(resolve));
+		// The pass is A's alone: it listed A's rrsets, never B's. (B's own pass is the next tick's, after this one has ended.)
 		const listed = h.finds
 			.slice(from)
 			.filter((f) => f.type === "rrset")
 			.map((f) => f.zone);
-		expect(listed, "the keyed rrset reads of the waiting pass").toContain(A);
-		expect(listed).not.toContain(B);
+		expect(listed, "the keyed rrset reads of the waiting pass").toEqual([A]);
+		atRead.go();
+		await h.waitFor(pass.done, "the waiting pass of zone A to finish");
 		h.outsideNever(www(B), OLD);
 		// The push that brings A's new version.
 		await h.untilServes("outside", www(A), "203.0.113.30");
@@ -574,6 +578,7 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		await h.makeZone(O);
 		// The gate is set before the saves, so whichever pass compiles the zone's new content first is the held one: the job's own pass or the
 		// one the host's timer takes. It matches the zone's serial write, which the content change below gives the pass.
+		const writesBefore = h.ctl.writes.length;
 		const pass = h.gateWrite((m) => h.isServing(m) && m.id === h.ids[Z]);
 		let saved = false;
 		let early = false;
@@ -596,7 +601,7 @@ describe("the conflict restart, a save the store refuses, a held push, an import
 		pass.go();
 		await h.waitFor(Promise.all(runs), "the job's runs (the pass and its repeat) to finish");
 		// The write reached the store twice: the attempt and its repeat. Without a conflict there would be one.
-		const writes = h.ctl.writes.filter((m) => h.isServing(m) && m.id === h.ids[Z]).length;
+		const writes = h.ctl.writes.slice(writesBefore).filter((m) => h.isServing(m) && m.id === h.ids[Z]).length;
 		expect(writes, "serial writes of the zone seen at the store").toBeGreaterThanOrEqual(2);
 		// The runs are over (a run asked for while the job runs ticks once more after it): the repeated handler has compiled the zone and
 		// taken its hold off the list, with no 5 s back-off and no wait for the 250 ms quiet window of the other zone's mark.
