@@ -505,5 +505,6 @@ export function deactivate() {
 	// version back out for the names a privacy save held. Until zones is switched on again, clients outside the LAN get SERVFAIL for those
 	// names (everyone gets it for a hold made for everyone), and the rest of the last pushed set is served as it was. The first full push of
 	// the next activation ends them (design 4.7, step 8); there is nothing more to do here.
+	// If the next activate throws before it sets a new object, this stopped one stays and keeps refusing: it fails closed.
 	stopHolds();
 }

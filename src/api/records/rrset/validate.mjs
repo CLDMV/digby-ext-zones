@@ -114,7 +114,7 @@ export async function validate(mutation, current, by) {
 	}
 	// THE PRIVACY SWITCH (CLDMV/digby#13, section 4.7): a write the rules accepted that turns an automatic zone private asks the server to stop
 	// using the zone's old version for clients outside the LAN, before anything is written. With nothing captured (a unit test of this leaf,
-	// zones switched off) or no stored zone to turn, it reads nothing more.
+	// no activation yet) or no stored zone to turn, it reads nothing more; with zones switched off the object stays and refuses (`stop`).
 	const holds = activeHolds();
 	if (holds !== null && zoneRow !== null) {
 		await holds.recordWrite({ zone: zoneRow, zoneKey, current, fields: result?.fields, ownerKey, ownerRows, priorKey, priorRows, find });

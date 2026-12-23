@@ -74,7 +74,7 @@ export async function validate(mutation, current, by) {
 	}
 	// THE PRIVACY SWITCH (CLDMV/digby#13, section 4.7): a write the rules accepted that creates the zone or changes what clients outside
 	// the LAN may see of it asks the server to stop using the old version, before anything is written. The server's refusal refuses the
-	// save, and nothing of the zone is changed. With nothing captured (a unit test of this leaf, zones switched off) it reads nothing more.
+	// save, and nothing of the zone is changed. With nothing captured (a unit test of this leaf, no activation yet) it reads nothing more; with zones switched off the object stays and refuses (`stop`).
 	const holds = activeHolds();
 	if (holds !== null) await holds.zoneWrite({ mutation, current, fields: result?.fields });
 	return result;
