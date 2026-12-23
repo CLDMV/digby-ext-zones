@@ -110,6 +110,8 @@ export async function startHost() {
 	h.heldOf = (zone) => h.index()?.zones.get(zone)?.held ?? null;
 	h.opens = (zone) => serverHolds.inspect().holds.filter((hold) => hold.zone === zone);
 	h.barrier = () => t.api.zones.recompile();
+	/** The editor's save: `zones.record.set` run as an ACTION (a transaction), which is what a save that needs a hold requires. */
+	h.set = (mutation) => t.actions.act("zones.record.set", [mutation], ADMIN);
 	h.applyAs = (mutation) => t.as(ADMIN).invoke("records.apply", { opId: uuid(), ...mutation });
 	/** `where` is `lan` or `outside`. */
 	h.ask = (where, name, type = helpers.T.A) => {
@@ -205,15 +207,15 @@ export async function startHost() {
 		);
 	/** A zone with one public host `www` and one private host `lan`, compiled and pushed. */
 	h.makeZone = async (zone, { extra = [] } = {}) => {
-		const made = await t.api.zones.record.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
+		const made = await h.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
 		h.ids[zone] = made.record.id;
-		await t.api.zones.record.set({ zone, name: zone, type: 2, records: [{ target: "ns1.example.com." }] });
-		const www = await t.api.zones.record.set({ zone, name: `www.${zone}`, type: 1, records: [{ address: "203.0.113.9" }] });
+		await h.set({ zone, name: zone, type: 2, records: [{ target: "ns1.example.com." }] });
+		const www = await h.set({ zone, name: `www.${zone}`, type: 1, records: [{ address: "203.0.113.9" }] });
 		h.ids[`www.${zone}`] = www.record.id;
-		const lan = await t.api.zones.record.set({ zone, name: `lan.${zone}`, type: 1, records: [{ address: "10.0.10.5" }] });
+		const lan = await h.set({ zone, name: `lan.${zone}`, type: 1, records: [{ address: "10.0.10.5" }] });
 		h.ids[`lan.${zone}`] = lan.record.id;
 		for (const [name, address] of extra) {
-			const row = await t.api.zones.record.set({ zone, name: `${name}.${zone}`, type: 1, records: [{ address }] });
+			const row = await h.set({ zone, name: `${name}.${zone}`, type: 1, records: [{ address }] });
 			h.ids[`${name}.${zone}`] = row.record.id;
 		}
 		await h.until(

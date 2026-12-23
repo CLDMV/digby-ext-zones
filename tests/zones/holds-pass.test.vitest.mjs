@@ -200,6 +200,26 @@ describe("the compile pass ends a hold at its zone's own turn (section 4.7, step
 		expect(heldNow()).toHaveLength(1);
 	});
 
+	it("a zone that is not stored and not on the pass's list keeps its hold: the pass does not speak for it", async () => {
+		const s = store([zone("z2", "example.net.")], [ns("n2", "example.net.")]);
+		hold(1, Z);
+		await pass(s, { zones: ["example.net."] });
+		expect(heldNow()).toEqual([{ number: 1, zone: foldKey(Z) }]);
+		await pass(s);
+		expect(heldNow()).toEqual([]);
+	});
+
+	it("a zone never compiled, with no rrsets, and no longer stored: the hold stays while the second zone read fails", async () => {
+		const s = store([], []);
+		s.failSecondZoneRead = true;
+		hold(1, Z);
+		await pass(s).then(
+			() => undefined,
+			() => undefined
+		);
+		expect(heldNow()).toHaveLength(1);
+	});
+
 	it("a new activation starts with no holds: the server ends the old ones with its first push", () => {
 		hold(1, Z);
 		clearSnapshots();
@@ -351,12 +371,13 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		advance(1);
 		await tick.tick();
 		expect(calls).toHaveLength(2);
-		open = false;
+		open = false; // settled from now on: the entry queued after the second run still runs once, and nothing is queued after it
 		advance(5000);
 		await tick.tick();
+		expect(calls).toHaveLength(3);
 		advance(5000);
 		await tick.tick();
-		expect(calls).toHaveLength(2);
+		expect(calls).toHaveLength(3);
 	});
 
 	it("a pass that throws where it is called does not lose the due zone: it is asked for again after 5 s", async () => {
@@ -382,6 +403,41 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		boom = false;
 		advance(5000);
 		await tick.tick();
+		expect(calls).toEqual([["example.com."], ["example.com."]]);
+	});
+
+	it("a zone made due while its own pass runs is due again at once, not 5 s later", async () => {
+		const { now } = clock();
+		const calls = [];
+		let hold;
+		let reached;
+		const inside = new Promise((resolve) => (reached = resolve));
+		let gated = false;
+		const tick = compileTick({
+			run: async (zones) => {
+				calls.push(zones);
+				if (gated) {
+					reached();
+					await new Promise((resolve) => (hold = resolve));
+				}
+				return [];
+			},
+			readRow: async () => null,
+			now,
+			pending: () => true,
+			log: () => {}
+		});
+		await tick.tick();
+		calls.length = 0;
+		gated = true;
+		tick.due("example.com.");
+		const running = tick.tick();
+		await inside;
+		tick.due("example.com."); // a second commit lands while the pass runs
+		gated = false;
+		hold();
+		await running;
+		await tick.tick(); // no time has passed: the zone is due now
 		expect(calls).toEqual([["example.com."], ["example.com."]]);
 	});
 
