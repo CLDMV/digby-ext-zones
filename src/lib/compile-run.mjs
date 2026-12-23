@@ -388,14 +388,45 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// was asked for; the full pass (boot, `recompile`) sweeps everything.
 	const stored = new Set(zoneRows.map((z) => foldKey(z.name)));
 	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
-	const swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
-	const orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	let swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
+	let orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	// THE ZONE LIST IS READ AGAIN before anything is removed (CLDMV/digby#84). The first list was read before the records,
+	// so a zone saved with its records after that read has records in this pass and no zone in the list: they would be
+	// taken for left-overs of a removed zone and tombstoned. Only a read that starts AFTER the records read can know
+	// the zones of every record in the list, so this read sits here and not next to the first one. A zone that is stored
+	// by now is stored, whatever the first list said: its records stay, its snapshot stays, its marks stay (the zone was
+	// marked dirty by its own save, so a later pass compiles it). The second read is made only when something would be
+	// removed or dropped, so a pass with nothing to clean up costs no extra read.
+	const suspects = new Set([...orphans.map((rr) => foldKey(rr.zone)), ...swept, ...(only ? [...only].filter((key) => !stored.has(key)) : [])]);
+	// When the second read cannot be made, nothing is removed, dropped or cleared for the zones that were up for it, and they
+	// are reported as an operational fault, like a store error in the sweep below: the tick keeps them dirty and retries
+	// them with the backoff, so the clean-up is tried again by the next pass. The rest of the pass goes on and ends as
+	// any pass does. (The read is settled, not caught: the rejection is the answer, and a failure is data here.)
+	if (suspects.size > 0) {
+		const [again] = await Promise.allSettled([(async () => query("zone"))()]);
+		if (again.status === "fulfilled") {
+			for (const z of again.value) stored.add(foldKey(z.name));
+			orphans = orphans.filter((rr) => !stored.has(foldKey(rr.zone)));
+			swept = swept.filter((key) => !stored.has(key));
+		} else {
+			const err = again.reason;
+			orphans = [];
+			swept = [];
+			// Whether these zones are stored now is not known, so their marks are left as they are (not cleared below).
+			for (const key of suspects) stored.add(key);
+			log(`the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`);
+			for (const key of suspects) results.push({ zone: key, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
+		}
+	}
 	let tombstoned = 0;
 	let sweepRefused = 0;
 	let sweepFaulted = 0;
 	for (const rr of orphans) {
 		try {
-			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id });
+			// The tombstone is conditional on the record as this pass read it (CLDMV/digby#84), the way the serial write above
+			// is: a record changed since the read answers `conflict` and is not deleted — a fault, so the removed zone stays
+			// dirty and the next pass looks at it again.
+			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id, ifRevision: rr.rowVersion, base: { ...rr } });
 			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
 				// The same classification the catch below runs (the r4 review's M2, the nit: consistent, not a bare
 				// log line) — an unexpected status is thrown into it, and (unreachable today: the store answers
