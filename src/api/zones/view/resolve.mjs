@@ -118,7 +118,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 				assertLanded(res, mutation);
 			}
 		}
-	// catch-exempt: always throws — the store answered `conflict` (the data changed after the preflight read) or hit the unique key on a retag (`invalid-request` with `field: "key"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back
+	// catch-exempt: always throws — the store answered `conflict` (the data changed after the plan's read) or hit the unique key on a retag (`invalid-request` with `field: "key"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back
 	} catch (err) {
 		if (err?.code === "conflict" || (err?.code === "invalid-request" && err?.field === "key")) {
 			throw answer(ZoneErrorCode.RESOLVE_STALE, "the zones changed while the plan was being applied — re-run the dry run and review again", { cause: err?.message });
@@ -143,9 +143,9 @@ function assertBatch(res, chunk) {
 	}
 	for (const result of res.results) {
 		// The landed statuses: applied (the write landed), tombstoned (a delete wrote its tombstone), noop (already
-		// gone — idempotent). A `review` result is set aside, not landed: the item must be re-run, so the whole
-		// plan is stale. A `rebased` result is refused outright (see above).
-		if (!["applied", "tombstoned", "noop"].includes(result?.status)) {
+		// gone — idempotent). A result carrying a `review` isn't what was planned: the write was set aside, or a
+		// delete landed on a row that changed after the read. The whole plan is stale. A `rebased` result is refused outright (see above).
+		if (!["applied", "tombstoned", "noop"].includes(result?.status) || result.review) {
 			throw answer(ZoneErrorCode.RESOLVE_STALE, `a batch item did not land (${result?.status ?? "no status"}) — re-run the dry run and review again`, { cause: result });
 		}
 	}
@@ -160,7 +160,7 @@ function assertBatch(res, chunk) {
  * @param {object} item - the write that was applied
  */
 function assertLanded(res, item) {
-	if (!res || !["applied", "tombstoned", "noop"].includes(res.status)) {
+	if (!res || !["applied", "tombstoned", "noop"].includes(res.status) || res.review) {
 		throw answer(ZoneErrorCode.RESOLVE_STALE, `a write did not land (${res?.status ?? "no result"}) — re-run the dry run and review again`, { cause: res ?? item });
 	}
 }

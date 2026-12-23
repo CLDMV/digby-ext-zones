@@ -201,4 +201,19 @@ describe("view.resolve, transactions on", () => {
 		expect(out.is).toBe("RESOLVE_STALE");
 		expect(state(zone)).toEqual(before);
 	});
+
+	it("a delete that lands on a row changed after the read is refused, and every record stays", async () => {
+		const zone = "late.example.";
+		await primary(zone);
+		for (const host of ["a", "b"]) await put(zone, host, "lan", [2]);
+		const input = { view: "lan", resolutions: { [zone]: await dropSeen(zone) } };
+		const before = state(zone);
+		globalThis.__edgesOut = (plan) => {
+			const entry = plan.zones.find((z) => z.zone === zone);
+			entry.writes[1] = { ...entry.writes[1], ifRevision: entry.writes[1].ifRevision + 3 };
+			return plan;
+		};
+		const out = await outcome(call("view.resolve", input));
+		expect({ is: out.is, after: state(zone) }).toEqual({ is: "RESOLVE_STALE", after: before });
+	});
 });

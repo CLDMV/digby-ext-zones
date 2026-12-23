@@ -66,6 +66,18 @@ describe("two choices for one conflict", () => {
 	});
 });
 
+describe("a choice the conflict doesn't offer", () => {
+	it("a merge of two CNAMEs is refused, whatever merge value it carries", () => {
+		const rows = store();
+		for (const r of rows.rrsets.filter((x) => ["moved", "staying"].includes(x.id))) Object.assign(r, { type: CNAME, records: [`${r.id}.example.`] });
+		for (const merge of [null, { ttl: 300 }]) {
+			const entry = zoneOf(plan(rows, TO_OFFICE, [{ ...choose(rows, "merge"), merge }]));
+			expect(entry.refusals).toMatchObject([{ code: "BAD_RESOLUTION" }]);
+			expect(entry.conflicts.map((c) => c.changed)).toEqual([false]);
+		}
+	});
+});
+
 describe("a drop built from the first preview", () => {
 	it("a forward zone's drop, made before any action was picked, goes through the first time", () => {
 		const rows = store();

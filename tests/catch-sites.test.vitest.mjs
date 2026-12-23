@@ -55,7 +55,7 @@ const EXEMPT = [
 	{ file: "check.mjs", fn: "collect", label: "the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently" },
 	{ file: "private.mjs", fn: "wireValue", label: "the range-entry skip warns and a record skip cannot happen on the served path — a wire error (a bad table address, a stored record the codec refuses) is skipped, any other failure is a fault and propagates" },
 	{ file: "resolve.mjs", fn: "buildPlan", label: "the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates" },
-	{ file: "resolve.mjs", fn: "resolve", label: "always throws — the store answered `conflict` (the data changed after the preflight read) or hit the unique key on a retag (`invalid-request` with `field: \"key\"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back" }
+	{ file: "resolve.mjs", fn: "resolve", label: "always throws — the store answered `conflict` (the data changed after the plan's read) or hit the unique key on a retag (`invalid-request` with `field: \"key\"`), and the refusal is rethrown as RESOLVE_STALE; anything else rethrows unchanged, and with transactions on the whole action rolls back" }
 ];
 
 /**

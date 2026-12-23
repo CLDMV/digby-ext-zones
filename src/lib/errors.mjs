@@ -75,7 +75,7 @@ export const ZoneErrorCode = Object.freeze({
 	RESOLVE_TOO_LARGE: "RESOLVE_TOO_LARGE", // the plan moves or deletes more rrsets than one removal can finish in time with this many stored — never above 2,000 (RS-5)
 	RESOLUTION_MISSING: "RESOLUTION_MISSING", // a zone references the view but the caller gave it no entry (RS-1, the real run's first refusal)
 	NEEDS_TRANSACTION: "NEEDS_TRANSACTION", // a real run outside one transactional action: a failure partway could not be undone, so nothing is read or written
-	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict` or a unique-key clash, or a batch item was set aside for review — the data changed after the read (RS-8)
+	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict` or a unique-key clash, or a write came back with a review — the data changed after the read (RS-8)
 	VIEW_CONFLICT: "VIEW_CONFLICT", // strict mode: unresolved conflicts answer the refusal with their count; the list comes from a dry run (RS-7)
 	// Wiring
 	WIRE_NOT_READY: "WIRE_NOT_READY" // a call reached the wire before activate() captured the surface (setWire not yet called)

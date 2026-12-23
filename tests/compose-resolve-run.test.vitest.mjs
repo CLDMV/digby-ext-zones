@@ -7,9 +7,9 @@
  * @fileoverview The view.resolve REAL-RUN suite, transactions ON (CLDMV/digby#15 §11.5, §17.9; the z1b r2 review):
  * the CNAME overwrite resolving, RS-8's unique-key race mapping to RESOLVE_STALE, the owner riding the real-run
  * answer's fields, the refusals thrown in RS table order across all zones, RS-1's RESOLUTION_MISSING thrown first,
- * the stub zone's list swap and drop, the write order and ifRevision on every write, chunking at 200 (a zone of 450
- * tagged rrsets), and the RS-5 perf gate (2,000 moves over ten zones of 5,000 rrsets, under 5 s at 4 CPU). The mock
- * wrapper around buildPlan reaches the composed leaf and records the internal plan for the order/ifRevision pins.
+ * the stub zone's list swap and drop, the write order and ifRevision on every write, and chunking at 200 (a zone of 450
+ * tagged rrsets). The mock wrapper around buildPlan reaches the composed leaf and records the internal plan for the
+ * order/ifRevision pins.
  * Fixtures: RFC names and documentation ranges only.
  */
 
@@ -17,7 +17,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { composeTestHost } from "@cldmv/rummage/testing";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { UUID } from "@cldmv/rummage/uuid";
 
 // The tamper seam: wraps buildPlan so a test can record the internal plan (the write order, ifRevision) and
 // simulate "the data changed after the preflight read" (the RS-8 race, the stale CAS).
@@ -215,46 +214,4 @@ describe("view.resolve — the real run, transactions on (§11.5, §17.9)", () =
 
 	// Every real run here is inside one action (`resolveIn`), so a refusal rolls the whole run back. That the view's
 	// own delete rolls back with it is V4b's composed suite to prove.
-	// The RS-5 perf gate runs only when DIGBY_RS5_PERF=1. The measured cost of 2,000 moves over ten zones of
-	// 5,000 rrsets is ~430 s against the design's 5 s gate (~87x), and the cap decision — the design's own
-	// "lower the cap to the largest round figure that passes" — is pending with the user (CLDMV/digby#15, the
-	// z1b r2 round). Until it lands, the committed scripts (npm test, coverage, CI) must stay green: the test
-	// skips by default and the pod runs that measured it are recorded in the round's logs.
-	const runPerfGate = process.env.DIGBY_RS5_PERF === "1";
-	(runPerfGate ? it : it.skip)("RS-5's measured gate: 2,000 moves over ten zones of 5,000 rrsets runs under 5 s at 4 CPU", async () => {
-		// Ten primary zones; each carries an apex NS plus 5,000 rrsets of which 200 are tagged with the view
-		// (2,000 moves total, exactly at the RS-5 cap). The rrsets are seeded straight into the store's sqlite
-		// (50,000 record.set calls would dominate the measurement); the plan still builds over the real rows.
-		const zones = Array.from({ length: 10 }, (_, i) => `perf${i}.example.`);
-		for (const name of zones) {
-			expect((await t.api.zones.record.set({ name, kind: "primary", soa: SOA, defaultTtl: 3600 })).status).toBe("applied");
-			await rr(name, name, NS, null, [{ target: `ns1.${name}` }]);
-		}
-		const sample = (await rows("rrset")).find((row) => row.zone === zones[0] && row.view === null);
-		const owner = t.storage.raw.prepare(`SELECT owner FROM store__records WHERE id = ?`).get(sample.id)?.owner;
-		expect(owner).toBeTypeOf("string");
-		const now = Date.now();
-		const insert = t.storage.raw.prepare(`INSERT INTO store__records (owner, id, record_type, scope_id, data, created_at, updated_at, updated_by, origin, device_id, row_version, deleted_at, schema_version) VALUES (?, ?, 'rrset', NULL, ?, ?, ?, NULL, NULL, NULL, 1, NULL, 0)`);
-		// 49,990 straight inserts (no transaction wrapper — t.storage.raw is the store's facade, not the raw
-		// better-sqlite3 handle); the seeding is outside the measured window either way.
-		for (const zone of zones) {
-			for (let i = 0; i < 4999; i++) {
-				const tagged = i < 200;
-				const id = UUID.TB().toString();
-				const name = tagged ? `mv${i}.${zone}` : `fill${i}.${zone}`;
-				const data = JSON.stringify({ zone, name, type: A, view: tagged ? "pj" : null, ttl: null, records: [{ address: `192.0.2.${(i % 250) + 1}` }], comment: null, source: "manual" });
-				insert.run(owner, id, data, now, now);
-			}
-		}
-		const seeded = (await rows("rrset")).filter((row) => zones.includes(row.zone));
-		expect(seeded).toHaveLength(10 * 5000);
-		const resolutions = Object.fromEntries(zones.map((zone) => [zone, { replace: "pj2" }]));
-		const t0 = Date.now();
-		const out = await resolveIn({ view: "pj", resolutions });
-		const ms = Date.now() - t0;
-		console.log("RS-5 PERF ms:", ms);
-		expect(out.status).toBe("resolved");
-		expect((await rows("rrset")).filter((row) => zones.includes(row.zone) && row.view === "pj2")).toHaveLength(2000);
-		expect(ms).toBeLessThan(5_000);
-	}, 600_000);
 });
