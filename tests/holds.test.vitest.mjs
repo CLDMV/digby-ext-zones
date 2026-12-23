@@ -295,7 +295,7 @@ describe("a record write that turns an automatic zone private (rows 9.32 to 9.35
 		expect(s.reads("zone")).toBeLessThanOrEqual(2);
 	});
 
-	it("9.34 a batch that rolls back leaves no hold of its own behind: the next write is looked at again", async () => {
+	it("9.34 writes one after another against one store: a write that leaves a public address holds nothing, the last one holds", async () => {
 		const w = addr("www.example.com.", "203.0.113.9");
 		const keep = addr("keep.example.com.", "203.0.113.10");
 		const s = setup({ rows: [w, keep, addr("lan.example.com.", "10.0.10.2")] });

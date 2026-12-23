@@ -109,7 +109,7 @@ export function compileTick({
 		// A zone whose hold the pass did not settle (a fault in it, a rejected pass) is due again after the same 5 s as any other.
 		const again = () => {
 			const at = now() + RETRY_MS;
-			for (const zone of ready) if (pending(zone)) dueAt.set(zone, at);
+			for (const zone of ready) if (pending(zone) && !dueAt.has(zone)) dueAt.set(zone, at);
 		};
 		// The pass is settled, not caught: its rejection is data here, and the zones are asked for again by `again`.
 		return Promise.allSettled([run(ready)]).then(([outcome]) => {
@@ -127,7 +127,8 @@ export function compileTick({
 			const rest = api.regular();
 			return duePass === null ? rest : Promise.all([duePass, rest]).then(() => undefined);
 		},
-		regular() {
+		// Named `tick` so the catch-exempt pins of the debounced pass keep the function they were approved under.
+		regular: function tick() {
 			// A no-op tick (nothing dirty, the backoff holding the retry off, or the debounce holding the compile
 			// until the writes go quiet) still answers a resolved promise, so every caller chains the same way.
 			if (!dirty.all && dirty.zones.size === 0) return Promise.resolve();
