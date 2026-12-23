@@ -644,6 +644,7 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 	const withRunner = ({
 		conflicts,
 		on = "due",
+		pending = () => false,
 		then: after = (zones) => (zones ?? []).map((zone) => ({ zone, ok: true })),
 		reject = false
 	}) => {
