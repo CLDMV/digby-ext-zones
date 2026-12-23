@@ -478,7 +478,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			swept = [];
 			// Whether these zones are stored now is not known, so their marks are left as they are (not cleared below).
 			for (const key of suspects) stored.add(key);
-			if (!(due && isConflict(err))) log(`the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`);
+			if (!(due && isConflict(err)))
+				log(`the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`);
 			for (const key of suspects) results.push({ zone: key, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
 		}
 	}
