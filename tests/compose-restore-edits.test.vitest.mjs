@@ -103,7 +103,7 @@ describe("digby#74: edits after a backup restore", () => {
 		expect(zoneOf(zone).defaultTtl).toBe(900);
 	});
 
-	it("an update from an old copy of the row is refused, before and after a restore", async () => {
+	it("the store still refuses an update from an old copy of the row (ifRevision and base), before and after a restore", async () => {
 		const zone = "stale.example."; await primary(zone); await put(zone, 1);
 		const old = rowOf(zone); await put(zone, 2);
 		const stale = (row) => outcome(t.api.zones.probe.apply({ recordType: "rrset", op: "update", id: row.id, fields: { ...row, records: [{ address: "10.0.10.99" }] }, ifRevision: row.rowVersion, base: row }));
