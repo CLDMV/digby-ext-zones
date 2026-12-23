@@ -30,9 +30,8 @@
  *   - the diff (replace only, R6) matches the file's rrsets against the stored rows by the derived unique key —
  *     removes first (a stored manual view-null rrset absent from the file), then updates (an update names only `ttl`,
  *     `records` and `comment`, and carries `ifRevision` and `base`, the row as read), then creates (`UUID.TB()` ids, as
- *     record.set does). Both
- *     sides are the canonical presentation strings the store holds (digby#61), so the compare is the sorted strings'
- *     plain equality. A stored SOURCED view-null rrset the file equals is skipped and counted `sourced` in the plan —
+ *     record.set does). Both sides are the canonical presentation strings the store holds (digby#61), so the compare
+ *     is the sorted strings' plain equality. A stored SOURCED view-null rrset the file equals is skipped and counted `sourced` in the plan —
  *     never a manual override (R5);
  *   - the soa is stored exactly as parsed, serial included (R4); a replace compares it WITHOUT its serial; the
  *     file's serial is reported as `fileSerial` and never written to the zone record (that serial is server-written);

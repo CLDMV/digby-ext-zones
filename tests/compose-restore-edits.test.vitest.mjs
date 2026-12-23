@@ -108,9 +108,10 @@ describe("digby#74: edits after a backup restore", () => {
 		const old = rowOf(zone); await put(zone, 2);
 		const stale = (row) => outcome(t.api.zones.probe.apply({ recordType: "rrset", op: "update", id: row.id, fields: { ...row, records: [{ address: "10.0.10.99" }] }, ifRevision: row.rowVersion, base: row }));
 		expect(await stale(old)).toEqual({ code: "conflict" });
-		const snap = await snapshot(); await put(zone, 3); await put(zone, 4); await restore(snap);
+		const snap = await snapshot(); await put(zone, 3); const taken = rowOf(zone); await put(zone, 4); await restore(snap);
 		await put(zone, 5);
-		expect(await stale(old)).toEqual({ code: "conflict" });
+		expect(rowOf(zone).rowVersion).toBe(taken.rowVersion); // the same number, other content
+		expect(await stale(taken)).toEqual({ code: "conflict" });
 		expect(rowOf(zone).records).toEqual(["10.0.10.5"]);
 	});
 });
