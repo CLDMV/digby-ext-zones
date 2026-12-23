@@ -36,6 +36,7 @@ import { createRequire } from "node:module";
 import { cpSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 const req = createRequire(import.meta.url);
 const rummageDir = path.dirname(req.resolve("@cldmv/rummage/package.json"));
@@ -47,11 +48,24 @@ const CHANGED = "digby-ext-zones.compile.changed";
 const GONE = "gone.example.com.";
 const NEW = "new.example.com.";
 
-/**
- * The pass, as the app fires it: the scheduler's tick, which runs as its own action. The proof script's break runs it
- * outside an action instead (`ZONES84_OUTSIDE=1`: `recompile`), to show that the rows below need the action.
- */
-const runPass = (t) => (process.env.ZONES84_OUTSIDE === "1" ? t.api.zones.recompile() : t.scheduler.run(CHANGED));
+/** The scheduler's tick: one pass, as its own transactional action (what the app runs). */
+const tick = (t) => t.scheduler.run(CHANGED);
+/** The break (`ZONES84_OUTSIDE=1`): the same pass outside an action, through `recompile`, to show the rows need the action. */
+const OUTSIDE = process.env.ZONES84_OUTSIDE === "1";
+/** Marks the calls of the pass a row started itself, so a hold catches only those and never the host's own timer. */
+const mine = new AsyncLocalStorage();
+const DEADLINE = 15_000;
+const nap = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Poll `done()` until it is true or the deadline passes; `step()` runs between the checks (it fires the tick). */
+async function until(done, step, what) {
+	const end = Date.now() + DEADLINE;
+	while (!(await done())) {
+		if (Date.now() > end) throw new Error(`${what}: not reached within ${DEADLINE} ms`);
+		await step();
+		await nap(25);
+	}
+}
 
 /** A copy of this package's tree (real files, so the caller's identity is this package) plus probe leaves for the backup surface. */
 function writeFixture(base) {
@@ -108,10 +122,13 @@ async function withHost(body) {
 		await h.act("record.set", { zone, name: `www.${zone}`, type: 1, records: [{ address: "10.0.10.1" }] });
 	};
 	h.drop = (zone) => h.act("record.remove", { id: h.zone(zone).id, type: "zone" });
-	/** Wait out the tick's quiet window and fire it: the boot state and every earlier change are served. */
-	h.settle = async () => {
-		await new Promise((resolve) => setTimeout(resolve, 350));
-		await runPass(t);
+	/** Fire the tick until the zone's serial is stored (the pass compiled it): a conflict of the host's own bookkeeping only delays it. */
+	h.settle = async (zone) => {
+		await until(
+			() => Number.isInteger(h.zone(zone)?.serial),
+			() => tick(t).catch(() => {}),
+			`the serial of ${zone}`
+		);
 	};
 	try {
 		return await body(h);
@@ -123,11 +140,14 @@ async function withHost(body) {
 }
 
 /**
- * Fire the pass through the tick and hold it right before its first rrset tombstone; `during` runs while it is held (the
- * store's other writers are free: the pass has written nothing, so it holds no gate); then the pass goes on.
+ * Hold the first rrset tombstone of the pass, THEN run `due()` (the last write, which makes the pass due), then fire the
+ * pass until the hold is reached. Putting the hold in place first means the host's own timer cannot clean up before it. In
+ * an action, the tick is fired again and again (the quiet window of the job has to pass; the host's timer may start the
+ * pass as well, it is the same job and the same kind of action). In the break the pass is `recompile`, started right after
+ * `due()` and the only call the hold catches. `during()` runs while the pass is held (the store's writers are free, the
+ * pass has written nothing and holds no gate); then the pass goes on and ends.
  */
-async function heldTick(h, during) {
-	await new Promise((resolve) => setTimeout(resolve, 350)); // the tick's quiet window
+async function heldTick(h, due, during) {
 	lines.length = 0;
 	const state = { used: false, reached: Promise.withResolvers(), go: Promise.withResolvers() };
 	const hold = (repository) =>
@@ -138,6 +158,7 @@ async function heldTick(h, during) {
 				return (...args) => {
 					const [mutation] = args;
 					if (state.used || key !== "applyMutation" || mutation?.op !== "delete" || mutation?.recordType !== "rrset") return member.apply(target, args);
+					if (OUTSIDE && mine.getStore() !== true) return member.apply(target, args);
 					state.used = true;
 					state.reached.resolve();
 					return state.go.promise.then(() => member.apply(target, args));
@@ -145,17 +166,21 @@ async function heldTick(h, during) {
 			}
 		});
 	const off = h.t.fault("store.partition", { answer: (partition) => ({ ...partition, repository: hold(partition.repository) }) });
+	const runs = [];
+	const fire = () => runs.push((OUTSIDE ? mine.run(true, () => h.t.api.zones.recompile()) : tick(h.t)).then((value) => ({ value }), (error) => ({ error })));
 	try {
-		const run = runPass(h.t).then(
-			(value) => ({ value }),
-			(error) => ({ error })
+		await due();
+		fire();
+		let reached = false;
+		state.reached.promise.then(() => (reached = true));
+		await until(
+			() => reached,
+			() => (OUTSIDE ? undefined : fire()),
+			"the pass held at its first delete"
 		);
-		// The pass is held at its first delete, not finished: the check that keeps a red row honest.
-		expect(await Promise.race([state.reached.promise.then(() => "held"), run.then(() => "finished")])).toBe("held");
 		await during();
 		state.go.resolve();
-		const out = await run;
-		expect(out.error).toBeUndefined();
+		for (const out of await Promise.all(runs)) expect(out.error).toBeUndefined();
 	} finally {
 		state.go.resolve();
 		off();
@@ -169,38 +194,46 @@ const fileText = (zone) =>
 	`$ORIGIN ${zone}\n$TTL 3600\n@ IN SOA ns1.example.net. host.example.net. 5 7200 900 1209600 3600\n@ IN NS ns1.example.net.\nwww IN A 10.0.10.1\n`;
 
 describe("the clean-up as the app runs it: sqlite, transactions on, the pass through the scheduler tick (CLDMV/digby#84)", () => {
-	it("a zone saved between the pass's reads and its first delete: its records stay, nothing is deleted, the next pass removes the left-overs and compiles the zone", async () => {
+	// Every row: the zone GONE is stored and compiled, then removed by the last write, which makes its records left-overs
+	// and the pass due. The hold is in place before that write (`heldTick`), so the host's own timer cannot clean up first.
+	const dropGone = (h) => async () => {
+		await h.drop(GONE);
+		expect(h.rrsets(GONE)).toHaveLength(2);
+	};
+	const state = (h, zone) => ({ zone: h.zone(zone) !== undefined, records: h.rrsets(zone).length });
+
+	it("a zone saved between the pass's reads and its first delete: its records stay, nothing is deleted, and the scheduler's own retry removes the left-overs and compiles the zone", async () => {
 		await withHost(async (h) => {
-			await h.settle();
 			await h.primary(GONE);
-			await h.settle();
-			await h.drop(GONE);
-			expect(h.rrsets(GONE)).toHaveLength(2);
-			await heldTick(h, async () => {
+			await h.settle(GONE);
+			await heldTick(h, dropGone(h), async () => {
 				await h.primary(NEW);
 				// The save finished while the pass is held, and the left-overs are still there.
 				expect(h.rrsets(NEW)).toHaveLength(2);
 				expect(h.rrsets(GONE)).toHaveLength(2);
 			});
-			conflictLogged();
 			expect({ new: h.rrsets(NEW).length, left: h.rrsets(GONE).length }).toEqual({ new: 2, left: 2 });
-			await h.t.api.zones.recompile();
-			expect({ new: h.rrsets(NEW).length, left: h.rrsets(GONE).length, serial: Number.isInteger(h.zone(NEW).serial) }).toEqual({ new: 2, left: 0, serial: true });
+			conflictLogged();
+			// The recovery is the app's own: the zone stayed dirty, and the tick (not `recompile`) retries it after its backoff.
+			await until(
+				() => h.rrsets(GONE).length === 0 && Number.isInteger(h.zone(NEW)?.serial),
+				() => tick(h.t).catch(() => {}),
+				"the retry of the scheduler removes the left-overs and compiles the new zone"
+			);
+			expect({ new: h.rrsets(NEW).length, left: h.rrsets(GONE).length }).toEqual({ new: 2, left: 0 });
 		});
 	}, 180_000);
 
 	it("a zone imported between the pass's reads and its first delete: everything of the import stays, the next pass removes the left-overs", async () => {
 		await withHost(async (h) => {
-			await h.settle();
 			await h.primary(GONE);
-			await h.settle();
-			await h.drop(GONE);
-			await heldTick(h, async () => {
+			await h.settle(GONE);
+			await heldTick(h, dropGone(h), async () => {
 				await h.act("import.file", fileText(NEW), { mode: "create" });
 				expect(h.rrsets(NEW)).toHaveLength(2);
 			});
-			conflictLogged();
 			expect({ new: h.rrsets(NEW).length, left: h.rrsets(GONE).length }).toEqual({ new: 2, left: 2 });
+			conflictLogged();
 			await h.t.api.zones.recompile();
 			expect({ new: h.rrsets(NEW).length, left: h.rrsets(GONE).length }).toEqual({ new: 2, left: 0 });
 		});
@@ -208,23 +241,24 @@ describe("the clean-up as the app runs it: sqlite, transactions on, the pass thr
 
 	it("a left-over changed between the pass's reads and its first delete (a backup restore puts an older state of it back): this pass does not delete it, the next pass reads it again and removes it", async () => {
 		await withHost(async (h) => {
-			await h.settle();
 			await h.primary(GONE);
-			await h.settle();
+			await h.settle(GONE);
 			const first = await h.snapshot(); // the zone stored, its records at their first revision
 			await h.drop(GONE);
+			// Both left-overs are still there before the snapshot: a sweep in between would be a fault of the setup.
+			expect(h.rrsets(GONE)).toHaveLength(2);
 			const removed = await h.snapshot(); // the zone removed, its records still there as they were
 			await h.restore(first); // the zone is back,
 			await h.act("record.set", { zone: GONE, name: `www.${GONE}`, type: 1, records: [{ address: "10.0.10.9" }] }); // a record is edited,
-			await h.drop(GONE); // and the zone is removed again: the left-over carries the edit
 			const www = () => h.rrsets(GONE).find((r) => r.type === 1);
-			expect(www().records).toEqual(["10.0.10.9"]);
-			await heldTick(h, async () => {
+			await heldTick(h, dropGone(h), async () => {
+				// The zone is removed again: the left-over carries the edit.
+				expect(www().records).toEqual(["10.0.10.9"]);
 				await h.restore(removed); // the zone stays removed; the record is back as it was before the edit
 				expect(www().records).toEqual(["10.0.10.1"]);
 			});
-			conflictLogged();
 			expect({ left: h.rrsets(GONE).length, address: www()?.records }).toEqual({ left: 2, address: ["10.0.10.1"] });
+			conflictLogged();
 			await h.t.api.zones.recompile();
 			expect(h.rrsets(GONE)).toHaveLength(0);
 		});
@@ -232,20 +266,25 @@ describe("the clean-up as the app runs it: sqlite, transactions on, the pass thr
 
 	it("a backup restore that brings the removed zone back with its records and the same revisions: the zone and its records stay, the next pass compiles it", async () => {
 		await withHost(async (h) => {
-			await h.settle();
 			await h.primary(GONE);
-			await h.settle();
+			await h.settle(GONE);
 			const snap = await h.snapshot();
-			await h.drop(GONE);
-			expect(h.zone(GONE)).toBeUndefined();
-			await heldTick(h, async () => {
-				await h.restore(snap);
-				expect(h.zone(GONE)).toBeDefined();
-			});
+			await heldTick(
+				h,
+				async () => {
+					await h.drop(GONE);
+					expect(h.zone(GONE)).toBeUndefined();
+				},
+				async () => {
+					await h.restore(snap);
+					expect(h.zone(GONE)).toBeDefined();
+				}
+			);
+			// The records first: outside an action they are gone here, and this is the difference the break shows.
+			expect(state(h, GONE)).toEqual({ zone: true, records: 2 });
 			conflictLogged();
-			expect({ zone: h.zone(GONE) !== undefined, records: h.rrsets(GONE).length }).toEqual({ zone: true, records: 2 });
-			await h.t.api.zones.recompile();
-			expect({ zone: h.zone(GONE) !== undefined, records: h.rrsets(GONE).length, serial: Number.isInteger(h.zone(GONE).serial) }).toEqual({ zone: true, records: 2, serial: true });
+			expect(await h.t.api.zones.recompile()).toContainEqual(expect.objectContaining({ zone: GONE, ok: true }));
+			expect(state(h, GONE)).toEqual({ zone: true, records: 2 });
 		});
 	}, 240_000);
 });
