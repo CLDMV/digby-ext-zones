@@ -55,7 +55,7 @@ function refusalOf(fn) {
 
 /** A stored zone row and rrset rows, with the accessors a record write is validated against. */
 const zoneRow = { id: "z1", rowVersion: 1, name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false };
-const rrsetRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.com.", name: "gw.example.com.", type: TYPE.A, view: null, ttl: null, records: ["192.0.2.1"], comment: null, source: "manual", ...over });
+const rrsetRow = (over = {}) => ({ id: "r1", rowVersion: 1, zone: "example.com.", name: "gw.example.com.", type: TYPE.A, view: null, ttl: null, records: ["10.0.10.1"], comment: null, source: "manual", ...over });
 const store = (rrsets) => ({
 	zoneOf: (name) => (foldKey(name) === foldKey(zoneRow.name) ? zoneRow : null),
 	rrsetsOf: (zone) => rrsets.filter((r) => foldKey(r.zone) === foldKey(zone))
@@ -95,8 +95,20 @@ describe("the compiler refuses an NS rrset at a wildcard owner (row 1)", () => {
 		expect(toAnswer(err).field).toBe("name");
 	});
 
+	it("an NS at a wildcard with a second `*` gets the placement refusal, not the NS one", () => {
+		const err = refusalOf(() => compileZone(ZONE, [apexNs(), rr("*.*.example.com.", TYPE.NS, [{ target: "ns2.example.com." }])], null, { now: NOW }));
+		expect(err.message).toMatch(/outside the owner's first label/);
+		expect(toAnswer(err).field).toBe("name");
+	});
+
+	it("the apex NS of a zone that is itself named `*.example.com.` stays allowed (RFC 4592 section 4.1)", () => {
+		const own = { zone: "*.example.com." };
+		const snap = compileZone({ ...ZONE, name: "*.example.com." }, [rr("*.example.com.", TYPE.NS, [{ target: "ns1.example.com." }], own)], null, { now: NOW });
+		expect(snap.variants.all.nodes["*.example.com."].rrsets[TYPE.NS].records).toEqual([{ target: "ns1.example.com." }]);
+	});
+
 	it("the default answer field of BAD_WILDCARD stays `name` for the placement refusal of any type", () => {
-		const err = refusalOf(() => compileZone(ZONE, [apexNs(), rr("ab*d.example.com.", TYPE.A, [{ address: "192.0.2.1" }])], null, { now: NOW }));
+		const err = refusalOf(() => compileZone(ZONE, [apexNs(), rr("ab*d.example.com.", TYPE.A, [{ address: "10.0.10.1" }])], null, { now: NOW }));
 		expect(toAnswer(err).field).toBe("name");
 	});
 });
@@ -129,9 +141,18 @@ describe("a record stored before the rule (row 3)", () => {
 		expect(validateRrsetWrite({ op: "delete" }, old, by(), store([old]))).toBeUndefined();
 	});
 
+	it("saving another record at the name is refused with a message that names the stored NS records, and their view", () => {
+		const a = { op: "create", fields: { zone: "example.com.", name: "*.example.com.", type: TYPE.A, view: null, records: ["10.0.10.7"], source: "manual" } };
+		for (const [view, named] of [[null, 'the NS records at "*.example.com." can\'t be used'], ["lan", 'the NS records at "*.example.com." (view "lan") can\'t be used']]) {
+			const err = refusalOf(() => validateRrsetWrite(a, null, by(), store([{ ...oldWildcardNs(), view }])));
+			expect(err.message).toContain(named);
+			expect(toAnswer(err).field).toBe("type");
+		}
+	});
+
 	it("can be changed into something allowed: another type, or a normal name", () => {
 		const old = oldWildcardNs();
-		const asA = validateRrsetWrite({ op: "update", fields: { type: TYPE.A, records: ["192.0.2.9"] } }, old, by(), store([old]));
+		const asA = validateRrsetWrite({ op: "update", fields: { type: TYPE.A, records: ["10.0.10.9"] } }, old, by(), store([old]));
 		expect(asA.fields.type).toBe(TYPE.A);
 		const renamed = validateRrsetWrite({ op: "update", fields: { name: "sub.example.com." } }, old, by(), store([old]));
 		expect(renamed.fields.name).toBe("sub.example.com.");
@@ -141,7 +162,7 @@ describe("a record stored before the rule (row 3)", () => {
 		const zones = [{ id: "z1", rowVersion: 1, ...ZONE, disabled: false }];
 		const rrsets = [
 			rrsetRow({ id: "ns", name: "example.com.", type: TYPE.NS, records: ["ns1.example.com."] }),
-			rrsetRow({ id: "ns1", name: "ns1.example.com.", records: ["192.0.2.1"] })
+			rrsetRow({ id: "ns1", name: "ns1.example.com.", records: ["10.0.10.1"] })
 		];
 		const query = async (type) => (type === "zone" ? zones : rrsets).map((r) => ({ ...r }));
 		const apply = async (mutation) => {
@@ -179,7 +200,7 @@ describe("the file import refuses it (row 5)", () => {
 			"$TTL 300",
 			"@ SOA ns1.w.example.com. hostmaster.w.example.com. 1 7200 900 1209600 300",
 			"@ NS ns1.w.example.com.",
-			"ns1 A 192.0.2.1",
+			"ns1 A 10.0.10.1",
 			"* NS ns2.w.example.com."
 		].join("\n") + "\n";
 		const applied = [];
@@ -204,7 +225,7 @@ describe("what stays allowed (row 6)", () => {
 	const allowed = [
 		["an NS at a normal subdomain", "sub.example.com.", TYPE.NS, ["ns2.example.com."]],
 		["an NS at the apex", "example.com.", TYPE.NS, ["ns2.example.com."]],
-		["a wildcard A", "*.example.com.", TYPE.A, ["192.0.2.7"]],
+		["a wildcard A", "*.example.com.", TYPE.A, ["10.0.10.7"]],
 		["a wildcard CNAME", "*.example.com.", TYPE.CNAME, ["gw.example.com."]],
 		["a wildcard MX", "*.example.com.", TYPE.MX, ["10 mail.example.com."]],
 		["a wildcard TXT", "*.example.com.", TYPE.TXT, ['"v=spf1 -all"']],
@@ -223,7 +244,7 @@ describe("view.resolve plans (row 7)", () => {
 	const zoneU = { id: "z1", key: "u.example.", name: "u.example.", kind: "primary", rowVersion: 1, defaultTtl: 3600, soa: { mname: "ns1.example.", rname: "host.example.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 } };
 	const row = (over) => ({ zone: "u.example.", view: null, ttl: null, comment: null, source: "manual", rowVersion: 1, ...over });
 	const apex = row({ id: "n1", name: "u.example.", type: TYPE.NS, records: ["ns1.u.example."] });
-	const www = row({ id: "m1", name: "www.u.example.", type: TYPE.A, view: "lan", records: ["192.0.2.1"] });
+	const www = row({ id: "m1", name: "www.u.example.", type: TYPE.A, view: "lan", records: ["10.0.10.1"] });
 	const oldWild = row({ id: "old", name: "*.u.example.", type: TYPE.NS, records: ["ns1.u.example."] });
 
 	it("moving or dropping other records is unaffected by an old wildcard NS elsewhere in the zone, as for any refused record at another name", () => {
