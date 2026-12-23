@@ -404,4 +404,67 @@ describe("the due-now pass of the tick (section 4.7, step 5; row 9.38)", () => {
 		await tick.tick();
 		expect(calls).toHaveLength(2);
 	});
+
+	// A created zone is due at once AND dirty (its own save marked it): the tick must compile it once, not twice in a row
+	// (compose-rdata: the second pass met the first one's late commits and the zone waited out the 5 s back-off).
+	const marked = async (tick, zone) => {
+		tick.markDirty({ type: "zone", ids: ["z1"] });
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(tick.isDirty(), `the mark for ${zone} landed`).toBe(true);
+	};
+
+	it("a zone that is due and dirty is compiled once by the tick: the due pass serves its mark", async () => {
+		const { now, advance } = clock();
+		const calls = [];
+		const tick = compileTick({
+			run: async (zones) => {
+				calls.push(zones);
+				return (zones ?? []).map((zone) => ({ zone, ok: true }));
+			},
+			readRow: async () => ({ name: "example.com." }),
+			now,
+			pending: () => false,
+			log: () => {}
+		});
+		await tick.tick(); // the boot pass
+		calls.length = 0;
+		await marked(tick, "example.com.");
+		tick.due("example.com.");
+		advance(1000);
+		await tick.tick();
+		expect(calls).toEqual([["example.com."]]);
+		expect(tick.isDirty()).toBe(false);
+	});
+
+	it("a due zone the pass could not compile keeps its mark and is retried after the 5 s back-off", async () => {
+		const { now, advance } = clock();
+		const calls = [];
+		let fail = true;
+		const tick = compileTick({
+			run: async (zones) => {
+				calls.push(zones);
+				return (zones ?? []).map((zone) => (fail ? { zone, ok: false, fault: true } : { zone, ok: true }));
+			},
+			readRow: async () => ({ name: "example.com." }),
+			now,
+			pending: () => false,
+			log: () => {}
+		});
+		await tick.tick();
+		calls.length = 0;
+		await marked(tick, "example.com.");
+		tick.due("example.com.");
+		advance(1000);
+		await tick.tick();
+		expect(tick.isDirty()).toBe(true);
+		fail = false;
+		await tick.tick(); // backing off
+		expect(calls).toEqual([["example.com."]]);
+		advance(5000);
+		await tick.tick();
+		expect(calls).toEqual([["example.com."], ["example.com."]]);
+		expect(tick.isDirty()).toBe(false);
+	});
 });

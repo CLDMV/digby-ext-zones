@@ -139,6 +139,18 @@ export async function startHost() {
 		h.cleanups.push(() => gate.go.resolve());
 		return { reached: gate.reached.promise, go: () => gate.go.resolve(), drop: () => ctl.gates.splice(ctl.gates.indexOf(gate), 1) };
 	};
+	/** Poll `read` until it answers `want`, with a deadline; usable anywhere, also in a setup (`expect.poll` is for a test body only). */
+	h.until = async (read, want, { timeout = 20_000, interval = 50 } = {}) => {
+		const deadline = Date.now() + timeout;
+		let seen;
+		for (;;) {
+			seen = await read();
+			if (seen === want) return;
+			if (Date.now() > deadline)
+				throw new Error(`gave up after ${timeout} ms waiting for ${JSON.stringify(want)}; the last answer was ${JSON.stringify(seen)}`);
+			await new Promise((resolve) => setTimeout(resolve, interval));
+		}
+	};
 	/** After each row: everything held is let go, and no fault is left on. */
 	h.reset = () => {
 		for (const go of h.cleanups.splice(0)) go();
@@ -164,41 +176,33 @@ export async function startHost() {
 	h.refuseNext = () => t.fault("server.snapshot.zones.set", { reject: "the server is away", times: 1 });
 	h.fire = () => t.scheduler.run(CHANGED_JOB);
 	h.tickUntilComplete = () =>
-		expect
-			.poll(
-				async () => {
-					await h.fire();
-					return complete();
-				},
-				{ timeout: 20_000, interval: 50 }
-			)
-			.toBe(true);
-	/** Fire the job until `n` more pushes have gone out than there were, with a deadline. */
-	h.nextPush = async (before = pushes.length) => {
-		await expect
-			.poll(
-				async () => {
-					await h.fire();
-					return pushes.length;
-				},
-				{ timeout: 30_000, interval: 100 }
-			)
-			.toBeGreaterThan(before);
-	};
+		h.until(async () => {
+			await h.fire();
+			return complete();
+		}, true);
+	/** Fire the job until a push has gone out beyond `before`, with a deadline. */
+	h.nextPush = (before = pushes.length) =>
+		h.until(
+			async () => {
+				await h.fire();
+				return pushes.length > before;
+			},
+			true,
+			{ timeout: 30_000, interval: 100 }
+		);
 	/** Fire the job and the barrier until the zone's hold has ended, with a deadline. */
 	h.untilEnded = (zone, watch = []) =>
-		expect
-			.poll(
-				async () => {
-					await h.fire();
-					for (const [name, address] of watch) h.outsideNever(name, address);
-					await h.barrier();
-					for (const [name, address] of watch) h.outsideNever(name, address);
-					return h.opens(zone).length;
-				},
-				{ timeout: 30_000, interval: 100 }
-			)
-			.toBe(0);
+		h.until(
+			async () => {
+				await h.fire();
+				for (const [name, address] of watch) h.outsideNever(name, address);
+				await h.barrier();
+				for (const [name, address] of watch) h.outsideNever(name, address);
+				return h.opens(zone).length;
+			},
+			0,
+			{ timeout: 30_000, interval: 100 }
+		);
 	/** A zone with one public host `www` and one private host `lan`, compiled and pushed. */
 	h.makeZone = async (zone, { extra = [] } = {}) => {
 		const made = await t.api.zones.record.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
@@ -212,16 +216,15 @@ export async function startHost() {
 			const row = await t.api.zones.record.set({ zone, name: `${name}.${zone}`, type: 1, records: [{ address }] });
 			h.ids[`${name}.${zone}`] = row.record.id;
 		}
-		await expect
-			.poll(
-				async () => {
-					await h.fire();
-					await h.barrier();
-					return h.index()?.zones.get(zone)?.closed === null && h.opens(zone).length === 0;
-				},
-				{ timeout: 30_000, interval: 100 }
-			)
-			.toBe(true);
+		await h.until(
+			async () => {
+				await h.fire();
+				await h.barrier();
+				return h.index()?.zones.get(zone)?.closed === null && h.opens(zone).length === 0;
+			},
+			true,
+			{ timeout: 30_000, interval: 100 }
+		);
 	};
 	return h;
 }
