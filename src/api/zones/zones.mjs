@@ -113,12 +113,15 @@ export function compileTick({
 		if (!dirty.all && dirty.zones.size === 0) dirty.firstMark = null;
 		const keep = (zones) => {
 			if (zones.length === 0) return;
+			const wasClean = !dirty.all && dirty.zones.size === 0;
 			for (const zone of zones) dirty.zones.add(zone);
 			// What the pass could not compile is compiled by the regular pass once the quiet window has passed, as before the privacy
 			// switch: no back-off here, so a created zone is never made to wait 5 s for a first attempt that went wrong.
 			const t = now();
-			dirty.firstMark ??= t;
-			dirty.lastMark = t;
+			if (wasClean) {
+				dirty.firstMark = t;
+				dirty.lastMark = t;
+			}
 		};
 		// A zone whose hold the pass did not settle (a fault in it, a rejected pass) is due again after the same 5 s as any other.
 		const again = () => {
@@ -131,7 +134,7 @@ export function compileTick({
 			again();
 			if (outcome.status === "fulfilled") {
 				// A zone the pass reports with a fault (or does not report) keeps its mark; the regular pass retries it.
-				const done = new Set(Array.isArray(outcome.value) ? outcome.value.filter((r) => r?.ok === true && !r.fault).map((r) => foldKey(r.zone)) : []);
+				const done = new Set(Array.isArray(outcome.value) ? outcome.value.filter((r) => r?.ok === true && !r.fault && typeof r.zone === "string").map((r) => foldKey(r.zone)) : []);
 				keep(served.filter((zone) => !done.has(zone)));
 			} else keep(served);
 			if (outcome.status === "rejected")

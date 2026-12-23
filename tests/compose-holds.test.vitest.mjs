@@ -148,6 +148,7 @@ describe("the privacy save: the old address never goes outside (rows 9.22, 9.23)
 		h.outsideNever(www(Z), OLD);
 		await h.untilEnded(Z, [[www(Z), OLD]]);
 		expect(h.ask("outside", www(Z)).rcode).toBe(REFUSED);
+		expect(h.hasAddress(h.ask("lan", www(Z)), OLD)).toBe(true);
 	}, 180_000);
 });
 
