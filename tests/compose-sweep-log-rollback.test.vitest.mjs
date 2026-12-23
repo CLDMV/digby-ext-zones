@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview CLDMV/digby#86 in the app: the clean-up's summary line is written once the action COMMITS. The pass runs as
- * the scheduler's tick, an action on sqlite with transactions on and a 1 s deadline. The pass is held right before its
+ * the scheduler's tick, an action on sqlite with transactions on and a 3 s deadline. The pass is held right before its
  * SECOND tombstone, so the first has been written inside the action; the hold is kept until the action's deadline has
  * passed and then let go. The action is rolled back (the deadline is one rollback that is not the conflict restart), both
  * left-overs are still stored, and the log must not name the record the first tombstone took. The zone stays dirty, the
@@ -38,7 +38,7 @@ const ADMIN = { sub: "p_admin", email: "admin@example.com", deviceId: "d_admin",
 const CHANGED = "digby-ext-zones.compile.changed";
 const GONE = "gone.example.com.";
 /** The action's deadline in this host. */
-const ACTION_MS = 1000;
+const ACTION_MS = 3000;
 const DEADLINE = 20_000;
 const nap = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -100,7 +100,7 @@ describe("the clean-up's line in the app: written when the action commits (CLDMV
 			expect(ids).toHaveLength(2);
 
 			// Hold the SECOND tombstone of any pass. The first one is written by then, inside the action.
-			const state = { deletes: 0, reached: Promise.withResolvers(), go: Promise.withResolvers() };
+			const state = { deletes: 0, first: null, reached: Promise.withResolvers(), go: Promise.withResolvers() };
 			const hold = (repository) =>
 				new Proxy(repository, {
 					get(target, key) {
@@ -110,6 +110,7 @@ describe("the clean-up's line in the app: written when the action commits (CLDMV
 							const [mutation] = args;
 							if (key !== "applyMutation" || mutation?.op !== "delete" || mutation?.recordType !== "rrset") return member.apply(target, args);
 							state.deletes++;
+							if (state.deletes === 1) return (state.first = member.apply(target, args));
 							if (state.deletes !== 2) return member.apply(target, args);
 							state.reached.resolve();
 							return state.go.promise.then(() => member.apply(target, args));
@@ -127,7 +128,9 @@ describe("the clean-up's line in the app: written when the action commits (CLDMV
 				const fire = () => runs.push(tick());
 				fire();
 				await until(() => reached, fire, "the pass held at its second tombstone");
-				// The first tombstone was written inside the action; the action's deadline passes while the pass is held.
+				// The first tombstone was written inside the action, not refused: otherwise there would be nothing to roll back.
+				expect(await state.first).toMatchObject({ status: "tombstoned" });
+				// The action's deadline passes while the pass is held.
 				const passed = Date.now() + ACTION_MS + 250;
 				await until(() => Date.now() >= passed, () => undefined, "the action's deadline");
 				state.go.resolve();
