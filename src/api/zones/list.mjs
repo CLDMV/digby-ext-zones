@@ -17,13 +17,19 @@
  * Slothlet leaf — exposed at `self.zones.list`: every stored zone record, sorted by name (case-insensitive, the DNS
  * way). The zone tree's data. The records are this package's own partition — the identity-scoped read
  * `self.host.records.query` grants its declaring extension — and a zone record is its fields plus `id`, `rowVersion`
- * and the server-written `serial`.
+ * and the server-written `serial`, plus `aside`, the number of its records set aside, when there is one (digby#77).
  */
 
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey } from "../../lib/compiler.mjs";
+import { asideCount } from "../../lib/aside-state.mjs";
 
 export default async function list() {
 	const rows = await self.host.records.query("zone");
-	return rows.sort((a, b) => foldKey(a.name).localeCompare(foldKey(b.name)));
+	return rows
+		.sort((a, b) => foldKey(a.name).localeCompare(foldKey(b.name)))
+		.map((row) => {
+			const aside = asideCount(row.name, row.id);
+			return aside > 0 ? { ...row, aside } : row;
+		});
 }

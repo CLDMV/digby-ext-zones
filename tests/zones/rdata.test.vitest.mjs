@@ -257,7 +257,7 @@ describe("the exporter prints a string record only after the wire re-validates i
 	});
 });
 
-describe("a bad stored string refuses only its zone; check reports it; deleting the row is allowed (S3)", () => {
+describe("a bad stored string is set aside; check reports it; deleting the row is allowed (S3)", () => {
 	const BAD = "not an address";
 	const badRow = row({ id: "bad", records: [BAD] });
 	const goodRow = row({ id: "good", records: ["192.0.2.5"] });
@@ -267,7 +267,7 @@ describe("a bad stored string refuses only its zone; check reports it; deleting 
 	];
 	const rows = [badRow, goodRow, row({ id: "ns2", zone: "healthy.example.com.", name: "healthy.example.com.", type: TYPE.NS, records: ["ns1.healthy.example.com."] })];
 
-	it("the compile pass refuses the bad row's zone and compiles the others — the refusal is per zone, classified", async () => {
+	it("the compile pass sets the bad row aside and compiles both zones", async () => {
 		const out = await compileAll({
 			query: async (type) => (type === "zone" ? zones : rows).map((r) => ({ ...r })),
 			apply: async () => ({ status: "applied" }),

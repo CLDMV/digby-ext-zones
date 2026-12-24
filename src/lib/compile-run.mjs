@@ -52,6 +52,7 @@ import {
 	settleHolds
 } from "./state.mjs";
 import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
+import { writeAside } from "./aside-state.mjs";
 
 /**
  * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
@@ -158,6 +159,30 @@ export function enqueue(job) {
 }
 
 /**
+ * What one pass keeps about set-aside records (CLDMV/digby#77), written only when its saves are committed. `afterCommit`
+ * is asked for here, when the pass is asked for: an action that has ended takes no callback, and a pass that waited in
+ * the queue would take that for "no action". A requested pass (`item`) saves in small actions of its own, so it writes
+ * when it ends. A pass that is rejected never calls `end`, so nothing of it is written.
+ * @param {{ marks: { epoch(): number }, startEpoch: number, log: (message: string) => void, afterCommit?: Function, item?: Function }} opts
+ * @returns {{ zones: object[], end(found: { gone: object, ready: boolean, served: boolean }): void }}
+ */
+function asideRecord({ marks, startEpoch, log, afterCommit, item }) {
+	const zones = [];
+	let found = null;
+	const write = () => {
+		if (found !== null && marks.epoch() === startEpoch) writeAside({ zones, ...found }, log);
+	};
+	const held = !item && typeof afterCommit === "function" && afterCommit(write) === true;
+	return {
+		zones,
+		end(result) {
+			found = result;
+			if (!held) write();
+		}
+	};
+}
+
+/**
  * Run the persisted compile pass over every stored zone. One pass at a time: a call made while another pass is
  * running queues behind it (the r2 review's S6 — overlapping passes shared one `ifRevision` and reported a false
  * `ok:false`).
@@ -197,8 +222,8 @@ export function enqueue(job) {
  * @param {(fn: () => Promise<unknown>) => Promise<unknown>} [opts.item] - runs `fn` as a small action of its own (CLDMV/digby#85): a
  *   requested pass, whose calling action only reads. Each serial write is one, and so is the clean-up, which reads the zones and records
  *   again before it deletes. Snapshots, holds and the summary line follow the save. Absent, the pass writes in the action it runs in
- * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
- *   one entry per zone record, in store order
+ * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, aside?: number, code?: string|null, message?: string }>>}
+ *   one entry per zone record, in store order; `aside` is the number of records set aside, left out when there is none
  */
 export async function compileAll({
 	query,
@@ -218,7 +243,8 @@ export async function compileAll({
 	// The epoch is read HERE, when the pass is asked for, not when it starts: a pass queued behind another one when zones is
 	// switched off and on belongs to the activation that asked for it (section 4.6).
 	const startEpoch = marks ? marks.epoch() : 0;
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item });
+	const record = marks ? asideRecord({ marks, startEpoch, log, afterCommit, item }) : null;
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item, record });
 	return enqueue(run);
 }
 
@@ -227,7 +253,7 @@ export async function compileAll({
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item }) {
+async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item, record }) {
 	// A pass from an earlier epoch leaves the marks alone, can't finish the activation that came after it, and writes no
 	// snapshot into it (section 4.6). With no marks the pass keeps none; `live()` is then false, but a pass over its own
 	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
@@ -317,6 +343,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		// by a second phase that settles the zone's marks, so a fault there is the zone's own and the catch below sees it.
 		let failure = null;
 		let entry = null;
+		// The zone's set-aside rows, once its compile is saved; null while it could not be checked.
+		let checked = null;
 		const situation = {
 			zone,
 			value,
@@ -338,7 +366,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 					if (!failure.fault) settleAt(foldKey(zone.name));
 					break;
 				}
-				const snap = compileZone(value, mine, previous, { ...options, privateTable });
+				const snap = compileZone(value, mine, previous, { ...options, privateTable, aside: true });
 				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
 				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
 				// (the in-memory previous is gone; the persisted stub carries none).
@@ -386,13 +414,14 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				// The snapshot is recorded only after the write succeeded (the r2 review's S6): a serial write that did not
 				// land must not leave a snapshot ahead of the record.
 				if (mayWrite()) snapshots.set(zone.name, snap, compiledUnder(zone, value, ranges));
+				checked = snap.aside ?? [];
 				// A zone that compiled has neither mark, and nothing is older than it (section 4.6).
 				if (live()) {
 					marks.setFailed(zone.name, null);
 					marks.setOlder(zone.name, null);
 					settleAt(foldKey(zone.name));
 				}
-				results.push({ zone: zone.name, ok: true, serial: snap.serial, changed });
+				results.push({ zone: zone.name, ok: true, serial: snap.serial, changed, ...(checked.length > 0 ? { aside: checked.length } : {}) });
 				// catch-exempt: the pass reports a per-zone failure — logged; a refusal carries its code, an operational fault stays dirty and is retried (S1, A1)
 			} catch (err) {
 				// LOGGED, not silent (the r2 review's M1). CLASSIFIED (digby#59 part 3, the r2 reviews' S1 + the r3
@@ -446,6 +475,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				}
 			}
 		}
+		// A conflict restart is no turn: the repeated pass says what the zone's state is.
+		if (record && entry?.conflict !== true) record.zones.push({ name: zone.name, id: zone.id, disabled: value.disabled === true, rows: checked });
 	}
 	// A zone that is no longer stored (its record was tombstoned) loses its snapshot, and its orphaned rrsets are
 	// TOMBSTONED as this package's own server write (the r3 review's S-new-3): a zone remove does not cascade at the
@@ -612,6 +643,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			marks.finish(startEpoch);
 		}
 	}
+	record?.end({ gone: { only, stored }, ready: !only, served: !due && !item });
 	return results;
 }
 

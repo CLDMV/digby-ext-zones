@@ -38,7 +38,8 @@ import { compileAll, enqueue, isConflict } from "../../lib/compile-run.mjs";
 import { createHolds, setHolds, stopHolds } from "../../lib/holds.mjs";
 import { CHANGED_JOB, createRequests, setRequests, stopRequests } from "../../lib/requests.mjs";
 import { buildContainer, createPush } from "../../lib/push.mjs";
-import { clearSnapshots, pendingHold } from "../../lib/state.mjs";
+import { clearSnapshots, epoch, pendingHold } from "../../lib/state.mjs";
+import { setFailing } from "../../lib/aside-state.mjs";
 
 /** The compile cadence (the r4 review's M11): the tick is a real DEBOUNCE with a maximum wait — a dirty zone compiles
  * once the writes have been quiet for `QUIET_MS`, and no later than `MAX_WAIT_MS` after the first unserved mark, even
@@ -108,7 +109,8 @@ export function compileTick({
 	log = (message) => void (console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`),
 	now = () => Date.now(),
 	pending = pendingHold,
-	onRollback = () => false
+	onRollback = () => false,
+	failed = () => {}
 } = {}) {
 	const dirty = { all: true, zones: new Set(), retryAfter: 0, firstMark: null, lastMark: 0 };
 	/** The zones due now (folded) → the time they may run: 0 at once, or 5 s after a pass that left their hold standing. */
@@ -155,6 +157,8 @@ export function compileTick({
 		}
 		dirty.retryAfter = Math.max(dirty.retryAfter, at);
 		attempt.backedOff = true;
+		// The regular pass takes no due zones; a due pass rolled back says nothing about it.
+		if (taken.due.length === 0) failed();
 		if (attempt.logged) return;
 		attempt.logged = true;
 		log(`the compile pass was rolled back with its action; what it served is on the list again and is tried after ${RETRY_MS / 1000} s`);
@@ -289,6 +293,7 @@ export function compileTick({
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
 				if (isConflict(err)) attempt.conflict = true;
+				else failed();
 				// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
 				// for one interval. The debounce window resets with it — the next tick past the backoff retries
 				// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
@@ -443,6 +448,8 @@ export function activate(context) {
 	// snapshots a consumer reads exist without a first write. Everything the jobs and the listener touch is
 	// captured here at entry — `self` is in-call-only, a stored closure has none.
 	clearSnapshots();
+	// What the tick says of its regular pass counts only while this activation is the one.
+	const startEpoch = epoch();
 	const recordsQuery = self.host.records.query;
 	const recordsFind = self.host.records.find;
 	const recordsApply = self.host.records.apply;
@@ -496,7 +503,10 @@ export function activate(context) {
 	const tickState = compileTick({
 		run,
 		readRow: (type, id) => recordsGet(type, id),
-		onRollback
+		onRollback,
+		failed: () => {
+			if (epoch() === startEpoch) setFailing();
+		}
 	});
 
 	// THE OWN-SETTINGS SUBSCRIPTION (§10.8): a `privateRanges` change marks every zone dirty on the compile tick, so a

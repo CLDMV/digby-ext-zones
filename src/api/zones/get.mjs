@@ -21,10 +21,12 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey } from "../../lib/compiler.mjs";
+import { asideCount } from "../../lib/aside-state.mjs";
 
 /**
  * @param {string} name - the zone's name
- * @returns {Promise<object|null>} the zone record (fields, `id`, `rowVersion`, `serial`) with `rrsets` attached, or null
+ * @returns {Promise<object|null>} the zone record (fields, `id`, `rowVersion`, `serial`) with `rrsets` attached (and `aside`, the number of records set aside,
+ *   when there is one), or null
  */
 export default async function get(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
@@ -32,5 +34,6 @@ export default async function get(name) {
 	const zone = (await self.host.records.query("zone")).find((z) => foldKey(z.name) === key) ?? null;
 	if (!zone) return null;
 	const rrsets = (await self.host.records.query("rrset")).filter((r) => foldKey(r.zone) === key);
-	return { ...zone, rrsets };
+	const aside = asideCount(zone.name, zone.id);
+	return { ...zone, rrsets, ...(aside > 0 ? { aside } : {}) };
 }

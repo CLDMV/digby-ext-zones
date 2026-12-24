@@ -158,7 +158,7 @@ describe("a record stored before the rule (row 3)", () => {
 		expect(renamed.fields.name).toBe("sub.example.com.");
 	});
 
-	it("fails the zone's compile pass while it is there, keeps the last good snapshot, and compiles again once it is gone", async () => {
+	it("is set aside by the compile pass while it is there, and the zone compiles with and without it", async () => {
 		const zones = [{ id: "z1", rowVersion: 1, ...ZONE, disabled: false }];
 		const rrsets = [
 			rrsetRow({ id: "ns", name: "example.com.", type: TYPE.NS, records: ["ns1.example.com."] }),

@@ -89,7 +89,8 @@ function glueTypes() {
  *   missing apex SOA compiles against the stand-in SOA, the apex NS is required in NO variant, and a secondary whose
  *   transfer has not brought its SOA is not refused — so a WRITE can be validated against a zone that is still being
  *   built, while every content, kind and shape rule still runs in every variant. The served compile (the pass) never
- *   passes it.
+ *   passes it. `aside: true` (digby#77, only the pass) sets a refused record aside instead of refusing the zone: its
+ *   name is marked, and the snapshot lists it under `aside`. Faults of the zone itself are thrown all the same.
  * @returns {object} the frozen snapshot (shape in docs/snapshot.md); a preview returns the compiled variants for discard
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -111,7 +112,26 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// is still ruled — an rrset with an owner outside the zone, a bad wildcard, a malformed view tag or a negative ttl
 	// is refused in a disabled zone exactly as in an enabled one. (Secondary and forward zones start disabled under the
 	// plan; their records were otherwise building up unchecked.)
-	for (let i = 0; i < rrsetList.length; i++) validateRrset(zone, zoneLabels, zoneKey, rrsetList[i], i);
+	//
+	// With `aside` (only the persisted pass gives it, digby#77) a refused row doesn't stop the zone: it is set aside
+	// and the rest compiles. `left` are the rows that keep their place; `outside` are the ones whose name can't be read
+	// or isn't in the zone, so there is no name here to close.
+	const aside = options.aside === true ? { bad: new Map(), clash: new Map(), where: new Map(), beside: new Map() } : null;
+	const judge = aside
+		? tryRow
+		: (check) => {
+				check();
+				return null;
+			};
+	const left = [];
+	const outside = [];
+	for (let i = 0; i < rrsetList.length; i++) {
+		const rr = rrsetList[i];
+		const refusal = judge(() => validateRrset(zone, zoneLabels, zoneKey, rr, i));
+		if (refusal) aside.bad.set(rr, refusal);
+		if (refusal && (!rr || typeof rr !== "object" || refusal.code === ZoneErrorCode.BAD_OWNER)) outside.push(rr);
+		else left.push(rr);
+	}
 
 	// ZR-5 (CLDMV/digby#64): a content-bearing zone with any apex NS must have a view-null apex NS rrset. The `all`
 	// variant is always built and is what every view without its own data sees — if tags alone carried the apex NS,
@@ -121,8 +141,8 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// enabled or disabled. A forward or stub zone carries no rrsets at all (KIND_HAS_NO_DATA above), so the rule is
 	// the content-bearing kinds'.
 	if (zone.kind === "primary" || zone.kind === "secondary") {
-		const apexNs = rrsetList.filter((rr) => rr.type === TYPE.NS && foldKey(rr.name) === zoneKey);
-		if (apexNs.length > 0 && !apexNs.some((rr) => rr.view === null || rr.view === undefined)) {
+		const apexNs = left.filter((rr) => rr.type === TYPE.NS && foldKey(rr.name) === zoneKey);
+		if (apexNs.length > 0 && !apexNs.some((rr) => tagOf(aside, rr) === null)) {
 			refuse(
 				ZoneErrorCode.APEX_NS_TAGGED_ONLY,
 				`zone "${zone.name}" carries apex NS rrsets tagged to views only (${apexNs.map((rr) => JSON.stringify(rr.view)).join(", ")}) — a view-null apex NS rrset is required, because the all variant is what every view without its own data serves`,
@@ -136,7 +156,8 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// variant per distinct tag its rrsets carry, each built with the override of §10.3 (the most specific match
 	// wins). The tags are exactly what the rrsets carry: a tag no live view has compiles (views' `check` reports it
 	// DANGLING_ZONE_VIEW — zones cannot see views' records), and the server serves `variants[V] ?? variants.all`.
-	const tags = [...new Set(rrsetList.map((rr) => rr.view).filter((v) => typeof v === "string"))].sort();
+	// A set-aside row's tag still makes its variant, or the server would answer that view from `all` (case 3).
+	const tags = [...new Set(left.flatMap((rr) => (aside ? Object.values(tagsOf(rr.view)) : [rr.view])).filter((v) => typeof v === "string"))].sort();
 	const variantNames = [IMPLICIT_VIEW, ...tags];
 
 	// THE STORED-FORM PARSE (digby#61): on the SERVED path only. The store holds each rrset's records as canonical
@@ -146,9 +167,19 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// CONTENT-BLIND: they judge shape and merged structure (the CNAME counts, the view tags, the kind rules), never
 	// record content, so they compile the rows as stored and parse nothing — a zone-shape write costs no parse of
 	// the zone, and the content rules a preview runs do not read rdata. A stored row whose records do not parse
-	// (only data written outside the validate leaf can put one there) refuses BAD_RECORD here: the compile pass
-	// classifies that a refusal and that zone alone stands down, `check` reports it, and deleting the row is allowed.
-	const served = preview || zone.disabled ? rrsetList : rrsetList.map((rr) => parseStoredRrset(rr));
+	// (only data written outside the validate leaf can put one there) refuses BAD_RECORD here: with `aside` that row
+	// is set aside, without it the zone is refused; `check` reports it, and deleting the row is allowed.
+	// A row already set aside stays as stored: the object is the key it is remembered by.
+	const served =
+		preview || zone.disabled
+			? left
+			: left.map((rr) => {
+					if (aside?.bad.has(rr)) return rr;
+					let parsed = rr;
+					const refusal = judge(() => (parsed = parseStoredRrset(rr)));
+					if (refusal) aside.bad.set(rr, refusal);
+					return parsed;
+				});
 
 	if (zone.disabled) {
 		// The per-variant content rules (the CNAME exclusivity per variant, on the merged data) run for a disabled zone
@@ -158,10 +189,19 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		// property of the zone's content, whatever disabled says, and the summary parses the stored strings itself.
 		const standInSoa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
 		const blind = {};
-		for (const view of variantNames) blind[view] = compileView(zone, zoneKey, view, rrsetList, standInSoa, { requireApexNs: false });
+		for (const view of variantNames) blind[view] = compileView(zone, zoneKey, view, left, standInSoa, { requireApexNs: false, aside });
 		const table = resolveTable(options);
-		const visibility = zone.kind === "forward" || zone.kind === "stub" ? forwardVisibility(zone, table) : deriveVisibility(zone, addressRecords(blind), table);
-		return disabledSnapshot(zone, previous, now, { privateAddresses: zone.privateAddresses ?? "local", visibility });
+		let visibility;
+		if (zone.kind === "forward" || zone.kind === "stub") visibility = forwardVisibility(zone, table);
+		else {
+			const { addresses, unknown } = countAddresses(blind, outside);
+			// Only the pass counts what can't be said; without `aside` a disabled zone derives as it always did.
+			visibility = deriveVisibility(zone, addresses, table, aside !== null && unknown);
+			// No `held` for a disabled zone, so it stays unseen outside: "all" would tell that it exists.
+			if (visibility.reason === "AUTO_UNKNOWN") visibility = { ...visibility, effective: "private" };
+		}
+		const list = aside ? asideList(aside) : [];
+		return disabledSnapshot(zone, previous, now, { privateAddresses: zone.privateAddresses ?? "local", visibility, aside: list });
 	}
 
 	// A FORWARD or STUB zone compiles to its FORWARDING SHAPE (the Q4 decision, reshaped by CLDMV/digby#64, its view
@@ -203,21 +243,28 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// snapshot itself is discarded — the verdict is the refusals — so the early return skips the serial bookkeeping.
 	if (preview) {
 		const previewVariants = {};
-		for (const view of variantNames) previewVariants[view] = compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs: false });
+		for (const view of variantNames) previewVariants[view] = compileView(zone, zoneKey, view, left, soa, { requireApexNs: false, aside });
 		return { variants: previewVariants };
 	}
 
+	// `compiled` carries beside its nodes the rows of the closed groups, for the privacy decision only; they are not
+	// part of the snapshot.
+	const compiled = {};
 	const variants = {};
-	for (const view of variantNames) variants[view] = compileView(zone, zoneKey, view, served, soa);
+	for (const view of variantNames) {
+		compiled[view] = compileView(zone, zoneKey, view, served, soa, { aside });
+		variants[view] = { nodes: compiled[view].nodes };
+	}
 
 	// THE PRIVATE TABLE, THE SUMMARY, THE VISIBILITY AND THE STRIPPED COPIES (CLDMV/digby#64 §10.4–§10.5): the
 	// summary walks the variants AFTER the override — what every variant actually serves — and the visibility and
 	// the stripped copies are derived from it. The serial and the fingerprint cover `variants` only (§10.10): the
 	// stripped copies and a privateRanges change alter what non-LAN clients receive WITHOUT a serial bump.
 	const table = resolveTable(options);
-	const addresses = addressRecords(variants);
-	const visibility = deriveVisibility(zone, addresses, table);
-	const stripped = stripVariants(zone, variants, addresses, table);
+	const { addresses, unknown } = countAddresses(compiled, outside);
+	const visibility = deriveVisibility(zone, addresses, table, unknown);
+	const stripped = stripVariants(zone, compiled, addresses, table, unknown);
+	const list = aside ? asideList(aside) : [];
 
 	const serial = nextSerial(zone, variants, previous, now);
 
@@ -232,11 +279,168 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		stripped,
 		privateAddresses: zone.privateAddresses ?? "local",
 		visibility,
+		...(visibility.reason === "AUTO_UNKNOWN" ? { held: "outside" } : {}),
+		...(list.length > 0 ? { aside: list } : {}),
 		// The content fingerprint this compile computed (see zoneFingerprint): the persisted compile pass writes it
 		// beside the serial, and the next compile — a restart among them — compares against it, so an unchanged zone
 		// keeps its serial across boots (the r2 review's M5).
 		fingerprint: zoneFingerprint(variants)
 	});
+}
+
+/**
+ * Run one row's check and give back its refusal, or null. A refusal is a ZoneError about the row. Everything else is
+ * thrown on: a row is never set aside because something is broken or not ready.
+ * @param {() => void} check
+ * @returns {import("./errors.mjs").ZoneError|null}
+ */
+function tryRow(check) {
+	try {
+		check();
+		return null;
+		// catch-exempt: a refused record is set aside — it stays stored and is listed with its reason, and its name answers an error; any other failure, WIRE_NOT_READY included, is a fault and propagates
+	} catch (err) {
+		if (!(err instanceof ZoneError) || err.code === ZoneErrorCode.WIRE_NOT_READY) throw err;
+		return err;
+	}
+}
+
+/**
+ * Where a stored view tag counts. A view name counts in its own variant. A tag that isn't one (`Lan`) counts in its
+ * own variant and also shadows the lowercase view (`lower`). A tag that can't be a variant counts as untagged.
+ * @param {unknown} view
+ * @returns {{ tag: string|null, lower: string|null }}
+ */
+function tagsOf(view) {
+	const none = { tag: null, lower: null };
+	if (typeof view !== "string") return none;
+	const lower = view.toLowerCase();
+	if (lower === "" || lower === IMPLICIT_VIEW || lower === "__proto__") return none;
+	return { tag: view, lower: lower !== view && isViewName(lower) ? lower : null };
+}
+
+/** The tag a row is grouped under. Without `aside` the rows are validated, so the stored tag is it. */
+function tagOf(aside, rr) {
+	return aside ? tagsOf(rr.view).tag : (rr.view ?? null);
+}
+
+/** Is `type` a type number? A row whose type is not one is grouped as "?". */
+function isType(type) {
+	return Number.isInteger(type) && type >= 0 && type <= 0xffff;
+}
+
+/**
+ * Judge one variant's groups for `aside`: take out what closes nothing, set the CNAME clashes aside, and remove every
+ * group with a set-aside row from `groups`.
+ * @param {{ bad: Map, clash: Map, where: Map, beside: Map }} aside
+ * @param {string} zoneKey
+ * @param {string} view - the variant's key
+ * @param {Map<string, { name: string, type: number|string, entries: object[] }>} groups - mutated
+ * @returns {Array<{ owner: string, type: number|string, rows: object[] }>} the closed groups
+ */
+function closeGroups(aside, zoneKey, view, groups) {
+	// A row that only shadows this view (`Lan` in `lan`)
+	const shadow = (e) => view !== IMPLICIT_VIEW && tagsOf(e.view).lower === view;
+	const isBad = (e) => aside.bad.has(e);
+
+	// It closes nothing where a good record of its type, or a good CNAME, is tagged with this view.
+	const good = (e) => !shadow(e) && !isBad(e) && tagOf(aside, e) === view;
+	for (const [key, group] of groups) {
+		if (!group.entries.some(shadow)) continue;
+		const cname = groups.get(`${group.name}\u0000${TYPE.CNAME}`);
+		if (!group.entries.some(good) && !cname?.entries.some(good)) continue;
+		group.entries = group.entries.filter((e) => !shadow(e));
+		if (group.entries.length === 0) groups.delete(key);
+	}
+
+	// The CNAME rules, on what is there, closed types included. A shadow takes no part.
+	const owners = new Map();
+	for (const group of groups.values()) {
+		if (group.entries.every(shadow)) continue;
+		let types = owners.get(group.name);
+		if (!types) owners.set(group.name, (types = new Map()));
+		types.set(group.type, group.entries.filter((e) => !shadow(e)));
+	}
+	const clashed = new Set();
+	for (const [name, types] of owners) {
+		const cnames = types.get(TYPE.CNAME);
+		if (!cnames) continue;
+		const count = cnames.reduce((n, e) => n + (e.records?.length || 1), 0);
+		let found = null;
+		if (name === zoneKey) found = { rank: 0, code: ZoneErrorCode.CNAME_AT_APEX, message: "a CNAME at the zone apex" };
+		else if (count > 1) found = { rank: 1, code: ZoneErrorCode.CNAME_MULTIPLE, message: `"${name}" carries ${count} CNAME records in view "${view}"` };
+		else if (types.size > 1) found = { rank: 2, code: ZoneErrorCode.CNAME_COEXISTENCE, message: `"${name}" has a CNAME beside other data in view "${view}"` };
+		if (!found) continue;
+		for (const e of cnames) {
+			clashed.add(e);
+			const held = aside.clash.get(e);
+			if (!held || found.rank < held.rank) aside.clash.set(e, found);
+		}
+	}
+
+	const closed = [];
+	for (const [key, group] of groups) {
+		const closers = group.entries.filter((e) => isBad(e) || clashed.has(e));
+		if (closers.length === 0) continue;
+		groups.delete(key);
+		closed.push({ owner: group.name, type: group.type, rows: group.entries });
+		for (const e of closers) {
+			if (!aside.where.has(e)) aside.where.set(e, new Set());
+			aside.where.get(e).add(view);
+		}
+		for (const e of group.entries) {
+			if (closers.includes(e)) continue;
+			if (!aside.beside.has(e)) aside.beside.set(e, { views: new Set(), closers: new Set() });
+			aside.beside.get(e).views.add(view);
+			for (const closer of closers) aside.beside.get(e).closers.add(closer);
+		}
+	}
+	return closed;
+}
+
+/** The order of two rows in the list: by `id`. */
+function byId(a, b) {
+	const x = String(a?.id ?? "");
+	const y = String(b?.id ?? "");
+	return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * The snapshot's list: one entry per set-aside row, sorted by `id`, stored values as they are (copied, so freezing
+ * the snapshot doesn't freeze the caller's rows). A good row that isn't served because of one stands in `beside`,
+ * once, under the entry with the smallest `id` among those that close it.
+ * @param {{ bad: Map, clash: Map, where: Map, beside: Map }} aside
+ * @returns {object[]}
+ */
+function asideList(aside) {
+	const stored = (row) =>
+		structuredClone({ id: row?.id ?? null, owner: row?.name ?? null, type: row?.type ?? null, view: row?.view ?? null, source: row?.source ?? null });
+	const entries = new Map();
+	for (const row of [...new Set([...aside.bad.keys(), ...aside.clash.keys()])].sort(byId)) {
+		const fault = aside.bad.get(row) ?? aside.clash.get(row);
+		entries.set(row, { ...stored(row), code: fault.code, message: fault.message, field: fault.field ?? null, where: [...(aside.where.get(row) ?? [])] });
+	}
+	for (const [row, { views, closers }] of [...aside.beside].sort(([a], [b]) => byId(a, b))) {
+		// Set aside in another view: it has an entry of its own.
+		if (entries.has(row)) continue;
+		const entry = entries.get([...closers].sort(byId)[0]);
+		(entry.beside ??= []).push({ ...stored(row), where: [...views] });
+	}
+	return [...entries.values()];
+}
+
+/**
+ * Every address that counts for the zone's privacy: what the variants serve, the closed groups, and the rows outside
+ * the zone. `unknown` says that an address or a type among the last two can't be read.
+ * @param {object} variants - compiled variants, with their `closed` groups
+ * @param {object[]} outside - the rows with no name in this zone
+ * @returns {{ addresses: object[], unknown: boolean }}
+ */
+function countAddresses(variants, outside) {
+	let unknown = false;
+	const rows = outside.length > 0 ? { nodes: {}, closed: outside.map((row) => ({ owner: String(row?.name), type: row?.type, rows: [row], outside: true })) } : null;
+	const addresses = addressRecords(rows ? { ...variants, " outside": rows } : variants, () => (unknown = true));
+	return { addresses, unknown };
 }
 
 /**
@@ -260,14 +464,19 @@ function resolveTable(options) {
  * @param {Array<object>} table - the parsed private table
  * @returns {{ setting: string, effective: "all"|"private", reason: string, detail: string|null }}
  */
-export function deriveVisibility(zone, addresses, table) {
+export function deriveVisibility(zone, addresses, table, unknown = false) {
 	const setting = zone.privateAddresses ?? "local";
 	const locked = zone.visibility ?? "auto";
 	if (locked === "private") return { setting, effective: "private", reason: "LOCKED_PRIVATE", detail: null };
 	if (locked === "all") return { setting, effective: "all", reason: "LOCKED_ALL", detail: null };
 	if (setting === "everyone") return { setting, effective: "all", reason: "AUTO_PROTECTION_OFF", detail: null };
+	const firstPublic = addresses.find((a) => !a.outside && !isPrivate(table, a.bytes));
+	// No public address is known, and somebody can't say: an address that can't be read, or a public one that only a
+	// row outside the zone holds (digby#77, cases 14 and 22).
+	if (!firstPublic && (unknown || addresses.some((a) => a.outside && !isPrivate(table, a.bytes)))) {
+		return { setting, effective: "all", reason: "AUTO_UNKNOWN", detail: null };
+	}
 	if (addresses.length === 0) return { setting, effective: "all", reason: "AUTO_NO_ADDRESSES", detail: null };
-	const firstPublic = addresses.find((a) => !isPrivate(table, a.bytes));
 	if (firstPublic) {
 		// A hint address names the record that carries it — SVCB/HTTPS — not the hint's own family (the Z2 r1 review's nit).
 		const carrier = firstPublic.carrier ?? firstPublic.type;
@@ -370,11 +579,11 @@ export function visibilityDetail(zoneValue, rrsets, privateRanges) {
  * @param {Array<object>} table - the parsed private table
  * @returns {{ [variant]: { nodes: object } } | null}
  */
-function stripVariants(zone, variants, addresses, table) {
+function stripVariants(zone, variants, addresses, table, unknown) {
 	if ((zone.privateAddresses ?? "local") !== "local") return null;
-	if (!addresses.some((a) => isPrivate(table, a.bytes))) return null;
+	if (!unknown && !addresses.some((a) => isPrivate(table, a.bytes))) return null;
 	const stripped = {};
-	for (const [name, variant] of Object.entries(variants)) stripped[name] = { nodes: stripNodes(variant.nodes, table, zoneKeyOf(zone)) };
+	for (const [name, variant] of Object.entries(variants)) stripped[name] = { nodes: stripNodes(variant.nodes, table, zoneKeyOf(zone), variant.closed ?? []) };
 	return deepFreeze(stripped);
 }
 
@@ -388,10 +597,21 @@ function zoneKeyOf(zone) {
  * @param {object} nodes - the variant's compiled nodes (frozen)
  * @param {Array<object>} table
  * @param {string} zoneKey
+ * @param {Array<{ owner: string, type: number|string, rows: object[] }>} closed - the variant's closed groups
  * @returns {object}
  */
-function stripNodes(nodes, table, zoneKey) {
+function stripNodes(nodes, table, zoneKey, closed) {
 	const stripped = {};
+	// The closed A and AAAA groups with an address that is known and public: only their marks may be seen outside.
+	const publicly = new Set();
+	const open = (type, record) => {
+		const bytes = recordBytes(type, record);
+		return bytes !== null && !isPrivate(table, bytes);
+	};
+	for (const group of closed) {
+		if (group.type !== TYPE.A && group.type !== TYPE.AAAA) continue;
+		if (group.rows.some((row) => Array.isArray(row.records) && row.records.some((record) => open(group.type, record)))) publicly.add(`${group.owner} ${group.type}`);
+	}
 	for (const [key, node] of Object.entries(nodes)) {
 		const rrsets = {};
 		for (const [typeText, rrset] of Object.entries(node.rrsets)) {
@@ -410,7 +630,16 @@ function stripNodes(nodes, table, zoneKey) {
 		}
 		// An owner left with no data is dropped: it answers NXDOMAIN unless it has children, and the empty
 		// non-terminal walk below restores it as an ENT when they do.
-		if (Object.keys(rrsets).length > 0) stripped[key] = { ent: false, delegation: false, glue: false, rrsets };
+		// THE MARK comes along, or the server would answer "no such name" for what is only set aside. A closed address
+		// type stays only when it is publicly known to exist, and a type that can't be read leaves nothing.
+		let mark = null;
+		if (node.aside) {
+			const types = node.aside.types.filter((type) => (type !== TYPE.A && type !== TYPE.AAAA) || publicly.has(`${key} ${type}`));
+			const rest = key !== zoneKey && types.includes(TYPE.CNAME);
+			const { below } = node.aside;
+			if (types.length > 0 || rest || below) mark = { types, rest, below };
+		}
+		if (Object.keys(rrsets).length > 0 || mark) stripped[key] = { ent: false, delegation: false, glue: false, rrsets, ...(mark ? { aside: mark } : {}) };
 	}
 	markCutsAndGlue(stripped, zoneKey);
 	markEmptyNonTerminals(stripped, zoneKey);
@@ -868,11 +1097,12 @@ function fold(c) {
  *   view-null entries it inherits carry null)
  * @param {object[]} rrsetList
  * @param {object} soa - the synthesized apex SOA (shared frozen object, placed on the apex node of every variant)
- * @param {{ requireApexNs?: boolean }} [opts] - `requireApexNs: false` relaxes the one COMPLETENESS rule (a disabled
- *   zone's content check runs everything else; the r2 review's M4)
- * @returns {{ nodes: object }}
+ * @param {{ requireApexNs?: boolean, aside?: object|null }} [opts] - `requireApexNs: false` relaxes the one COMPLETENESS
+ *   rule (a disabled zone's content check runs everything else; the r2 review's M4); `aside` sets refused rows aside
+ *   (digby#77) and then the answer carries `closed` too
+ * @returns {{ nodes: object, closed?: Array<{ owner: string, type: number|string, rows: object[] }> }}
  */
-function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true } = {}) {
+function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true, aside = null } = {}) {
 	// 1. Group the rrsets VISIBLE in this variant, per owner, split into the tagged entries (tagged `view` exactly)
 	//    and the view-null ones. The `all` variant is built from the view-null rrsets ONLY — it never carries a
 	//    tagged entry, because the server serves `variants[V] ?? variants.all` and a tagged entry belongs to its own
@@ -881,14 +1111,16 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	const owners = new Map();
 	for (const rr of rrsetList) {
 		if (rr.type === TYPE.SOA) continue; // the SOA lives on the zone value; an rrset cannot override it
-		const tag = rr.view ?? null;
-		if (isAll ? tag !== null : tag !== view && tag !== null) continue;
+		const tag = tagOf(aside, rr);
+		// A tag such as `Lan` also counts as tagged in `lan`, where it hides what it hid (case 17).
+		if (isAll ? tag !== null : tag !== view && tag !== null && !(aside && tagsOf(rr.view).lower === view)) continue;
 		const ownerKey = foldKey(rr.name);
 		let owner = owners.get(ownerKey);
 		if (!owner) owners.set(ownerKey, (owner = { name: ownerKey, tagged: new Map(), untagged: new Map() }));
 		const bucket = tag === null ? owner.untagged : owner.tagged;
-		let list = bucket.get(rr.type);
-		if (!list) bucket.set(rr.type, (list = []));
+		const type = !aside || isType(rr.type) ? rr.type : "?";
+		let list = bucket.get(type);
+		if (!list) bucket.set(type, (list = []));
 		list.push(rr);
 	}
 
@@ -915,12 +1147,15 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	//    a sourced record tagged view B is in B's variant, never in this one, and the override already decided the
 	//    tagged-versus-null question per owner above.
 	for (const group of groups.values()) {
-		const tags = new Set(group.entries.map((e) => e.view ?? null));
+		const tags = new Set(group.entries.map((e) => tagOf(aside, e)));
 		for (const tag of tags) {
-			const hasManual = group.entries.some((e) => (e.source ?? "manual") === "manual" && (e.view ?? null) === tag);
-			if (hasManual) group.entries = group.entries.filter((e) => (e.source ?? "manual") === "manual" || (e.view ?? null) !== tag);
+			const hasManual = group.entries.some((e) => (e.source ?? "manual") === "manual" && tagOf(aside, e) === tag);
+			if (hasManual) group.entries = group.entries.filter((e) => (e.source ?? "manual") === "manual" || tagOf(aside, e) !== tag);
 		}
 	}
+
+	// A group with a set-aside row is closed: it leaves no rrset, only a mark (digby#77).
+	const closed = aside ? closeGroups(aside, zoneKey, view, groups) : [];
 
 	// 4. Merge the surviving entries of each group into one snapshot rrset.
 	const nodes = { [zoneKey]: { ent: false, delegation: false, glue: false, rrsets: { [TYPE.SOA]: soa } } };
@@ -938,6 +1173,17 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 		};
 	}
 
+	// The marks: what the server answers with an error. A name with only closed groups still exists.
+	for (const { owner, type } of closed) {
+		let node = nodes[owner];
+		if (!node) nodes[owner] = node = { ent: false, delegation: false, glue: false, rrsets: {} };
+		const mark = (node.aside ??= { types: [], rest: false, below: false });
+		if (type !== "?") mark.types.push(type);
+		mark.types.sort((a, b) => a - b);
+		if (type === "?" || (type === TYPE.CNAME && owner !== zoneKey)) mark.rest = true;
+		if (type === TYPE.NS && owner !== zoneKey) mark.below = true;
+	}
+
 	// 5. The CNAME rules, per variant, on the merged data — judged AFTER the override (ZR-6, CLDMV/digby#64),
 	//    so a tagged CNAME beside an untagged A compiles: the variant carries one or the other, never both.
 	for (const [key, node] of Object.entries(nodes)) {
@@ -953,7 +1199,8 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 
 	// 7. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
 	//    DISABLED zone's content check relaxes.
-	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS]) {
+	// An apex NS that is stored but set aside is not missing.
+	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS] && !nodes[zoneKey].aside?.types.includes(TYPE.NS)) {
 		refuse(ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS });
 	}
 
@@ -962,7 +1209,7 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	//    and never at or below a zone cut, where the child zone owns the name space.
 	markEmptyNonTerminals(nodes, zoneKey);
 
-	return { nodes: deepFreeze(nodes) };
+	return aside ? { nodes: deepFreeze(nodes), closed } : { nodes: deepFreeze(nodes) };
 }
 
 /**
@@ -999,7 +1246,7 @@ function markCutsAndGlue(nodes, zoneKey) {
  */
 function markEmptyNonTerminals(nodes, zoneKey) {
 	const cutKeys = Object.keys(nodes).filter((k) => k !== zoneKey && nodes[k].delegation === true);
-	const recordKeys = Object.keys(nodes).filter((k) => k !== zoneKey && Object.keys(nodes[k].rrsets).length > 0);
+	const recordKeys = Object.keys(nodes).filter((k) => k !== zoneKey && (Object.keys(nodes[k].rrsets).length > 0 || nodes[k].aside));
 	for (const key of recordKeys) {
 		for (let parent = parentOf(key); parent && parent !== zoneKey; parent = parentOf(parent)) {
 			if (nodes[parent]) continue;
@@ -1191,6 +1438,8 @@ function viewFingerprint(nodes) {
 			const records = Number(type) === TYPE.SOA ? rrset.records.map(soaWithoutSerial) : rrset.records;
 			lines.push(`${key}|${type}|${rrset.ttl}|${canon(records)}`);
 		}
+		// A set-aside record changes the answers, so it changes the content (digby#77).
+		if (node.aside) lines.push(`${key}|aside|${canon(node.aside)}`);
 	}
 	return lines.join("\n");
 }
@@ -1271,6 +1520,7 @@ function disabledSnapshot(zone, previous, now, extras = {}) {
 		stripped: null,
 		privateAddresses: extras.privateAddresses ?? null,
 		visibility: extras.visibility ?? null,
+		...(extras.aside?.length > 0 ? { aside: extras.aside } : {}),
 		fingerprint: zoneFingerprint({})
 	});
 }

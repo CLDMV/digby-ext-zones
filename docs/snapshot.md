@@ -41,7 +41,9 @@ An rrset's `view` only has to match the view-name grammar (ZR-1, below) and neve
   privateAddresses: "local",    // the zone's setting: "local" | "everyone"
   visibility: {                 // the §10.5 report: the locked settings, or `auto` derived (see "Zone visibility")
     setting: "local", effective: "private", reason: "AUTO_ALL_PRIVATE", detail: "all 1 address records are private"
-  }
+  },
+  held: "outside",              // ONLY when nobody can say whether the zone is private (see "Zone visibility")
+  aside: [ /* … */ ]            // ONLY when records are set aside (see "Records that are set aside")
 }
 ```
 
@@ -194,6 +196,24 @@ RFC 1034 exclusivity, per variant, checked on the MERGED data — after the over
 
 Private means the record's wire bytes fall inside a `privateRanges` entry — the table the app pins as zones' `privateRanges` setting, matched by the masked-prefix byte compare over the wire codec's own A/AAAA parse. Families are matched as they are: an IPv4-mapped AAAA (`::ffff:192.0.2.5`) does NOT match a v4 range — put the mapped form in the table when mapped clients must count as private.
 
+## Records that are set aside (CLDMV/digby#77)
+
+With `aside: true`, which only the persisted compile pass gives, a stored record that a rule refuses no longer refuses its zone. It is set aside: not served, not deleted, listed with its reason, and the rest of the zone compiles. Faults of the zone itself (its value, no SOA, no NS stored at all, an apex NS only under tags, records in a forward or stub zone) are refused as without it, and a fault that isn't about a record (the wire not being ready, for one) is thrown on.
+
+**A record that is set aside keeps its place.** It still hides what it hid, still counts for the zone's privacy, and its name still exists. The name and type it would be served under are closed in each variant where it would have been, the good rows of the same name and type included, and the node carries a mark:
+
+```js
+aside: { types: [16], rest: false, below: false }  // only on a node with something closed
+```
+
+`types` are the closed types, which answer an error; `rest` says every type the node has no data for does too (a CNAME, or a row whose type can't be read; not for a CNAME at the zone's own name); `below` says every question at or below the name does (an NS that isn't the zone's own). A tag that isn't a view name (`Lan`) closes its type in `lan` too and hides the untagged record there, unless a good record of that type, or a good CNAME, is tagged `lan`; a tag that can't be a variant counts as untagged. The marks are part of the fingerprint, so setting a record aside and repairing it each bump the serial once.
+
+The stripped copies carry the marks, with two exceptions: a closed A or AAAA stays only if one of its addresses is known and public, and a row whose type can't be read leaves no mark. The copy is also made when an address can't be read.
+
+The snapshot's `aside` lists one entry per row, sorted by `id`: `{ id, owner, type, view, source, code, message, field, where, beside? }`, the stored values as they are. `where` names the variants in which the row closes something, and is empty when it closes nothing (hidden, no name in the zone, a bad SOA-typed row). `beside` lists the good rows not served because of it, `{ id, owner, type, view, source, where }`. A disabled zone's snapshot carries the list too.
+
+A zone with records set aside is not to be handed out to a secondary: a zone transfer can't say "this name has an error", and the secondary would answer that the name doesn't exist. That belongs to the transfer extension's design; nothing is built for it here.
+
 ## Zone visibility (CLDMV/digby#64 §10.5)
 
 The snapshot carries `visibility: { setting, effective: "all" | "private", reason, detail }`, derived on every compile — the locked settings (`LOCKED_PRIVATE` / `LOCKED_ALL`), or `auto` reading the address summary of the variants after the override (every A and AAAA, glue included, plus the SVCB/HTTPS hints; targets never followed):
@@ -204,6 +224,9 @@ The snapshot carries `visibility: { setting, effective: "all" | "private", reaso
 | `AUTO_NO_ADDRESSES` | all | — (no address records: names only) |
 | `AUTO_HAS_PUBLIC` | all | the first public address's owner and the record that carries it |
 | `AUTO_ALL_PRIVATE` | private | the count ("all 12 address records are private") |
+| `AUTO_UNKNOWN` | all, with `held: "outside"`; private for a disabled zone | — (nobody can say, see below) |
+
+**What counts.** A record that is set aside still counts: the addresses of every row left after the override, closed or not, and those of rows with no name in the zone. A private address of such a row counts as private. A public one of a row outside the zone, when it is the only public address known, counts as "can't say"; so does an A, AAAA, SVCB or HTTPS value, or a type, that can't be read in a closed or outside row. If somebody can't say, no public address is known and the zone is `auto` with `privateAddresses: "local"`, the snapshot gets `held: "outside"` and `visibility.effective: "all"` with `AUTO_UNKNOWN`: LAN clients are answered, the server holds the zone for everyone else. A disabled zone gets no `held`, so there it is `"private"`, or clients outside the LAN would learn that the zone exists.
 
 Forward and stub zones derive `auto` from where they send queries (`forward.to` / `secondary.primaries`, `host:port` and `[v6]:port` split before the match): all private makes the zone private, any public makes it visible. A secondary derives from its transferred content, like a primary. A non-LAN client sees a private zone as absent — the closest visible enclosing zone answers, otherwise REFUSED with no SOA; never an apex NXDOMAIN, which would carry the zone's SOA and be cached negatively (the server implements this). The compile pass logs each change of effective visibility with its reason against the in-memory previous snapshot (after a restart the first compile logs the current state as "initial"), and `check` and the zone list chip report the same derivation. The serial and the fingerprint cover `variants` only: the stripped copies and a `privateRanges` change bump nothing (§10.10).
 

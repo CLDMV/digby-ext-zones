@@ -34,6 +34,7 @@
 
 import { TYPE, formatName, formatRdata, isWireError, parseName, parseRdata, typeToString } from "./codec.mjs";
 import { ZoneErrorCode, refuse } from "./errors.mjs";
+import { safeText, typeName } from "./aside-state.mjs";
 
 /**
  * Export a zone value and its rrset values as one master file.
@@ -160,6 +161,14 @@ export function exportSnapshot(snapshot, { view } = {}) {
 		for (const type of types) {
 			const rrset = node.rrsets[type];
 			emitRrset(lines, ownerForm(ownerLabels, originLabels), type, rrset.ttl, def, rrset.records, rrset.comment, { zone: snapshot.zone });
+		}
+	}
+	// What the file leaves out (digby#77), as comments: the set-aside records that concern this variant (or close
+	// nothing), and the good ones not served because of them. Stored values are made safe: none may start a line.
+	for (const entry of snapshot.aside ?? []) {
+		if (entry.where.length === 0 || entry.where.includes(chosen)) lines.push(`; set aside: ${safeText(entry.owner)} ${typeName(entry.type)}: ${safeText(entry.code)}`);
+		for (const good of entry.beside ?? []) {
+			if (good.where.includes(chosen)) lines.push(`; not exported: ${safeText(good.owner)} ${typeName(good.type)}`);
 		}
 	}
 	return lines.join("\n") + "\n";

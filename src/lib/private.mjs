@@ -113,11 +113,11 @@ function parseRangeEntry(entry) {
  * One address rdata parsed and encoded: a parsed value goes straight through, a stored presentation string is
  * parsed first (the stored form is strings, digby#61) — and an SVCB/HTTPS record held as a string comes back as
  * its parsed value, so the summary reads hints off stored rows and parsed rows alike (the Z2 r1 review's MF2).
- * The ONE swallow in this module, pinned in tests/catch-sites.test.vitest.mjs: only a WIRE error is a skip (a bad
- * table address, a stored record or hint the codec refuses — operator and store data, warned or skipped), because
- * a record skip cannot happen on the served path (the served rows are already parsed, digby#61). Everything else —
- * a TypeError from a broken wire leaf, WIRE_NOT_READY — is a fault and propagates: a fail-open catch here would
- * silently serve private addresses and mark the zone visible.
+ * The ONE swallow in this module, pinned in tests/catch-sites.test.vitest.mjs: only a WIRE error answers null (a bad
+ * table address, a stored record or hint the codec refuses — operator and store data). A bad table address is warned
+ * about; a stored address the codec refuses is one its caller can't read. Everything else — a TypeError from a broken
+ * wire leaf, WIRE_NOT_READY — is a fault and propagates: a fail-open catch here would silently serve private addresses
+ * and mark the zone visible.
  * @param {number} type - the record's type (A or AAAA for the address itself; the SVCB/HTTPS record whose hint is being read)
  * @param {unknown} value - the rdata value or canonical presentation string
  * @returns {{ value: unknown, bytes: Uint8Array } | null} null only for a wire error
@@ -126,7 +126,7 @@ function wireValue(type, value) {
 	try {
 		const parsed = typeof value === "string" ? parseRdata(type, value) : value;
 		return { value: parsed, bytes: encodeRdataBytes(type, parsed) };
-		// catch-exempt: the range-entry skip warns and a record skip cannot happen on the served path — a wire error (a bad table address, a stored record the codec refuses) is skipped, any other failure is a fault and propagates
+		// catch-exempt: only a wire error answers null — a bad table address is warned about, a stored address the codec refuses is one its caller can't read; any other failure is a fault and propagates
 	} catch (err) {
 		if (!isWireError(err)) throw err;
 		return null;
@@ -172,49 +172,70 @@ export function isPrivate(table, bytes) {
  * SVCB/HTTPS `ipv4hint`/`ipv6hint`. Records arrive as parsed values OR as the stored presentation strings (the
  * disabled compile, the §10.6 leaf and the editor drafts hold strings — the served compile parses first), so each
  * SVCB/HTTPS record is parsed here before its hints are read: every code path summarises the same addresses. A
- * stored record the codec refuses (only data written outside the validate leaf can put one there; the compile pass
- * classifies it a refusal) is SKIPPED here, never thrown, so the visibility derivation and the stripping decision
- * cannot fault the pass. Each address is reported once per (owner, type, address); a hint address carries the
- * record that holds it as `carrier`, so the visibility report names SVCB/HTTPS, not the hint's family.
- * @param {object} variants - the compiled variants (`{ [variant]: { nodes } }`)
- * @returns {Array<{ owner: string, type: number, carrier?: number, address: string, bytes: Uint8Array }>}
+ * stored record the codec refuses (only data written outside the validate leaf can put one there) is SKIPPED here,
+ * never thrown, so the visibility derivation and the stripping decision cannot fault the pass. Each address is
+ * reported once per (owner, type, address); a hint address carries the record that holds it as `carrier`, so the
+ * visibility report names SVCB/HTTPS, not the hint's family.
+ *
+ * A record that is set aside still counts (digby#77): a variant's `closed` groups hold the rows that left no rrset,
+ * and their addresses are read too. `onUnreadable` hears of every value or type that can't be read: in a closed group,
+ * and in the rrsets of a disabled zone, whose stored values no compile has judged.
+ * @param {object} variants - the compiled variants (`{ [variant]: { nodes, closed? } }`); a closed group is
+ *   `{ owner, type, rows, outside? }`, `outside` for a row with no name in the zone
+ * @param {() => void} [onUnreadable] - called for each row, or address in it, that can't be read
+ * @returns {Array<{ owner: string, type: number, carrier?: number, address: string, bytes: Uint8Array, outside?: true }>}
  */
-export function addressRecords(variants) {
+export function addressRecords(variants, onUnreadable = () => {}) {
 	const out = [];
 	const seen = new Set();
+	/** One address, unless it was reported before; false when it can't be read. */
+	const add = (owner, type, value, extra) => {
+		const key = `${extra.outside ? "outside " : ""}${owner}|${type}|${describe(value)}`;
+		if (seen.has(key)) return true;
+		const parsed = wireValue(type, value);
+		if (parsed === null) return false;
+		seen.add(key);
+		out.push({ owner, type, address: addressText(value), bytes: parsed.bytes, ...extra });
+		return true;
+	};
+	/** One A, AAAA, SVCB or HTTPS record of the owner; false when something in it can't be read. */
+	const read = (owner, type, record, outside) => {
+		const extra = outside ? { outside: true } : {};
+		if (type === TYPE.A || type === TYPE.AAAA) return add(owner, type, record, extra);
+		const parsed = wireValue(type, record);
+		if (parsed === null) return false;
+		const value = parsed.value;
+		const params = value && typeof value === "object" && Array.isArray(value.params) ? value.params : [];
+		let all = true;
+		for (const param of params) {
+			if (param?.key !== SVC_IPV4HINT && param?.key !== SVC_IPV6HINT) continue;
+			const hintType = param.key === SVC_IPV4HINT ? TYPE.A : TYPE.AAAA;
+			for (const address of Array.isArray(param.value) ? param.value : []) {
+				if (!add(owner, hintType, address, { carrier: type, ...extra })) all = false;
+			}
+		}
+		return all;
+	};
 	for (const variant of Object.values(variants ?? {})) {
 		for (const [owner, node] of Object.entries(variant?.nodes ?? {})) {
 			for (const [typeText, rrset] of Object.entries(node?.rrsets ?? {})) {
 				const type = Number(typeText);
-				if (type === TYPE.A || type === TYPE.AAAA) {
-					for (const record of rrset?.records ?? []) {
-						const key = `${owner}|${type}|${describe(record)}`;
-						if (seen.has(key)) continue;
-						const parsed = wireValue(type, record);
-						if (parsed === null) continue;
-						seen.add(key);
-						out.push({ owner, type, address: addressText(record), bytes: parsed.bytes });
-					}
-				} else if (type === TYPE.SVCB || type === TYPE.HTTPS) {
-					for (const record of rrset?.records ?? []) {
-						const parsed = wireValue(type, record);
-						if (parsed === null) continue;
-						const value = parsed.value;
-						const params = value && typeof value === "object" && Array.isArray(value.params) ? value.params : [];
-						for (const param of params) {
-							if (param?.key !== SVC_IPV4HINT && param?.key !== SVC_IPV6HINT) continue;
-							const hintType = param.key === SVC_IPV4HINT ? TYPE.A : TYPE.AAAA;
-							for (const address of Array.isArray(param.value) ? param.value : []) {
-								const key = `${owner}|${hintType}|${describe(address)}`;
-								if (seen.has(key)) continue;
-								const bytes = recordBytes(hintType, address);
-								if (bytes === null) continue;
-								seen.add(key);
-								out.push({ owner, type: hintType, carrier: type, address: addressText(address), bytes });
-							}
-						}
-					}
+				if (type !== TYPE.A && type !== TYPE.AAAA && type !== TYPE.SVCB && type !== TYPE.HTTPS) continue;
+				for (const record of rrset?.records ?? []) if (!read(owner, type, record, false)) onUnreadable();
+			}
+		}
+		for (const { owner, type, rows, outside } of variant?.closed ?? []) {
+			for (const row of rows) {
+				// A row in a group of no readable type, or outside the zone, may have any type of its own.
+				const of = outside ? row?.type : type;
+				if (!Number.isInteger(of) || of < 0 || of > 0xffff) {
+					onUnreadable();
+					continue;
 				}
+				if (of !== TYPE.A && of !== TYPE.AAAA && of !== TYPE.SVCB && of !== TYPE.HTTPS) continue;
+				const records = Array.isArray(row.records) ? row.records : [];
+				if (records.length === 0) onUnreadable();
+				for (const record of records) if (!read(owner, of, record, outside === true)) onUnreadable();
 			}
 		}
 	}

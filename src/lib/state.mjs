@@ -23,6 +23,7 @@
  */
 
 import { foldKey } from "./compiler.mjs";
+import { clearAside } from "./aside-state.mjs";
 
 /** zone name (folded) → the frozen compiled snapshot of its last successful compile. */
 const snapshots = new Map();
@@ -138,6 +139,8 @@ export function clearSnapshots() {
 	failedMarks.clear();
 	olderMarks.clear();
 	holds.clear();
+	// What is known about set-aside records goes with the snapshots it came from.
+	clearAside();
 	currentEpoch++;
 	finished = false;
 	counter++;
