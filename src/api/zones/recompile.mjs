@@ -21,7 +21,7 @@
  * this package's own work.
  *
  * The pass runs in the 250 ms job, not here (CLDMV/digby#85, #73, #92): the leaf asks for it (src/lib/requests.mjs) and waits for
- * its results. So it saves serials whoever asked, never sees what the caller's action has not saved, and never runs beside a tick.
+ * its results. So it saves serials whoever asked, never sees what the caller's action has not saved, and never runs beside that job's tick.
  * An action that has already written, or holds the database, is refused `RECOMPILE_AFTER_WRITE`: the pass would wait for it. An
  * action can't save anything after `recompile()` (`io-sealed`).
  */
