@@ -36,6 +36,7 @@ import { foldKey } from "../../lib/compiler.mjs";
 import { randomUUID } from "node:crypto";
 import { compileAll, enqueue, isConflict } from "../../lib/compile-run.mjs";
 import { createHolds, setHolds, stopHolds } from "../../lib/holds.mjs";
+import { CHANGED_JOB, createRequests, setRequests, stopRequests } from "../../lib/requests.mjs";
 import { buildContainer, createPush } from "../../lib/push.mjs";
 import { clearSnapshots, pendingHold } from "../../lib/state.mjs";
 
@@ -52,9 +53,8 @@ const MAX_WAIT_MS = 5000;
 /** How long a failed pass waits before the tick retries it — at most one retry every 5 s while it keeps failing
  * (the r3 review's S-new-5; the dirty zones stay dirty, so the retry needs no new record write). */
 const RETRY_MS = 5000;
-/** The scheduler job names — the harness fires them by name, and `deactivate` cancels both. */
+/** The boot job's name (the changed job's is `CHANGED_JOB`, src/lib/requests.mjs) — the harness fires them by name, and `deactivate` cancels both. */
 const BOOT_JOB = "digby-ext-zones.compile.boot";
-const CHANGED_JOB = "digby-ext-zones.compile.changed";
 
 /**
  * The tick the changed job runs: one pass when something changed — ONLY the zones the change announcements named
@@ -354,12 +354,16 @@ export function compileTick({
  * The body of the 250 ms job (the scheduler runs it as one action): the holds that were neither committed nor released after 15 minutes
  * count as committed first, so their zones are due in this tick; then the tick; then the push, which returns at once. The job's answer is
  * the tick's, so the scheduler (and the composed suites) await the pass. Exported for the unit suite.
- * @param {{ holds: { expire(): void }, tick: { tick(): Promise<unknown> }, push: { run(): unknown } }} parts
+ *
+ * A `recompile` that waits gets its full pass here INSTEAD of the tick, and the tick's lists and back-off stay as they are. Not in the
+ * attempt after two conflicts, which holds the database (`writing`): the pass's own small actions would join it, so the tick runs and
+ * the request waits for the next run.
+ * @param {{ holds: { expire(): void }, tick: { tick(): Promise<unknown> }, push: { run(): unknown }, requests?: { waiting(): boolean, run(): Promise<unknown> }, writing?: () => boolean }} parts
  * @returns {Promise<unknown>}
  */
-export function changedJob({ holds, tick, push }) {
+export function changedJob({ holds, tick, push, requests, writing = () => false }) {
 	holds.expire();
-	const pass = tick.tick();
+	const pass = requests?.waiting() && !writing() ? requests.run() : tick.tick();
 	push.run();
 	return pass;
 }
@@ -470,7 +474,10 @@ export function activate(context) {
 	if (typeof afterCommit !== "function" || typeof onRollback !== "function") {
 		throw new Error("digby-ext-zones needs the host's self.host.actions.afterCommit and onRollback — the host does not publish them");
 	}
-	// The full pass (no `zones`) is what the boot tick and `recompile` run; the tick's passes carry the dirty zones,
+	// What a requested pass needs (src/lib/requests.mjs): a small action for each write, and whether the job's attempt holds the database.
+	const actionRun = self.host.actions.run;
+	const writing = self.host.storage.writing;
+	// The full pass (no `zones`) is what the boot tick and a requested pass run; the tick's passes carry the dirty zones,
 	// whose rows the pass reads by the stored folded `zone` field through the keyed read (the r4 review's M11) —
 	// never a full read of the rrset table per tick.
 	const run = (zones, extra = {}) =>
@@ -520,9 +527,14 @@ export function activate(context) {
 		readSetting: (name) => settingsGet(name)
 	});
 	setHolds(holds);
+	// The full pass `recompile` asks for: it only reads in the job's action, and each serial write and the clean-up are small actions.
+	const requests = createRequests({
+		pass: () => run(undefined, { item: (fn) => actionRun("digby-ext-zones.compile", fn) })
+	});
+	setRequests(requests);
 	// The 250 ms job runs the tick and returns ITS promise (the scheduler never overlaps a job with itself, and the composed
 	// suites await the pass through it); `push.run()` returns at once and never adds a second job.
-	_changedJob = schedulerEvery(QUIET_MS, () => changedJob({ holds, tick: tickState, push }), { name: CHANGED_JOB });
+	_changedJob = schedulerEvery(QUIET_MS, () => changedJob({ holds, tick: tickState, push, requests, writing }), { name: CHANGED_JOB });
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });
 	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
 	// `data:changed` goes out on (emitHost: the ext-host's own listeners hear every emit whatever its addressee).
@@ -547,6 +559,8 @@ export function deactivate() {
 	// scheduler is shared across extensions — its jobs are not cancelled at an extension's deactivate, only at host
 	// shutdown).
 	while (_offs.length) _offs.pop()?.();
+	// The requests no pass has taken are answered `NOT_READY` before their job goes.
+	stopRequests();
 	_bootJob?.cancel();
 	_bootJob = null;
 	_changedJob?.cancel();

@@ -19,8 +19,8 @@
  * AND the content fingerprint beside it (the r2 review's M5) written back onto the zone record. The plan's §6.4: the
  * zone's `serial` is server-written, and a compile that changes a view's content bumps it; the fingerprint is what the
  * NEXT compile — a restart among them — compares against, so an unchanged zone keeps its serial across boots. The pass
- * runs from the root leaf's pinned scheduler jobs (the debounce tick, the boot compile) and from
- * `self.zones.recompile`; it is pure over injected `query` / `apply` so the unit suite runs it with no host.
+ * runs from the root leaf's pinned scheduler jobs (the debounce tick, the boot compile, and the full pass
+ * `self.zones.recompile` asks the 250 ms job for); it is pure over injected `query` / `apply` so the unit suite runs it with no host.
  *
  * A zone that refuses to compile (an incomplete one — no apex NS yet, or a half-built import) does not fail the pass:
  * it is reported `{ ok: false, code }` and its last good snapshot (if any) stands — and the failure is LOGGED (the r2
@@ -186,8 +186,7 @@ export function enqueue(job) {
  *   action commits, and drops it when the action is rolled back. Absent, or false outside an action, the line is written at once
  * @param {(name: string) => Promise<unknown>} [opts.readSetting] - the captured own-settings read (the root leaf
  *   hands `context.storage.settings.get` captured at activate — the jobs are not wrapped in `lockCaller`, so
- *   `self.host.settings.get` must not be used there, §10.8; the `recompile` leaf runs in a call, so it hands
- *   `self.host.settings.get`): the pass reads `privateRanges` at its start, a
+ *   `self.host.settings.get` must not be used there, §10.8): the pass reads `privateRanges` at its start, a
  *   rejected read faulting the pass
  * @param {string[]} [opts.zones] - the zones to compile, by name or folded key (the tick's dirty-zones pass, the r3
  *   review's M7.6): only these zone records are compiled, and the removed-zone sweep covers only these keys. Default
@@ -195,6 +194,9 @@ export function enqueue(job) {
  * @param {boolean} [opts.due] - this is the pass of the zones due now (section 4.7): a conflict restart of the job's action (see {@link isConflict})
  *   is then not a fault. It is reported as `conflict: true`, with no line, no marks and no settled hold, and the tick puts itself back as it
  *   found it. Any other pass (the default) treats a conflict like any other fault.
+ * @param {(fn: () => Promise<unknown>) => Promise<unknown>} [opts.item] - runs `fn` as a small action of its own (CLDMV/digby#85): a
+ *   requested pass, whose calling action only reads. Each serial write is one, and so is the clean-up, which reads the zones and records
+ *   again before it deletes. Snapshots, holds and the summary line follow the save. Absent, the pass writes in the action it runs in
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, message?: string }>>}
  *   one entry per zone record, in store order
  */
@@ -210,12 +212,13 @@ export async function compileAll({
 	zones,
 	readSetting,
 	afterCommit,
-	due = false
+	due = false,
+	item
 } = {}) {
 	// The epoch is read HERE, when the pass is asked for, not when it starts: a pass queued behind another one when zones is
 	// switched off and on belongs to the activation that asked for it (section 4.6).
 	const startEpoch = marks ? marks.epoch() : 0;
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due });
+	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item });
 	return enqueue(run);
 }
 
@@ -224,7 +227,7 @@ export async function compileAll({
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due }) {
+async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item }) {
 	// A pass from an earlier epoch leaves the marks alone, can't finish the activation that came after it, and writes no
 	// snapshot into it (section 4.6). With no marks the pass keeps none; `live()` is then false, but a pass over its own
 	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
@@ -351,7 +354,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				const serialOf = snap.serial !== undefined && snap.serial !== null;
 				const changed = (serialOf ? snap.serial !== zone.serial : false) || snap.fingerprint !== zone.fingerprint;
 				if (changed) {
-					const res = await apply({
+					const write = () => apply({
 						recordType: "zone",
 						op: "update",
 						id: zone.id,
@@ -365,6 +368,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 						// a FRESH base (the next pass re-reads the row).
 						base: { ...zone }
 					});
+					const res = await (item ? item(write) : write());
 					// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
 					// failure used to be swallowed and the stored serial left behind the compiled content. A throw here
 					// leaves the zone's last good snapshot standing and reports the zone not compiled.
@@ -468,15 +472,44 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		...(only ? [...only].filter((key) => !stored.has(key)) : []),
 		...heldGone
 	]);
+	// The tombstone carries the revision and the row as this pass read them (CLDMV/digby#84), the way the serial write
+	// above does. The store's delete does not refuse on them: it applies, files a review item for a record that moved
+	// on, and answers `tombstoned`. What stops a delete after a change since the read is the write gate of the action
+	// the delete runs in (the scheduler's tick, or the clean-up's own action): it fails with `action-conflict`.
+	const remove = (rr) => apply({ recordType: "rrset", op: "delete", id: rr.id, ifRevision: rr.rowVersion, base: { ...rr } });
+	// THE CLEAN-UP OF A REQUESTED PASS (`item`, CLDMV/digby#85) is one small action: it reads the zones and the records again,
+	// so a zone that was brought back since the first reads keeps its records, and a change that lands before its first delete
+	// restarts it. Only zones that were already up for it are touched. The deletes run one after another, each outcome settled
+	// on its own and classified below, after the action has saved; a conflict is thrown on, so the action starts again.
+	const cleanUp = async () => {
+		const storedNow = new Set((await query("zone")).map((z) => foldKey(z.name)));
+		const left = (await query("rrset")).filter((rr) => suspects.has(foldKey(rr.zone)) && !storedNow.has(foldKey(rr.zone)));
+		const sent = new Map();
+		for (const rr of left) {
+			const outcome = (async () => remove(rr))();
+			const [settled] = await Promise.allSettled([outcome]);
+			if (settled.status === "rejected" && isConflict(settled.reason)) throw settled.reason;
+			sent.set(rr, outcome);
+		}
+		return { storedNow, left, sent };
+	};
+	/** The deletes the clean-up's action has made already (rrset row → its outcome); empty without `item`. */
+	let sent = new Map();
 	// When the second read cannot be made, nothing is removed, dropped or cleared for the zones that were up for it, and they
 	// are reported as an operational fault, like a store error in the sweep below: the tick keeps them dirty and retries
 	// them with the backoff, so the clean-up is tried again by the next pass. The rest of the pass goes on and ends as
 	// any pass does. (The read is settled, not caught: the rejection is the answer, and a failure is data here.)
 	if (suspects.size > 0) {
-		const [again] = await Promise.allSettled([(async () => query("zone"))()]);
+		const [again] = await Promise.allSettled([(async () => (item ? item(cleanUp) : query("zone")))()]);
 		if (again.status === "fulfilled") {
-			for (const z of again.value) stored.add(foldKey(z.name));
-			orphans = orphans.filter((rr) => !stored.has(foldKey(rr.zone)));
+			if (item) {
+				for (const key of again.value.storedNow) stored.add(key);
+				orphans = again.value.left;
+				sent = again.value.sent;
+			} else {
+				for (const z of again.value) stored.add(foldKey(z.name));
+				orphans = orphans.filter((rr) => !stored.has(foldKey(rr.zone)));
+			}
 			swept = swept.filter((key) => !stored.has(key));
 		} else {
 			const err = again.reason;
@@ -485,7 +518,11 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			// Whether these zones are stored now is not known, so their marks are left as they are (not cleared below).
 			for (const key of suspects) stored.add(key);
 			if (!(due && isConflict(err)))
-				log(`the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`);
+				log(
+					item
+						? `the removed-zone sweep was not saved, so it removed nothing: ${err?.message ?? String(err)}`
+						: `the removed-zone sweep could not read the zone list again, so it removed nothing — the zones stay dirty and are retried: ${err?.message ?? String(err)}`
+				);
 			for (const key of suspects) results.push({ zone: key, ok: false, fault: true, error: err, message: err?.message ?? String(err) });
 		}
 	}
@@ -496,16 +533,13 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	let sweepConflicted = 0;
 	const deletedIds = []; // the ids of the records this pass really deleted, in the order it read them (CLDMV/digby#86)
 	// The summary line waits for the commit: until then nothing is deleted for good (a deadline, a database error or a conflict undoes all of
-	// it). It is asked for BEFORE the first delete, because an action that has ended in between takes no more callbacks.
+	// it). It is asked for BEFORE the first delete, because an action that has ended in between takes no more callbacks. With `item` the
+	// clean-up's action has saved by now, so the line is written at once.
 	let summary = null;
-	const heldBack = orphans.length > 0 && typeof afterCommit === "function" && afterCommit(() => summary !== null && log(summary)) === true;
+	const heldBack = !item && orphans.length > 0 && typeof afterCommit === "function" && afterCommit(() => summary !== null && log(summary)) === true;
 	for (const rr of orphans) {
 		try {
-			// The tombstone carries the revision and the row as this pass read them (CLDMV/digby#84), the way the serial write
-			// above does. The store's delete does not refuse on them: it applies, files a review item for a record that moved
-			// on, and answers `tombstoned`. What stops a delete after a change since the read is the write gate of the action
-			// the pass runs in (the scheduler's tick): the delete fails with `action-conflict` and the next pass reads again.
-			const res = await apply({ recordType: "rrset", op: "delete", id: rr.id, ifRevision: rr.rowVersion, base: { ...rr } });
+			const res = await (sent.get(rr) ?? remove(rr));
 			if (!res || (res.status !== "tombstoned" && res.status !== "noop" && res.status !== "applied")) {
 				// The same classification the catch below runs (the r4 review's M2, the nit: consistent, not a bare
 				// log line) — an unexpected status is thrown into it, and (unreachable today: the store answers

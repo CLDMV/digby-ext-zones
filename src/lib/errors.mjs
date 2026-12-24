@@ -79,6 +79,8 @@ export const ZoneErrorCode = Object.freeze({
 	NEEDS_TRANSACTION: "NEEDS_TRANSACTION", // a real run outside one transactional action: a failure partway could not be undone, so nothing is read or written
 	RESOLVE_STALE: "RESOLVE_STALE", // the store answered `conflict`, `not-found` or a unique-key clash, or a write came back with a review — the data changed after the read (RS-8)
 	VIEW_CONFLICT: "VIEW_CONFLICT", // strict mode: unresolved conflicts answer the refusal with their count; the list comes from a dry run (RS-7)
+	// The recompile leaf (CLDMV/digby#92)
+	RECOMPILE_AFTER_WRITE: "RECOMPILE_AFTER_WRITE", // the caller's action has already written, or holds the database: the pass would wait for it
 	// Wiring
 	WIRE_NOT_READY: "WIRE_NOT_READY" // a call reached the wire before activate() captured the surface (setWire not yet called)
 });
