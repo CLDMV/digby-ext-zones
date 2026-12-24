@@ -183,6 +183,8 @@ describe("a view removal", () => {
 		await primary(zone);
 		const ids = { one: await save(zone, `*.${zone}`, TXT, ['"seed"'], "office") };
 		rewrite(ids.one, { type: NS, records: ["ns1.example.com."] });
+		const plan = await t.api.zones.view.resolve({ view: "office", resolutions: { [zone]: { replace: "guest" } }, dryRun: true });
+		expect(plan.zones.find((z) => z.zone === zone).refusals).toEqual([expect.objectContaining({ code: "BAD_WILDCARD" })]);
 		await expect(resolveIn({ view: "office", resolutions: { [zone]: { replace: "guest" } } })).rejects.toMatchObject({ code: "BAD_WILDCARD" });
 		expect(stored(ids.one).view).toBe("office");
 	});

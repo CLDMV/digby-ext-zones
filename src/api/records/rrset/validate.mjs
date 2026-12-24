@@ -23,7 +23,8 @@
  * the write's owner group by the derived folded `owner` — the write's preview compiles only its owner's rows, so the
  * read fetches only those — and, for a rename (the r4 review's M9), the DEPARTING owner's rows by the record's own
  * owner key as a second keyed read: the group the row is leaving is previewed with the row gone from it, so a removal
- * that exposes a refusal is refused at the write. A zone or owner name that does not parse reads nothing: the lib
+ * that exposes a refusal at a name that was fine is refused at the write (a name that is already refused lets the row
+ * go, CLDMV/digby#77). A zone or owner name that does not parse reads nothing: the lib
  * rules refuse it with their own answer (the derived key's parse refusal).
  *
  * A refusal is an ANSWER (lib/records.mjs's {@link toAnswer}): a plain Error inside a record write is a code fault

@@ -530,7 +530,8 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	}
 	// RULE (the group the row is LEAVING is previewed too, the r4 review's M9): an update that renames the row away
 	// removes it from its old owner group — and the removal can EXPOSE a refusal the arriving group never sees (the
-	// manual override that hid a two-record CNAME). The departing group is previewed with the row gone from it —
+	// manual override that hid a two-record CNAME), which is refused unless the old name was already refused with the
+	// row in it (CLDMV/digby#77, see `previewRemaining`). The departing group is previewed with the row gone from it —
 	// owner-local and cheap, and it runs for every row, manual or sourced. A DELETE needs no second preview here: the
 	// write's owner key IS the row's own, so the owner-group preview above already compiled the departing group with
 	// the row gone from it. The rename needs the old owner's rows, which the validate leaf fetches as a second keyed
