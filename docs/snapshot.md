@@ -198,7 +198,7 @@ Private means the record's wire bytes fall inside a `privateRanges` entry — th
 
 ## Records that are set aside (CLDMV/digby#77)
 
-With `aside: true`, which only the persisted compile pass gives, a stored record that a rule refuses no longer refuses its zone. It is set aside: not served, not deleted, listed with its reason, and the rest of the zone compiles. Faults of the zone itself (its value, no SOA, no NS stored at all, an apex NS only under tags, records in a forward or stub zone) are refused as without it, and a fault that isn't about a record (the wire not being ready, for one) is thrown on.
+With `aside: true`, which the persisted compile pass gives (a caller of `zones.compile` may too; nothing is stored then), a stored record that a rule refuses no longer refuses its zone. It is set aside: not served, not deleted, listed with its reason, and the rest of the zone compiles. Faults of the zone itself (its value, no SOA, no NS stored at all, an apex NS only under tags, records in a forward or stub zone) are refused as without it, and a fault that isn't about a record (the wire not being ready, for one) is thrown on.
 
 **A record that is set aside keeps its place.** It still hides what it hid, still counts for the zone's privacy, and its name still exists. The name and type it would be served under are closed in each variant where it would have been, the good rows of the same name and type included, and the node carries a mark:
 

@@ -440,7 +440,7 @@ function asideList(aside) {
 function countAddresses(variants, outside) {
 	let unknown = false;
 	const rows = outside.length > 0 ? { nodes: {}, closed: outside.map((row) => ({ owner: String(row?.name), type: row?.type, rows: [row], outside: true })) } : null;
-	const addresses = addressRecords(rows ? { ...variants, " outside": rows } : variants, () => (unknown = true));
+	const addresses = addressRecords(rows ? [...Object.values(variants), rows] : variants, () => (unknown = true));
 	return { addresses, unknown };
 }
 
@@ -1156,7 +1156,9 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	}
 
 	// A group with a set-aside row is closed: it leaves no rrset, only a mark (digby#77).
-	const closed = aside ? closeGroups(aside, zoneKey, view, groups) : [];
+	// Without a refused row only a CNAME can clash, so any other variant is left alone.
+	const judged = aside && (aside.bad.size > 0 || [...groups.values()].some((group) => group.type === TYPE.CNAME));
+	const closed = judged ? closeGroups(aside, zoneKey, view, groups) : [];
 
 	// 4. Merge the surviving entries of each group into one snapshot rrset.
 	const nodes = { [zoneKey]: { ent: false, delegation: false, glue: false, rrsets: { [TYPE.SOA]: soa } } };

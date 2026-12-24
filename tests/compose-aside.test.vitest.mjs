@@ -112,6 +112,9 @@ describe("zones switched off and on while a pass runs", () => {
 		rewrite(id, { ttl: -1 });
 		await h.barrier();
 		expect(asideRows(zone).map((row) => row.id)).toEqual([id]);
+		// The saves above made the zone due now, and `recompile` leaves that on the tick's list. Let it run out first, so the pass that
+		// waits below is a regular one: the pass of the due zones never says `failing`.
+		await h.quiet();
 		const first = h.holdQueue();
 		await save(zone, `www.${zone}`, A, [{ address: "203.0.113.9" }]);
 		const { done } = await h.queuePass();
