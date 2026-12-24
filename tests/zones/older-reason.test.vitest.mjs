@@ -14,9 +14,10 @@
  */
 
 /**
- * @fileoverview CLDMV/digby#98: the reason shown for an older version is the latest failed compile's, so it never names a
- * record that is gone; `since` stays the first failed compile's. The real compile pass runs over an in-memory store on the
- * real codec, into the lib state; what the server would be sent is read from the push's container.
+ * @fileoverview CLDMV/digby#98: the reason shown for an older version is the latest failed compile's, not the first one's;
+ * `since` stays the first failed compile's. The failures are faults of the zone itself (no apex NS, then no SOA as well).
+ * The real compile pass runs over an in-memory store on the real codec, into the lib state; what the server would be sent is
+ * read from the push's container.
  */
 
 import "../helpers/real-wire.mjs";
@@ -30,16 +31,17 @@ import { changes, clearSnapshots } from "../../src/lib/state.mjs";
 
 const T1 = new Date(Date.UTC(2026, 11, 1));
 const T2 = new Date(Date.UTC(2026, 11, 2));
-const zone = { id: "z1", rowVersion: 1, name: "example.com.", kind: "primary", soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 }, defaultTtl: 3600, disabled: false };
-const rr = (id, name, type, records, over = {}) => ({ id, rowVersion: 1, zone: "example.com.", name, type, view: null, ttl: null, records, comment: null, source: "manual", ...over });
-const apex = rr("apex", "example.com.", TYPE.NS, [{ target: "ns1.example.com." }]);
-/** Refused BAD_OWNER: the owner lies outside the zone. */
-const outside = (id) => rr(id, `${id}.example.net.`, TYPE.A, [{ address: "10.0.10.9" }]);
-/** Refused BAD_TTL. */
-const negative = rr("negative", "www.example.com.", TYPE.A, [{ address: "10.0.10.8" }], { ttl: -1 });
+const SOA = { mname: "ns1.example.com.", rname: "host.example.com.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
+const zone = { id: "z1", rowVersion: 1, name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 3600, disabled: false };
+const apex = { id: "apex", rowVersion: 1, zone: "example.com.", name: "example.com.", type: TYPE.NS, view: null, ttl: null, records: [{ target: "ns1.example.com." }], comment: null, source: "manual" };
 
-/** An in-memory store and one pass over it. */
-function store() {
+/** The `older` list the next push would carry. */
+const older = () => buildContainer({ activation: "a", version: 1 }).older;
+
+beforeEach(() => clearSnapshots());
+
+/** A zone that compiled and then lost its apex NS, compiled once at T1; `pass` runs the next pass. */
+async function withoutNs() {
 	const s = { zones: [{ ...zone }], rrsets: [apex] };
 	s.pass = (now) =>
 		compileAll({
@@ -52,47 +54,33 @@ function store() {
 			log: () => {},
 			readSetting: async () => []
 		});
-	return s;
-}
-/** The `older` list the next push would carry. */
-const older = () => buildContainer({ activation: "a", version: 1 }).older;
-
-beforeEach(() => clearSnapshots());
-
-/** A compiled zone that then holds two refused records, compiled once at T1. */
-async function twoRefused() {
-	const s = store();
 	await s.pass(T1);
-	s.rrsets = [apex, outside("first"), outside("second")];
+	s.rrsets = [];
 	await s.pass(T1);
-	expect(older()).toEqual([expect.objectContaining({ since: T1.toISOString(), code: ZoneErrorCode.BAD_OWNER, message: expect.stringContaining("first.example.net.") })]);
+	expect(older()).toEqual([expect.objectContaining({ since: T1.toISOString(), code: ZoneErrorCode.APEX_NS_REQUIRED })]);
 	return s;
 }
 
 describe("the reason of an older version", () => {
-	it("names the record that is still refused after the first one is removed, since the first failure", async () => {
-		const s = await twoRefused();
-		s.rrsets = [apex, outside("second")];
+	it("is the latest failure's code and message, since the first one", async () => {
+		const s = await withoutNs();
+		const [first] = older();
+		s.zones[0].soa = null;
 		await s.pass(T2);
-		const [entry] = older();
-		expect(entry.message).toContain("second.example.net.");
-		expect(entry.message).not.toContain("first.example.net.");
-		expect(entry.since).toBe(T1.toISOString());
-	});
-
-	it("carries the code of the latest failure", async () => {
-		const s = await twoRefused();
-		s.rrsets = [apex, negative];
+		const [latest] = older();
+		expect(latest).toMatchObject({ since: T1.toISOString(), code: ZoneErrorCode.APEX_SOA_REQUIRED });
+		expect(latest.message).not.toBe(first.message);
+		s.zones[0].soa = SOA;
 		await s.pass(T2);
-		expect(older()).toEqual([expect.objectContaining({ since: T1.toISOString(), code: ZoneErrorCode.BAD_TTL, message: expect.stringContaining("www.example.com.") })]);
+		expect(older()).toEqual([first]);
 	});
 
 	it("is a change the next push sends, and the same reason again is none", async () => {
-		const s = await twoRefused();
+		const s = await withoutNs();
 		const before = changes();
 		await s.pass(T2);
 		expect(changes()).toBe(before);
-		s.rrsets = [apex, outside("second")];
+		s.zones[0].soa = null;
 		await s.pass(T2);
 		expect(changes()).toBeGreaterThan(before);
 	});
