@@ -42,6 +42,9 @@ import { answer } from "@cldmv/rummage/answer";
 import { compileZone, foldKey, SOURCES, validateZone } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
+/** DNAME (RFC 6672), stated here like in `resolve.mjs`. A zone takes it in the generic form only, until CLDMV/digby#70. */
+const TYPE_DNAME = 39;
+
 /** This package's module identity (slothlet's caller metadata): the writer the server-written rules admit. */
 export const SELF_MODULE = "@cldmv/digby-ext-zones";
 
@@ -578,6 +581,11 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 			// The refusal names the OWNER — the write's name, or the record's on a type-only update (the r3
 			// review's nit: out.name alone is undefined there and the message carried "?").
 			const ctx = { zone: out.zone ?? merged.zone, owner: out.name ?? merged.name };
+			// A DNAME's stored records do not carry over into another type (CLDMV/digby#70): a codec that types DNAME as
+			// { target } would let them pass as CNAME, NS or PTR.
+			if (current.type === TYPE_DNAME) {
+				refuse(ZoneErrorCode.BAD_RECORD, `"${ctx.owner ?? "?"}" holds DNAME records, which do not carry over to type ${out.type}: give the new records`, ctx);
+			}
 			const parsed = parseStoredRrset({ zone: merged.zone, name: merged.name, type: current.type, records: out.records ?? current.records }).records;
 			out.records = parsed.map((value) => normalizeValue(out.type, value, ctx));
 		} else if (out.records !== undefined) {
@@ -699,6 +707,10 @@ export function normalizeValue(type, value, ctx = {}) {
 			if (!isWireError(err)) throw err;
 			refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) does not parse: ${JSON.stringify(value)}`, { ...ctx, cause: err });
 		}
+	}
+	// A DNAME value is taken in the generic form ({ data }) only, whatever the codec can format (CLDMV/digby#70).
+	if (type === TYPE_DNAME && (value?.data === undefined || value.target !== undefined)) {
+		refuse(ZoneErrorCode.BAD_RECORD, `the rdata of "${ctx.owner ?? "?"}" (${type}) is a DNAME that is not in the generic form "\\# <length> <hex>": ${JSON.stringify(value)}`, ctx);
 	}
 	try {
 		return formatRdata(type, value);
