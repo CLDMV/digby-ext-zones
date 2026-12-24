@@ -162,6 +162,8 @@ describe("the rrset leaf", () => {
 		state.find = async (type) => (type === "zone" ? [zoneRow()] : type === "rrset" ? [rrsetRow({ view: "gone", name: "www.example." })] : []);
 		const current = rrsetRow({ view: "gone", name: "www.example." });
 		await expect(validateRrset({ op: "update", id: "r1", fields: { ttl: 60 } }, current, BY)).resolves.toMatchObject({ fields: { ttl: 60 } });
+		// A form that sends the whole record names the stored view again: that adds nothing either.
+		await expect(validateRrset({ op: "update", id: "r1", fields: { view: "gone", ttl: 120 } }, current, BY)).resolves.toMatchObject({ fields: { view: "gone", ttl: 120 } });
 		expect(state.views.removed).not.toHaveBeenCalled();
 	});
 
