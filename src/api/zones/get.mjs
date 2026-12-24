@@ -29,8 +29,8 @@ import { foldKey } from "../../lib/compiler.mjs";
 export default async function get(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
 	const key = foldKey(name);
-	const zone = (await self.host.records.query("zone")).find((z) => foldKey(z.name) === key) ?? null;
+	const zone = (await self.host.records.find("zone", { key }))[0] ?? null;
 	if (!zone) return null;
-	const rrsets = (await self.host.records.query("rrset")).filter((r) => foldKey(r.zone) === key);
+	const rrsets = await self.host.records.find("rrset", { zone: key });
 	return { ...zone, rrsets };
 }

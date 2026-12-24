@@ -55,9 +55,17 @@ export default {
 	// `key` (the r2 review's S1/M2): the zone's key is its name in the codec's canonical folded form, so `EXAMPLE.`
 	// and `example.` are one zone; an rrset's key is zone|owner|type|view|source, so a manual override stands BESIDE
 	// the sourced row it overrides instead of colliding with it.
+	// Every field a `records.find` names is declared and has an index of its own (CLDMV/digby#58). The indexes are
+	// this package's migration (sql/migrations, printed by rummage's storeIndex): a change here needs a new one.
 	records: {
-		zone: { scope: "org", title: "{name}", unique: ["key"] },
-		rrset: { scope: "org", title: "{name}", unique: ["key"] }
+		zone: { scope: "org", title: "{name}", unique: ["key"], fields: { key: { type: "text" } }, indexes: [["key"]] },
+		rrset: {
+			scope: "org",
+			title: "{name}",
+			unique: ["key"],
+			fields: { key: { type: "text" }, owner: { type: "text" }, zone: { type: "text" } },
+			indexes: [["key"], ["owner"], ["zone"]]
+		}
 	},
 	// The 250 ms compile tick (the root leaf's activate) hears the records' content-free change announcements on the
 	// ext-host bus (`context.events.on("data:changed")` — the bus the record apply emits on). Declared here so the
