@@ -83,10 +83,22 @@ const CHANGED_JOB = "digby-ext-zones.compile.changed";
  * zones and changes nobody else's back-off. A due zone that still has a committed hold no pass has settled, because its pass had a
  * fault or rejected, is due again 5 s later.
  *
- * @param {{ run(zones?: string[], opts?: { due?: boolean }): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number, pending?(zone: string): boolean }} deps - `run`
+ * THE ROLLBACK (CLDMV/digby#90). The tick takes a zone off its list when the pass succeeded, but the job's action commits only
+ * afterwards, so a pass whose action is rolled back (a deadline, a database error, a refused commit) left nothing stored for the
+ * zones it served. A zone is off the list only once the action that served it has committed: each pass asks `onRollback` for a
+ * callback before it reads anything, and when the action is rolled back the callback puts back everything the pass took, the dirty
+ * zones, the full-pass mark, the zones due now and the window of the first unserved mark. Marks that came in meanwhile stay. Rummage runs the
+ * callback before it repeats the handler (src/ext-host/action.mjs `runUndo`, called before `attempt` answers a restart), so a
+ * conflict restart finds the lists already full. A rollback that is not a restart waits the usual `RETRY_MS` before the zones are
+ * tried again, with one line for the whole attempt; a conflict restart a pass met (its answer or its rejection carries the gate's
+ * `action-conflict`) waits for nothing. The callback gets no reason from the host, so a restart no pass saw (the commit itself
+ * refused and restarted the action) is treated as any other rollback: nothing is lost, the repeat waits the 5 s.
+ *
+ * @param {{ run(zones?: string[], opts?: { due?: boolean }): Promise<unknown>, readRow(type: string, id: string): Promise<object|null>, log?(message: string): void, now?(): number, pending?(zone: string): boolean, onRollback?(fn: () => unknown): boolean }} deps - `run`
  *   is the pass (its argument the dirty zones, absent for all); `readRow` reads the changed record (`records.get`, the
  *   tombstone included); `log` the failure line (default console.warn); `now` the clock (tests pin it); `pending` whether a
- *   zone (folded) has a committed hold no pass has settled (default: the lib state's)
+ *   zone (folded) has a committed hold no pass has settled (default: the lib state's); `onRollback` the host's
+ *   `self.host.actions.onRollback`, captured at activate (default: none, as outside an action: it answers false)
  * @returns {{ tick(): Promise, markDirty(frame: object): void, due(zone: string): void, isDirty(): boolean }} — `tick` always answers a
  *   promise (a no-op tick a resolved one)
  */
@@ -95,7 +107,8 @@ export function compileTick({
 	readRow,
 	log = (message) => void (console.warn ?? console.error ?? console.log).call(console, `[digby-ext-zones] ${message}`),
 	now = () => Date.now(),
-	pending = pendingHold
+	pending = pendingHold,
+	onRollback = () => false
 } = {}) {
 	const dirty = { all: true, zones: new Set(), retryAfter: 0, firstMark: null, lastMark: 0 };
 	/** The zones due now (folded) → the time they may run: 0 at once, or 5 s after a pass that left their hold standing. */
@@ -117,19 +130,51 @@ export function compileTick({
 			dirty.firstMark = dirty.firstMark === null ? was.first : was.first === null ? dirty.firstMark : Math.min(dirty.firstMark, was.first);
 		};
 	};
+	/** What one tick call (one attempt of the job's action) knows: whether a pass of it met a conflict restart, whether the rollback was logged, and whether it set a back-off. */
+	const newAttempt = () => ({ conflict: false, logged: false, backedOff: false });
+	/**
+	 * What a pass takes off the lists when it starts (see the rollback paragraph above): taken BEFORE it clears anything.
+	 * @param {{ all?: boolean, due?: string[] }} [extra]
+	 */
+	const take = ({ all = false, due = [] } = {}) => ({ all, zones: [...dirty.zones], first: dirty.firstMark, retryAfter: dirty.retryAfter, due });
+	/**
+	 * The action was rolled back: everything the pass took is on the lists again, and what came in meanwhile is kept (a union, the
+	 * older window). A conflict restart (a pass of this attempt met one) is repeated at once, so nothing waits and the back-off a
+	 * faulted pass set is taken off; any other rollback waits `RETRY_MS`, for the regular pass and for the zones due now. It must not throw.
+	 */
+	const putBack = (attempt, taken) => {
+		if (taken.all) dirty.all = true;
+		for (const zone of taken.zones) dirty.zones.add(zone);
+		if (taken.first !== null) dirty.firstMark = dirty.firstMark === null ? taken.first : Math.min(dirty.firstMark, taken.first);
+		const t = now();
+		const at = attempt.conflict ? 0 : t + RETRY_MS;
+		for (const zone of taken.due) dueAt.set(zone, Math.min(dueAt.get(zone) ?? at, at));
+		if (attempt.conflict) {
+			dirty.retryAfter = taken.retryAfter;
+			return;
+		}
+		dirty.retryAfter = Math.max(dirty.retryAfter, at);
+		attempt.backedOff = true;
+		if (attempt.logged) return;
+		attempt.logged = true;
+		log(`the compile pass was rolled back with its action; what it served is on the list again and is tried after ${RETRY_MS / 1000} s`);
+	};
+	/** Ask the host for the callback, before the pass reads anything (an action that has ended takes no more). False outside an action: nothing is put back. */
+	const guard = (attempt, taken) => onRollback(() => putBack(attempt, taken)) === true;
 	/** Whether a pass's answer (its results, or its rejection) says the job's action met a conflict restart. */
 	const conflicted = (outcome) =>
 		outcome.status === "rejected"
 			? isConflict(outcome.reason)
 			: Array.isArray(outcome.value) && outcome.value.some((r) => r?.conflict === true || isConflict(r?.error));
 	/** The pass of the due zones, or null when none is ready; its promise answers `true` when the pass met a conflict restart. It touches neither the dirty zones nor the back-off, and a conflict puts everything back. */
-	const runDue = () => {
+	const runDue = (attempt) => {
 		if (dueAt.size === 0) return null;
 		const t = now();
 		const ready = [...dueAt].filter(([, at]) => at <= t).map(([zone]) => zone);
 		if (ready.length === 0) return null;
 		for (const zone of ready) dueAt.delete(zone);
 		const restore = asFound();
+		guard(attempt, take({ due: ready }));
 		// The due pass serves the dirty marks of its own zones, so a created zone (due and dirty by the same save) is compiled once by the
 		// tick, not twice in a row. A mark that lands while the pass runs is a new mark, and a zone the pass did not compile gets its
 		// mark back below.
@@ -157,6 +202,7 @@ export function compileTick({
 		return Promise.allSettled([Promise.resolve().then(() => run(ready, { due: true }))]).then(([outcome]) => {
 			if (conflicted(outcome)) {
 				// A conflict restart (see `asFound`): the zones are due now again and every mark is back, nothing is logged.
+				attempt.conflict = true;
 				restore();
 				for (const zone of ready) dueAt.set(zone, 0);
 				return true;
@@ -186,12 +232,13 @@ export function compileTick({
 		// in that attempt: every statement after the conflict is refused, so it would only collect refusals and set a back-off that the repeated
 		// handler then meets. With no due zone the tick is the regular pass alone, as before the privacy switch.
 		tick() {
-			const duePass = runDue();
-			if (duePass === null) return api.regular();
-			return duePass.then((conflict) => (conflict === true ? undefined : api.regular()));
+			const attempt = newAttempt();
+			const duePass = runDue(attempt);
+			if (duePass === null) return api.regular(attempt);
+			return duePass.then((conflict) => (conflict === true ? undefined : api.regular(attempt)));
 		},
 		// Named `tick` so the catch-exempt pins of the debounced pass keep the function they were approved under.
-		regular: function tick() {
+		regular: function tick(attempt = newAttempt()) {
 			// A no-op tick (nothing dirty, the backoff holding the retry off, or the debounce holding the compile
 			// until the writes go quiet) still answers a resolved promise, so every caller chains the same way.
 			if (!dirty.all && dirty.zones.size === 0) return Promise.resolve();
@@ -207,6 +254,8 @@ export function compileTick({
 			}
 			const all = dirty.all;
 			const zones = [...dirty.zones];
+			// Asked for BEFORE anything is taken off the lists: the action's rollback puts it all back (see the rollback paragraph above).
+			guard(attempt, take({ all }));
 			dirty.all = false;
 			dirty.zones.clear();
 			// The marks this pass serves are served: a mark landing DURING the pass starts a fresh window.
@@ -216,9 +265,11 @@ export function compileTick({
 			// persisted, so they stay dirty and the backoff holds the retry off, exactly as for a rejected pass. A
 			// refusal is not a fault: the zone's own next record write re-marks it.
 			const keepFaultedDirty = (results) => {
+				if (conflicted({ status: "fulfilled", value: results })) attempt.conflict = true;
 				const faulted = Array.isArray(results) ? results.filter((r) => r?.fault) : [];
 				if (faulted.length === 0) {
-					dirty.retryAfter = 0;
+					// A pass that was still running when its action was rolled back (a deadline) answers after the rollback set its back-off: that stays.
+					if (!attempt.backedOff) dirty.retryAfter = 0;
 					return;
 				}
 				// Only the FAULTED zones are re-marked (digby#59 part 3, the r2 review's D6): a full pass's retry would
@@ -237,6 +288,7 @@ export function compileTick({
 			};
 			// catch-exempt: the tick's onRejected — the pass rejected: everything it was asked for stays dirty and is retried with the backoff
 			return run(all ? undefined : zones).then(keepFaultedDirty, (err) => {
+				if (isConflict(err)) attempt.conflict = true;
 				// The pass rejected: everything it was asked for stays dirty, and the backoff holds the retry off
 				// for one interval. The debounce window resets with it — the next tick past the backoff retries
 				// unconditionally, at most one retry every `RETRY_MS` while it keeps failing.
@@ -436,7 +488,8 @@ export function activate(context) {
 	// the first tick (through the boot job's 0 ms timer), and a tick that finds nothing dirty is a no-op.
 	const tickState = compileTick({
 		run,
-		readRow: (type, id) => recordsGet(type, id)
+		readRow: (type, id) => recordsGet(type, id),
+		onRollback
 	});
 
 	// THE OWN-SETTINGS SUBSCRIPTION (§10.8): a `privateRanges` change marks every zone dirty on the compile tick, so a
