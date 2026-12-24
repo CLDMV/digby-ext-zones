@@ -14,14 +14,16 @@
  */
 
 /**
- * @fileoverview What the record-index suites share (CLDMV/digby#58): a copy of this package that adds one probe leaf,
- * `zones.probe.find(type, where)` (this package's own `records.find`), optionally as the package was BEFORE the indexes;
+ * @fileoverview What the record-index suites share (CLDMV/digby#58): a copy of this package that adds probe leaves,
+ * `zones.probe.find(type, where)` (this package's own `records.find`) and `zones.probe.snapshot` / `restore` (the
+ * store's backup surface), optionally as the package was BEFORE the indexes;
  * the composed host over it; the records both drivers are compared on; and the sqlite statements and plans a call runs.
  */
 
 import { composeTestHost, scratchDir } from "@cldmv/rummage/testing";
 import { storeIndexName } from "@cldmv/rummage/storage";
 import { createRequire } from "node:module";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { cpSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -50,7 +52,7 @@ export const EMPTY = "empty.example.org.";
 export const soa = (zone) => ({ mname: `ns1.${zone}`, rname: `host.${zone}`, serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 });
 
 /**
- * A copy of this package's tree (real files, so the caller's identity is this package) with the probe leaf.
+ * A copy of this package's tree (real files, so the caller's identity is this package) with the probe leaves.
  * `before: true` is the package as it was before the indexes: no `fields`, no `indexes`, no migration.
  * @returns {{ base: string, dir: string }} `base` is the scratch folder to remove
  */
@@ -61,7 +63,10 @@ export function copyPackage({ before = false } = {}) {
 	for (const name of readdirSync(root)) if (!["tmp", "tests", ".git", "node_modules"].includes(name)) cpSync(path.join(root, name), path.join(dir, name), { recursive: true });
 	symlinkSync(path.join(root, "node_modules"), path.join(dir, "node_modules"), "dir");
 	mkdirSync(path.join(dir, "src", "api", "zones", "probe"), { recursive: true });
-	writeFileSync(path.join(dir, "src/api/zones/probe/find.mjs"), 'import { self } from "@cldmv/rummage/runtime";\nexport default async function find(type, where) {\n\treturn self.host.records.find(type, where);\n}\n');
+	const leaf = (name, params, call) => writeFileSync(path.join(dir, "src/api/zones/probe", `${name}.mjs`), `import { self } from "@cldmv/rummage/runtime";\nexport default async function ${name}(${params}) {\n\treturn ${call};\n}\n`);
+	leaf("find", "type, where", "self.host.records.find(type, where)");
+	leaf("snapshot", "destDir", "self.store.backup.partition.run({ destDir })");
+	leaf("restore", "file", "self.store.backup.partition.restore(file)");
 	if (before) {
 		const records = Object.fromEntries(Object.entries(manifest.records).map(([type, { fields, indexes, ...rest }]) => [type, rest]));
 		writeFileSync(path.join(dir, "rummage.manifest.mjs"), `export default ${JSON.stringify({ ...manifest, records })};\n`);
@@ -109,20 +114,24 @@ export const indexesOf = (raw) =>
 		.filter((name) => name.startsWith("idx_store_cldmv_digby_ext_zones_"))
 		.sort();
 
-/** The statements the host database runs on the records table while `fn` runs, each with its query plan. */
+/**
+ * The statements `fn` itself runs on the records table, each with its query plan. The compile tick runs on its own timer
+ * in the same host, so a statement counts only when it comes from `fn`'s own async chain.
+ */
 export async function plans(raw, fn) {
+	const chain = new AsyncLocalStorage();
 	const real = raw.prepare;
 	const calls = [];
 	raw.prepare = (sql) => {
 		const stmt = real.call(raw, sql);
 		for (const method of ["all", "get", "run"]) {
 			const run = stmt[method];
-			if (typeof run === "function") stmt[method] = (...params) => (calls.push({ sql, params }), run.apply(stmt, params));
+			if (typeof run === "function") stmt[method] = (...params) => (chain.getStore() && calls.push({ sql, params }), run.apply(stmt, params));
 		}
 		return stmt;
 	};
 	try {
-		await fn();
+		await chain.run(true, fn);
 	} finally {
 		raw.prepare = real;
 	}

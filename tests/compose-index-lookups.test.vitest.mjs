@@ -19,18 +19,18 @@
  * database without the indexes shows rummage's error, never "no records".
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { UUID } from "@cldmv/rummage/uuid";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { writeMachinesStandin, removeMachinesStandin } from "./helpers/machines-standin.mjs";
-import { copyPackage, compose, indexedBy, indexesOf, plans, seed, soa, shape, storeDir, sqliteDir, root, ADA, INDEX, MIGRATION_NAME, OTHER, ZONE, ZONE_ROWS } from "./helpers/index-host.mjs";
+import { copyPackage, compose, indexedBy, indexesOf, plans, seed, soa, shape, storeDir, sqliteDir, root, ADA, INDEX, MIGRATION_NAME, OTHER, OWNER, ZONE, ZONE_ROWS } from "./helpers/index-host.mjs";
 
 const machinesDir = writeMachinesStandin();
 let pkg, t;
 beforeAll(async () => {
 	pkg = copyPackage();
-	t = await compose(pkg.dir, "sqlite", { packages: [storeDir, sqliteDir, machinesDir] });
+	t = await compose(pkg.dir, "sqlite", { packages: [storeDir, sqliteDir, machinesDir], surfaces: { store: { backup: [OWNER] } } });
 	await seed(t);
 }, 300_000);
 afterAll(async () => {
@@ -66,7 +66,8 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 	});
 
 	it("every write path stores text or nothing in key, owner and zone", async () => {
-		// A zone and an rrset changed by hand, a file imported and then replaced, a sourced row, and the compile pass's serial.
+		// A zone and an rrset changed by hand, a file imported and then replaced, a sourced row, the compile pass's serial,
+		// and a backup restored.
 		await t.api.zones.record.set({ name: OTHER, kind: "primary", defaultTtl: 7200 });
 		const file = (last) =>
 			["$ORIGIN filed.example.com.", "$TTL 300", "@ SOA ns1.filed.example.com. host.filed.example.com. 1 7200 900 1209600 300", "@ NS ns1.filed.example.com.", `ns1 A 10.0.10.${last}`].join("\n") + "\n";
@@ -75,6 +76,15 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 		const sourced = await t.api.machines.apply({ recordType: "rrset", op: "create", id: UUID.TB().toString(), fields: { zone: ZONE, name: `box.${ZONE}`, type: 1, view: null, ttl: null, records: ["10.0.10.30"], comment: null, source: "machines" } });
 		expect(sourced.status).toBe("applied");
 		await t.api.zones.recompile();
+
+		const snapshot = await t.api.zones.probe.snapshot(path.join(t.dataDir, "default", "backups"));
+		// The live rows: what a restore leaves of a row made after the snapshot is the store's business.
+		const live = () => rows().flatMap((r) => (r.deleted_at == null ? [r.id] : []));
+		const held = live();
+		await t.api.zones.record.set({ zone: ZONE, name: `after.${ZONE}`, type: 1, records: ["10.0.10.31"] });
+		await t.api.zones.record.remove({ id: www().id });
+		await t.api.zones.probe.restore(snapshot.path);
+		expect(live()).toEqual(held);
 
 		const stored = rows();
 		expect(stored.some((r) => r.deleted_at != null)).toBe(true);
@@ -97,9 +107,10 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 		expect([badSet.ok, badSet.code]).toEqual([false, "BAD_OWNER"]);
 		expect(rows()).toHaveLength(before);
 
-		expect((await settle(apply({ recordType: "rrset", op: "update", id: row.id, fields: { key: 5, owner: 5 } }))).ok).toBe(true);
+		const taken = async (mutation) => expect(["applied", "noop"]).toContain((await apply(mutation)).status);
+		await taken({ recordType: "rrset", op: "update", id: row.id, fields: { key: 5, owner: 5 } });
 		const zone = rows().find((r) => r.record_type === "zone" && JSON.parse(r.data).key === ZONE);
-		expect((await settle(apply({ recordType: "zone", op: "update", id: zone.id, fields: { key: 5, disabled: false } }))).ok).toBe(true);
+		await taken({ recordType: "zone", op: "update", id: zone.id, fields: { key: 5, disabled: false } });
 		expect(JSON.parse(www().data)).toMatchObject({ key: `${ZONE}|www.${ZONE}|1|null|manual`, owner: `${ZONE}|www.${ZONE}`, zone: ZONE });
 		expect(rows().find((r) => r.id === zone.id).k).toBe("text");
 	});
@@ -108,8 +119,18 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 	it("without the indexes every read and write that looks a record up shows the error, never an empty answer", async () => {
 		const raw = t.storage.raw;
 		const listed = (await t.api.zones.get(ZONE)).rrsets.map(shape);
-		for (const name of Object.values(INDEX)) raw.exec(`DROP INDEX IF EXISTS ${name}`);
-		const before = rows();
+		// Outside any transaction: inside one of the compile tick's, a rollback would bring the indexes back.
+		await vi.waitFor(() => {
+			expect(raw.inTransaction()).toBe(false);
+			for (const name of Object.values(INDEX)) raw.exec(`DROP INDEX IF EXISTS ${name}`);
+		});
+		// The compile tick may still write a zone's serial and fingerprint; everything else must stand.
+		const kept = () =>
+			rows().map((r) => {
+				const { serial, fingerprint, ...data } = JSON.parse(r.data);
+				return [r.id, r.deleted_at == null, data];
+			});
+		const before = kept();
 		const text = ["$ORIGIN late.example.com.", "$TTL 300", "@ SOA ns1.late.example.com. host.late.example.com. 1 7200 900 1209600 300", "@ NS ns1.late.example.com."].join("\n") + "\n";
 		const attempts = {
 			get: () => t.api.zones.get(ZONE),
@@ -126,7 +147,7 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 			expect(outcome.ok, what).toBe(false);
 			expect(outcome.message, what).toMatch(/expected index 'idx_store_cldmv_digby_ext_zones_/);
 		}
-		expect(rows()).toEqual(before);
+		expect(kept()).toEqual(before);
 
 		// The migration run again over the rows already there: the same answers.
 		raw.exec(readFileSync(path.join(root, "sql", "migrations", MIGRATION_NAME, "migration.sql"), "utf8"));
