@@ -107,7 +107,7 @@ After a full pass has finished in this activation, zones sends the compiled zone
 
 - `zones` holds the zones that have a snapshot and no failed mark, keyed by their folded name. A snapshot's `zone` is the codec's form of the name, with its case kept.
 - `failed` names a stored zone that has nothing to serve: its last compile was refused, or its pass ended in a store error and nothing held fits it. `disabled` names a stored zone whose pass ended in a store error while it is stored switched off, or whose compile was refused while switched off. Each entry carries `hidden`, whether the zone is hidden from clients outside the LAN.
-- `older` names a zone in `zones` whose current content no longer compiles, so its last good version is still served: `since` is the time of the first failed compile, `code` and `message` are that failure's, and `lan` says whether the older version now goes to LAN clients only.
+- `older` names a zone in `zones` whose current content no longer compiles, so its last good version is still served: `since` is the time of the first failed compile, `code` and `message` are the latest failed compile's (a store error is not one and leaves them), and `lan` says whether the older version now goes to LAN clients only.
 - `settled` holds the numbers of the holds that end with this push (see "The privacy switch"). It stays in the set until a push that named them is accepted.
 
 A zone that is deleted is in none of the lists. What the server answers for a zone in `failed` or `disabled` is the server's own rule, not decided in this package.

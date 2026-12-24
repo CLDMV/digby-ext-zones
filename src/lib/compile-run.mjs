@@ -675,7 +675,8 @@ function settleMarks(situation, failure) {
 	const inService =
 		held && held.disabled !== true && meta && meta.id === zone.id && meta.kind === value.kind && sameViews(meta.views, viewsOf(value));
 	if (inService) {
-		// A zone in service got a bad edit: its last good snapshot keeps serving, from the first failed compile on.
+		// A zone in service got a bad edit: its last good snapshot keeps serving. `since` is the first failed compile's, the reason the
+		// latest one's (CLDMV/digby#98): an older reason can name a record that is gone.
 		const before = marks.older().get(key);
 		// `lan` is also true when this pass ends a hold on the zone and the zone's visibility can't be worked out (section 4.6, line 3 of the
 		// table). The hold can be one with nothing to do with the bad edit (a save of a view list, say), so a zone can go LAN-only for a
@@ -693,8 +694,8 @@ function settleMarks(situation, failure) {
 		marks.setFailed(zone.name, null);
 		marks.setOlder(zone.name, {
 			since: before?.since ?? new Date(situation.now ?? Date.now()).toISOString(),
-			code: before ? before.code : failure.code,
-			message: before ? before.message : failure.message,
+			code: failure.code,
+			message: failure.message,
 			lan
 		});
 		return;
