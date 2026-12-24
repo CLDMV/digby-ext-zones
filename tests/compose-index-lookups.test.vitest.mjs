@@ -19,7 +19,7 @@
  * database without the indexes shows rummage's error, never "no records".
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { UUID } from "@cldmv/rummage/uuid";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -46,6 +46,11 @@ const settle = (p) =>
 		(err) => ({ ok: false, code: err?.code ?? null, message: String(err?.message ?? err) })
 	);
 const rows = () => t.storage.raw.prepare("SELECT id, record_type, data, deleted_at, json_type(data, '$.key') AS k, json_type(data, '$.owner') AS o, json_type(data, '$.zone') AS z FROM store__records ORDER BY id").all();
+/** Run `sql` while no transaction is open: inside one of the compile tick's, a rollback would take it back. */
+async function outside(raw, sql) {
+	while (raw.inTransaction()) await new Promise(setImmediate);
+	raw.exec(sql);
+}
 const www = () => rows().find((r) => r.record_type === "rrset" && JSON.parse(r.data).key === `${ZONE}|www.${ZONE}|1|null|manual`);
 
 describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
@@ -119,11 +124,12 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 	it("without the indexes every read and write that looks a record up shows the error, never an empty answer", async () => {
 		const raw = t.storage.raw;
 		const listed = (await t.api.zones.get(ZONE)).rrsets.map(shape);
-		// Outside any transaction: inside one of the compile tick's, a rollback would bring the indexes back.
-		await vi.waitFor(() => {
-			expect(raw.inTransaction()).toBe(false);
-			for (const name of Object.values(INDEX)) raw.exec(`DROP INDEX IF EXISTS ${name}`);
-		});
+		await outside(
+			raw,
+			Object.values(INDEX)
+				.map((name) => `DROP INDEX IF EXISTS ${name};`)
+				.join("\n")
+		);
 		// The compile tick may still write a zone's serial and fingerprint; everything else must stand.
 		const kept = () =>
 			rows().map((r) => {
@@ -150,7 +156,7 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 		expect(kept()).toEqual(before);
 
 		// The migration run again over the rows already there: the same answers.
-		raw.exec(readFileSync(path.join(root, "sql", "migrations", MIGRATION_NAME, "migration.sql"), "utf8"));
+		await outside(raw, readFileSync(path.join(root, "sql", "migrations", MIGRATION_NAME, "migration.sql"), "utf8"));
 		expect(indexesOf(raw)).toEqual(Object.values(INDEX).sort());
 		expect((await t.api.zones.get(ZONE)).rrsets.map(shape)).toEqual(listed);
 		expect(listed.slice(0, 4)).toEqual(ZONE_ROWS);
