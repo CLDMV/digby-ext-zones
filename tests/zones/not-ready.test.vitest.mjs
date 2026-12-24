@@ -38,7 +38,7 @@ const fault = new ZoneError(ZoneErrorCode.WIRE_NOT_READY, "the wire is not up");
 const down = () => {
 	throw fault;
 };
-/** The zone's own name does not get through the codec: the zone value's validation meets the fault. */
+/** The zone's own name does not get through the codec: what parses it first meets the fault (in the check, the zone value's validation). */
 const namesDown = () => setWire({ ...realWire, domain: { ...realWire.domain, parse: (name, ...rest) => (name === ZONE.name ? down() : realWire.domain.parse(name, ...rest)) } });
 /** Stored record strings are not parsed: the compile of the rows meets the fault. */
 const recordsDown = () => setWire({ ...realWire, rdata: { ...realWire.rdata, parse: down } });
