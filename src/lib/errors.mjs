@@ -46,6 +46,7 @@ export const ZoneErrorCode = Object.freeze({
 	// RRset values
 	BAD_OWNER: "BAD_OWNER", // an rrset whose name is outside the zone, relative, or claimed by another zone
 	BAD_TTL: "BAD_TTL", // a ttl that is neither null nor a non-negative number
+	VIEW_REMOVED: "VIEW_REMOVED", // a save that adds a view views has removed (CLDMV/digby#76; the field is `view`, `forward.views` or `secondary.views`)
 	BAD_VIEW: "BAD_VIEW", // an rrset tagged with a view the zone does not have (or tagged at all on a viewless zone)
 	BAD_SOURCE: "BAD_SOURCE", // a source other than manual/machines/transfer/acme, or (view.resolve) a record another extension writes
 	BAD_RECORD: "BAD_RECORD", // an rrset with no records, or a non-array records value

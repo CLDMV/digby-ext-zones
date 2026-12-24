@@ -34,6 +34,7 @@ import { self } from "@cldmv/rummage/runtime";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey } from "../../../lib/compiler.mjs";
 import { activeHolds } from "../../../lib/holds.mjs";
+import { refuseRemovedViews, viewsAddedByRecord } from "../../../lib/removed-views.mjs";
 import { rrsetOwnerOf, toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
 
 /**
@@ -112,6 +113,9 @@ export async function validate(mutation, current, by) {
 	} catch (err) {
 		throw toAnswer(err);
 	}
+	// A view removed meanwhile (CLDMV/digby#76): a record that adds a view views no longer has is refused, here in the save's own action and before the privacy
+	// switch, so a refused save places no hold. Views not composed: no leaf, and the save goes on. A leaf that fails fails the save.
+	await refuseRemovedViews(self.views?.removed, viewsAddedByRecord(result?.fields, current));
 	// THE PRIVACY SWITCH (CLDMV/digby#13, section 4.7): a write the rules accepted that turns an automatic zone private asks the server to stop
 	// using the zone's old version for clients outside the LAN, before anything is written. With nothing captured (a unit test of this leaf,
 	// no activation yet) or no stored zone to turn, it reads nothing more; with zones switched off the object stays and refuses (`stop`).
