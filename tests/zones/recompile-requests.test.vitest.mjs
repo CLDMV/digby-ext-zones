@@ -130,6 +130,22 @@ describe("the requests for a full pass", () => {
 		expect(starts).toBe(2);
 	});
 
+	it("row 25: runs that never take the request are started three times, then the job's own timer takes it", async () => {
+		const { requests, passes } = await requestsOver();
+		let starts = 0;
+		const request = requests.ask(() => {
+			starts++;
+			return turn();
+		});
+		for (let i = 0; i < 10; i++) await turn();
+		const seen = { starts, waiting: requests.waiting() };
+		// The timer's run. It comes before the checks, so that nothing is left starting runs when one of them fails.
+		void requests.run();
+		passes[0].resolve(passes[0].results);
+		expect(await request).toEqual(["one"]);
+		expect(seen, "R25: three starts, and the request still waits").toEqual({ starts: 3, waiting: true });
+	});
+
 	it("row 21: a start that is rejected is answered NOT_READY with its cause, and the request no longer waits", async () => {
 		const { requests } = await requestsOver();
 		const cause = new Error("no job by that name");

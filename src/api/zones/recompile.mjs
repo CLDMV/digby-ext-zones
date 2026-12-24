@@ -49,8 +49,9 @@ export default async function recompile() {
 		});
 	}
 	// WHO MAY COMPILE NOW. The pass has no caller, so this is the only check there is. A signed-in person must be an administrator
-	// and not read-only. A call over an MCP or REST connection is refused until the gateway has permission settings for each key
-	// (CLDMV/rummage#757). With no caller (the host itself) it is allowed.
+	// and not read-only. A call over an AI connection (MCP) is refused until the gateway has permission settings for each key
+	// (CLDMV/rummage#757). `admin.write` knows no other kind of key: REST keys, once there are any, need their own refusal or setting
+	// here (CLDMV/digby#102). With no caller (the host itself) it is allowed.
 	if (self.host.caller()) await self.host.admin.write("zones.recompile");
 	if (self.host.storage.writing()) {
 		throw answer(ZoneErrorCode.RECOMPILE_AFTER_WRITE, "This action has already saved something or holds the database. Save first, then compile.");

@@ -26,6 +26,9 @@ import { answer } from "@cldmv/rummage/answer";
 /** The 250 ms job: it runs the tick, or the pass the waiting requests asked for. */
 export const CHANGED_JOB = "digby-ext-zones.compile.changed";
 
+/** How many runs `ask` starts for one request. What is still waiting then is taken by the job's own timer. */
+const STARTS = 3;
+
 /** @param {unknown} [cause] - why the job could not be started */
 const notReady = (cause) => answer("NOT_READY", "Digby is still starting. Try again in a few seconds.", { cause });
 
@@ -40,12 +43,14 @@ export function createRequests({ pass }) {
 	const untaken = (request) => waiting.includes(request);
 
 	/**
-	 * Start the job until it has taken the request. A run can end without taking it (it was already under way, or it ran the tick in
+	 * Start the job until it has taken the request, `STARTS` times at most. A run can end without taking it (it was already under way, or it ran the tick in
 	 * its last attempt after two conflicts), so it is started again. Only `stop` and a start that is rejected (no such job) refuse it.
+	 * After `STARTS` runs it starts no more: the request stays on the list and the job's timer (every 250 ms) takes it. A job whose runs
+	 * keep failing at once would otherwise be started in an endless loop that never lets the event loop go on.
 	 * The first `start` is called before the first `await`.
 	 */
 	async function drive(request, start) {
-		while (untaken(request)) {
+		for (let starts = 0; starts < STARTS && untaken(request); starts++) {
 			// Settled, not caught: a start that fails is data here (a throw where it is called is a rejection too).
 			const [run] = await Promise.allSettled([new Promise((resolve) => resolve(start()))]);
 			if (run.status === "rejected" && untaken(request)) {
@@ -89,10 +94,11 @@ export function createRequests({ pass }) {
 let active = null;
 
 /**
- * Put in place what `activate` made.
+ * Put in place what `activate` made. The object before it is stopped, should its `deactivate` not have come that far.
  * @param {ReturnType<typeof createRequests>} requests
  */
 export function setRequests(requests) {
+	active?.stop();
 	active = requests;
 }
 

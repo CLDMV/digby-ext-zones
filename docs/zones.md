@@ -62,7 +62,7 @@ Known gap, not hit by the app today (CLDMV/rummage#1204, referenced only — the
 
 The record leaves and `recompile` are the host's surface (the UI reaches them with host standing), like the settings leaves; the four published leaves are `import.parse`, `compile`, `export.zone`, `export.snapshot`.
 
-`recompile` checks the caller itself: a signed-in person must be an administrator and not read-only. A call over an MCP or REST connection is refused until the gateway has permission settings for each key (CLDMV/rummage#757).
+`recompile` checks the caller itself: a signed-in person must be an administrator and not read-only. A call over an AI connection (MCP) is refused until the gateway has permission settings for each key (CLDMV/rummage#757); keys for REST calls come with the same change.
 
 ## Import and export (digby#14)
 
