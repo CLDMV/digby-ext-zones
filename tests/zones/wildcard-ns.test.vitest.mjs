@@ -177,8 +177,8 @@ describe("a record stored before the rule (row 3)", () => {
 		expect(good).toBeDefined();
 
 		rrsets.push(oldWildcardNs());
-		expect((await run())[0]).toMatchObject({ zone: "example.com.", ok: false, code: ZoneErrorCode.BAD_WILDCARD });
-		expect(snapshots.get("example.com.")).toBe(good);
+		expect((await run())[0]).toMatchObject({ zone: "example.com.", ok: true, aside: 1 });
+		expect(snapshots.get("example.com.").aside).toEqual([expect.objectContaining({ code: ZoneErrorCode.BAD_WILDCARD })]);
 
 		rrsets.pop();
 		expect((await run())[0]).toMatchObject({ zone: "example.com.", ok: true });

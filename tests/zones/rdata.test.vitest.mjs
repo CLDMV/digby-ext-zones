@@ -27,8 +27,8 @@
  *   - the type change (the review's R3/M3): a write that changes the type without sending records parses the stored
  *     strings with the CURRENT type first, then formats them as the new type — A→TXT and MX→TXT are refused
  *     BAD_RECORD on the real wire, the same refusals the data earned when it was written;
- *   - a bad stored string refuses only its zone (the compile pass classifies it a refusal and the other zones
- *     compile), `check` reports it instead of throwing, and deleting the row is allowed — only data written outside
+ *   - a bad stored string is set aside (the compile pass leaves out that record and compiles its zone and the
+ *     others), `check` reports it instead of throwing, and deleting the row is allowed — only data written outside
  *     the validate leaf can put one there, so this suite plants it by hand.
  */
 
@@ -265,7 +265,7 @@ describe("a bad stored string is set aside; check reports it; deleting the row i
 		{ id: "z1", rowVersion: 1, name: "example.com.", kind: "primary", soa: SOA, defaultTtl: 300, disabled: false },
 		{ id: "z2", rowVersion: 1, name: "healthy.example.com.", kind: "primary", soa: SOA, defaultTtl: 300, disabled: false }
 	];
-	const rows = [badRow, goodRow, row({ id: "ns2", zone: "healthy.example.com.", name: "healthy.example.com.", type: TYPE.NS, records: ["ns1.healthy.example.com."] })];
+	const rows = [badRow, goodRow, row({ id: "ns1", name: "example.com.", type: TYPE.NS, records: ["ns1.example.com."] }), row({ id: "ns2", zone: "healthy.example.com.", name: "healthy.example.com.", type: TYPE.NS, records: ["ns1.healthy.example.com."] })];
 
 	it("the compile pass sets the bad row aside and compiles both zones", async () => {
 		const out = await compileAll({
@@ -276,8 +276,8 @@ describe("a bad stored string is set aside; check reports it; deleting the row i
 		});
 		const bad = out.find((r) => r.zone === "example.com.");
 		const healthy = out.find((r) => r.zone === "healthy.example.com.");
-		expect(bad).toMatchObject({ ok: false, code: ZoneErrorCode.BAD_RECORD });
-		expect(bad.fault).toBeUndefined(); // a refusal, not an operational fault
+		expect(bad).toMatchObject({ ok: true, aside: 1 });
+		expect(bad.fault).toBeUndefined(); // a record set aside, not an operational fault
 		expect(healthy).toMatchObject({ ok: true });
 	});
 

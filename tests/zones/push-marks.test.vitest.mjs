@@ -84,8 +84,6 @@ const rr = (id, zone, name, type, records, over = {}) => ({
 });
 const ns = (id, zone) => rr(id, zone, zone, TYPE.NS, [{ target: `ns1.${zone}` }]);
 const a = (id, zone, host, address) => rr(id, zone, `${host}.${zone}`, TYPE.A, [{ address }]);
-/** A record whose owner lies outside its zone: refused whether the zone is enabled or not. */
-const bad = (id, zone) => rr(id, zone, "elsewhere.example.invalid.", TYPE.A, [{ address: "10.0.10.9" }]);
 
 /** An in-memory store; `broken` holds the ids of records whose write throws, `holdId` the id whose write waits for `gate`. */
 function store({ zones = [], rrsets = [] } = {}) {
@@ -243,7 +241,7 @@ describe("a zone that doesn't compile (rows 9.12, 9.13, 9.16, 9.18, 9.19)", () =
 		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com.")] });
 		await full(s);
 		expect(pushed().zones).toEqual(["example.com."]);
-		s.rrsets.push(bad("r2", "example.com."));
+		s.rrsets[0].view = "lan";
 		s.zones[0].disabled = true;
 		await full(s);
 		expect(pushed()).toMatchObject({ zones: [], failed: [], disabled: ["example.com."] });
@@ -253,7 +251,7 @@ describe("a zone that doesn't compile (rows 9.12, 9.13, 9.16, 9.18, 9.19)", () =
 	});
 
 	it("9.16 a failed zone that is disabled and still doesn't compile: in disabled, failed empty", async () => {
-		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [ns("r1", "example.com."), bad("r2", "example.com.")] });
+		const s = store({ zones: [primary("z1", "example.com.")], rrsets: [{ ...ns("r1", "example.com."), view: "lan" }] });
 		await full(s);
 		expect(pushed().failed).toEqual(["example.com."]);
 		s.zones[0].disabled = true;
@@ -320,7 +318,7 @@ describe("who still gets an older version (row 9.21)", () => {
 
 		it(`content the compiler refuses, then ${key} changes: LAN only, and it stays so after changing back, until the zone compiles`, async () => {
 			const s = await served();
-			s.rrsets.push(bad("r3", "example.com."));
+			s.rrsets[0].view = "lan";
 			await full(s);
 			expect(pushed().older).toEqual([expect.objectContaining({ lan: false })]);
 			settings[key](s);
@@ -329,7 +327,7 @@ describe("who still gets an older version (row 9.21)", () => {
 			back[key](s);
 			await full(s);
 			expect(pushed().older).toEqual([expect.objectContaining({ lan: true })]);
-			s.rrsets.pop();
+			s.rrsets[0].view = null;
 			await full(s);
 			expect(pushed()).toMatchObject({ zones: ["example.com."], older: [] });
 		});
@@ -398,7 +396,7 @@ describe("whether a failed or disabled zone is hidden (row 9.20)", () => {
 		const { failed, disabled } = buildContainer({ activation: "a", version: 1 });
 		return [...failed, ...disabled].find((e) => e.zone === zone.name)?.hidden;
 	};
-	const broken = (zone) => [bad("b1", zone)];
+	const broken = (zone) => [{ ...ns("b1", zone), view: "lan" }];
 
 	for (const disabled of [false, true]) {
 		const kind = disabled ? "disabled" : "failed";
@@ -423,7 +421,7 @@ describe("whether a failed or disabled zone is hidden (row 9.20)", () => {
 		await full(s);
 		// 2. switched on, and in the same window the content is one the compiler refuses.
 		s.zones[0].disabled = false;
-		s.rrsets.push(bad("r3", "example.com."));
+		s.rrsets[0].view = "lan";
 		await full(s);
 		// 3. an enabled zone with only a disabled snapshot is failed, and its own snapshot gives the answer.
 		expect(buildContainer({ activation: "a", version: 1 }).failed).toEqual([{ zone: "example.com.", hidden: true }]);
@@ -436,7 +434,7 @@ describe("whether a failed or disabled zone is hidden (row 9.20)", () => {
 		});
 		await full(s);
 		s.zones[0].disabled = true;
-		s.rrsets.push(bad("r3", "example.com."));
+		s.rrsets[0].view = "lan";
 		await full(s);
 		expect(buildContainer({ activation: "a", version: 1 }).disabled).toEqual([{ zone: "example.com.", hidden: false }]);
 	});
@@ -446,7 +444,7 @@ describe("whether a failed or disabled zone is hidden (row 9.20)", () => {
 		const s = store({ zones: [first], rrsets: [ns("r1", "example.com."), a("r2", "example.com.", "www", "203.0.113.9")] });
 		await full(s);
 		s.zones[0] = primary("z9", "example.com.", { disabled: true });
-		s.rrsets.push(bad("r3", "example.com."));
+		s.rrsets[0].view = "lan";
 		await full(s);
 		const out = buildContainer({ activation: "a", version: 1 });
 		expect(out.disabled).toEqual([{ zone: "example.com.", hidden: true }]);
