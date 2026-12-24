@@ -99,6 +99,7 @@ describe("a compile pass rolled back with its action is repeated in the app (CLD
 				await act("record.set", { zone: name, name: `www.${name}`, type: 1, records: [{ address: "10.0.10.1" }] });
 			}
 			await until(() => Number.isInteger(serial(ALPHA)) && Number.isInteger(serial(BRAVO)), tick, "both zones compiled");
+			await t.api.zones.recompile(); // everything saved so far is compiled and stored, so no later pass moves the serials
 			const before = { alpha: serial(ALPHA), bravo: serial(BRAVO) };
 
 			// Hold the SECOND serial write of a pass. The first one is written by then, inside the action.
@@ -122,8 +123,10 @@ describe("a compile pass rolled back with its action is repeated in the app (CLD
 			const off = t.fault("store.partition", { answer: (partition) => ({ ...partition, repository: hold(partition.repository) }) });
 			try {
 				// Both zones change, so the next pass compiles both and writes two serials.
-				await act("record.set", { zone: ALPHA, name: `api.${ALPHA}`, type: 1, records: [{ address: "10.0.10.2" }] });
-				await act("record.set", { zone: BRAVO, name: `api.${BRAVO}`, type: 1, records: [{ address: "10.0.10.3" }] });
+				await Promise.all([
+					act("record.set", { zone: ALPHA, name: `api.${ALPHA}`, type: 1, records: [{ address: "10.0.10.2" }] }),
+					act("record.set", { zone: BRAVO, name: `api.${BRAVO}`, type: 1, records: [{ address: "10.0.10.3" }] })
+				]);
 				state.armed = true;
 				lines.length = 0;
 				let reached = false;
@@ -134,11 +137,8 @@ describe("a compile pass rolled back with its action is repeated in the app (CLD
 				await until(() => reached, fire, "the pass held at its second serial write");
 				// The first serial was written inside the action, not refused: otherwise there would be nothing to roll back.
 				await expect(state.first).resolves.toBeDefined();
-				// The action's deadline passes while the pass is held.
-				const passed = Date.now() + ACTION_MS + 250;
-				await until(() => Date.now() >= passed, () => undefined, "the action's deadline");
+				await Promise.all(runs); // ends when the deadline has rolled the action back; the pass is still held
 				state.go.resolve();
-				await Promise.all(runs);
 			} finally {
 				state.go.resolve();
 				state.armed = false;

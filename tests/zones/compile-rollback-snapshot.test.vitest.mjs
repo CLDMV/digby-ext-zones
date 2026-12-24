@@ -17,8 +17,8 @@
  * @fileoverview CLDMV/digby#90, the snapshot in memory. The pass records a zone's snapshot right after its serial write, inside the
  * job's action. When the action is rolled back the stored serial goes back and the snapshot (and the serial it carries) stays one
  * step ahead. The rows pin what the next pass does with that: it compiles and stores again (the stored serial differs from the
- * snapshot's, so the zone counts as changed), and a serial is never given to two different contents, whether or not the zone's
- * content moved in between. The snapshot is therefore kept, not dropped: dropping it would let the next compile start from the stored
+ * snapshot's, so the zone counts as changed), and while the app runs, a serial is never given to two different contents, whether or not
+ * the zone's content moved in between. The snapshot is therefore kept, not dropped: dropping it would let the next compile start from the stored
  * serial and give the number a rolled-back pass already used to other content.
  */
 
