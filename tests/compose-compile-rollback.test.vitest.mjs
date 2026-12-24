@@ -137,7 +137,10 @@ describe("a compile pass rolled back with its action is repeated in the app (CLD
 				await until(() => reached, fire, "the pass held at its second serial write");
 				// The first serial was written inside the action, not refused: otherwise there would be nothing to roll back.
 				await expect(state.first).resolves.toBeDefined();
-				await Promise.all(runs); // ends when the deadline has rolled the action back; the pass is still held
+				// The held pass may be one the scheduler's own timer started, which is not among `runs`. A run asked for now waits
+				// for it: it ends when the deadline has rolled that action back; the pass itself is still held.
+				fire();
+				await Promise.all(runs);
 				state.go.resolve();
 			} finally {
 				state.go.resolve();
