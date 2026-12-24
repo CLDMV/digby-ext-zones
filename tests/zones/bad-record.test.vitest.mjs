@@ -124,6 +124,16 @@ describe("a rename and a change of view", () => {
 		expect(() => update(two(), "untagged", { name: "*.a.example.com." })).toThrow(expect.objectContaining({ code: ZoneErrorCode.BAD_WILDCARD }));
 	});
 
+	it("checks a new name that is already refused in full", () => {
+		const rows = [...two(), row({ id: "gw", name: "gw.example.com.", type: TYPE.TXT, records: ['"text"'] })];
+		expect(() => update(rows, "gw", { name: "*.example.com." })).toThrow(expect.objectContaining({ code: ZoneErrorCode.BAD_WILDCARD }));
+	});
+
+	it("checks a create at a name that is already refused in full", () => {
+		const fields = { zone: "example.com.", name: "*.example.com.", type: TYPE.TXT, records: ['"text"'] };
+		expect(() => validateRrsetWrite({ op: "create", fields }, null, by(), deps(two()))).toThrow(expect.objectContaining({ code: ZoneErrorCode.BAD_WILDCARD }));
+	});
+
 	it("checks a change of view in full, as before", () => {
 		expect(() => update(two(), "tagged", { view: "guest" })).toThrow(expect.objectContaining({ code: ZoneErrorCode.BAD_WILDCARD }));
 	});
