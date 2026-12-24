@@ -162,7 +162,7 @@ A view can be removed while a save that names it is in flight. Both `validate` l
 
 The call joins the save's action, so a removal that commits between the check and the save's first write makes that write start again, and the second check refuses. The check runs after the rules and before the privacy switch: a refused save places no hold, and a hold the first attempt placed is released by the rollback before the second attempt is refused. This needs transactions (Digby has them on); without them a gap remains between the check and the write.
 
-Only names a write adds are asked about: a record that keeps its view, and a zone whose list keeps its entries (`*` is not a name), are not checked, so a record already left in a removed view can still be edited, moved to a live view or deleted. A name that never existed is accepted as before (`check` reports `DANGLING_ZONE_VIEW`), and a name stays refused until a view with that name exists again. Master file imports write records with no view and ask nothing. With views not installed or switched off there is no leaf and the save goes on as before; a leaf that fails fails the save.
+Only names a write adds are asked about: a record that keeps its view, and a zone whose list keeps its entries (`*` is not a name), are not checked, so a record already left in a removed view can still be edited, moved to a live view or deleted. A name that never existed is accepted as before (views' `check` reports `DANGLING_ZONE_VIEW`), and a name stays refused until a view with that name exists again. Master file imports write records with no view and ask nothing. With views not installed or switched off there is no leaf and the save goes on as before; a leaf that fails fails the save.
 
 ## Error handling
 
