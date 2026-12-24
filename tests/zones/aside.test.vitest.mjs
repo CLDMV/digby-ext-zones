@@ -577,7 +577,9 @@ describe("the list and the mark", () => {
 	});
 
 	it("row 29: an unreadable name, an NS row included, is listed and the zone compiles", () => {
-		const snap = compile([apexNs(), rr("a..example.com.", NS, ["ns1.example.com."]), rr("b..example.com.", A, [PRIVATE]), www()]);
+		const rows = [apexNs(), rr("a..example.com.", NS, ["ns1.example.com."]), rr("b..example.com.", A, [PRIVATE]), www()];
+		expect(() => compile(rows)).not.toThrow();
+		const snap = compile(rows);
 		expect(codes(snap)).toEqual([ZoneErrorCode.BAD_OWNER, ZoneErrorCode.BAD_OWNER]);
 		expect(got(snap, WWW)).toEqual([PUBLIC]);
 	});
@@ -617,7 +619,7 @@ describe("the list and the mark", () => {
 	it("row 49: a good record of a closed type is listed once beside, and in the export", () => {
 		const snap = compile(shared());
 		expect(snap.aside).toHaveLength(1);
-		expect(snap.aside[0].beside.map((row) => [row.source, row.where])).toEqual([["machines", ["all"]]]);
+		expect(snap.aside[0].beside?.map((row) => [row.source, row.where])).toEqual([["machines", ["all"]]]);
 		expect(exportSnapshot(snap)).toContain("; not exported: www.example.com. A\n");
 	});
 
