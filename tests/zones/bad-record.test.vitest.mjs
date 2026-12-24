@@ -138,7 +138,7 @@ describe("a view removal", () => {
 	const apex = row({ id: "apex", name: "example.com." });
 	const plan = (resolution) => buildPlan({ view: "lan", resolutions: { "example.com.": resolution }, zones: [zoneRow], rrsets: [apex, ...two()] }).zones[0];
 
-	it("drops a refused record from a name that keeps a refused one", () => {
+	it("plans the drop of a refused record beside another refused one", () => {
 		expect(plan({ drop: true }).refusals).toEqual([]);
 	});
 
