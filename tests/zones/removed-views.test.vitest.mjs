@@ -83,6 +83,10 @@ describe("the names a write adds", () => {
 });
 
 describe("refuseRemovedViews", () => {
+	it("an answer that is not a list fails the save, it is not taken as nothing removed", async () => {
+		await expect(refuseRemovedViews(async () => undefined, [{ field: "view", names: ["lan"] }])).rejects.toBeInstanceOf(TypeError);
+	});
+
 	it("with no leaf (views not composed) or nothing added, it asks nothing and passes", async () => {
 		await expect(refuseRemovedViews(undefined, [{ field: "view", names: ["lan"] }])).resolves.toBeUndefined();
 		const asked = leaf(["lan"]);
@@ -150,6 +154,7 @@ describe("the rrset leaf", () => {
 	it("accepts a record whose view is live", async () => {
 		state.views = { removed: leaf(["gone"]) };
 		await expect(validateRrset(create("lan"), null, BY)).resolves.toMatchObject({ fields: { view: "lan" } });
+		expect(state.views.removed).toHaveBeenCalledWith(["lan"]);
 	});
 
 	it("does not ask about a record that keeps its view, so it can still be edited", async () => {

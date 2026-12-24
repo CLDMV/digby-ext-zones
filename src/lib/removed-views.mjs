@@ -27,6 +27,7 @@
  */
 
 import { answer } from "@cldmv/rummage/answer";
+import { ZoneErrorCode } from "./errors.mjs";
 
 /**
  * The view names a record write adds: its `view` when it is set and differs from the stored record's.
@@ -74,7 +75,10 @@ function listed(names) {
  */
 export async function refuseRemovedViews(removed, added) {
 	if (typeof removed !== "function" || added.length === 0) return;
-	const gone = new Set(await removed([...new Set(added.flatMap((entry) => entry.names))]));
+	const answered = await removed([...new Set(added.flatMap((entry) => entry.names))]);
+	// An answer that is not a list is a failed check, never "nothing removed".
+	if (!Array.isArray(answered)) throw new TypeError("views.removed answered something other than a list of names");
+	const gone = new Set(answered);
 	for (const { field, names } of added) {
 		const hit = names.filter((name) => gone.has(name));
 		if (hit.length === 0) continue;
@@ -82,6 +86,6 @@ export async function refuseRemovedViews(removed, added) {
 			hit.length === 1
 				? `The view ${listed(hit)} no longer exists. Choose another view and save again.`
 				: `The views ${listed(hit)} no longer exist. Choose another view and save again.`;
-		throw answer("VIEW_REMOVED", message, { field });
+		throw answer(ZoneErrorCode.VIEW_REMOVED, message, { field });
 	}
 }
