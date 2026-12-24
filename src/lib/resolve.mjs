@@ -17,7 +17,8 @@ import { foldKey, IMPLICIT_VIEW } from "./compiler.mjs";
 // 1–32 characters, a lowercase letter first, no trailing hyphen — IMPLICIT_VIEW's "all" is never a view).
 const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const isViewName = (name) => typeof name === "string" && VIEW_NAME.test(name);
-import { zoneValueOf, previewZone } from "./records.mjs";
+import { previewRefusal } from "./check.mjs";
+import { previewRemaining, previewZone, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 // The builder's refusals go out as ANSWERS (an action that says no ran correctly — reverted with the reason, never
 // parked): the same shape the record leaves and the resolve leaf answer with, browser-safe.
@@ -358,7 +359,13 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			const zoneValue = { ...zoneValueOf(zoneRow) };
 			if (namesView && zoneValue.kind === "forward") zoneValue.forward = { ...zoneValue.forward, views: forward.after };
 			if (namesView && zoneValue.kind === "stub") zoneValue.secondary = { ...zoneValue.secondary, views: forward.after };
-			previewZone(zoneValue, postRows.map((row) => ({ zone: row.zone, name: row.name, type: row.type, view: row.view ?? null, ttl: row.ttl ?? null, records: row.records, comment: row.comment ?? null, source: row.source ?? "manual" })));
+			const post = postRows.map((row) => rrsetValueOf(row));
+			// A drop only takes away, so it is judged as what stays behind the touched names (CLDMV/digby#77); a replace is
+			// checked in full.
+			if (action === "drop") {
+				const stored = rrsetRows.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name))).map((row) => rrsetValueOf(row));
+				previewRemaining(zoneValue, stored, post, previewRefusal);
+			} else previewZone(zoneValue, post);
 		// catch-exempt: the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates
 		} catch (err) {
 			if (!(err instanceof ZoneError)) throw err;

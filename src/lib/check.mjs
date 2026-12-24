@@ -46,7 +46,7 @@
  */
 
 import { TYPE, typeToString } from "./codec.mjs";
-import { ZoneError } from "./errors.mjs";
+import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { parseStoredRrset } from "./records.mjs";
@@ -132,6 +132,22 @@ export function checkZone(zone, rrsets, options = {}) {
 }
 
 /**
+ * What the record preview would refuse in these rows, as a value: the refusal, or null when they are fine. Only a refusal of the
+ * content answers; anything else is thrown: a fault that is not a `ZoneError`, and `WIRE_NOT_READY`, which is this package's own
+ * wiring and says nothing about the rows. The record rules use it to ask whether a name was refused before a record left it
+ * (CLDMV/digby#77).
+ * @param {object} zoneValue - the zone value (see `zoneValueOf`)
+ * @param {object[]} rrsets - the rows to preview
+ * @returns {ZoneError|null}
+ */
+export function previewRefusal(zoneValue, rrsets) {
+	const found = collect({ errors: [] }, () => compileZone(zoneValue, rrsets, null, { preview: true }));
+	if (found.ok) return null;
+	if (found.refusal.code === ZoneErrorCode.WIRE_NOT_READY) throw found.refusal;
+	return found.refusal;
+}
+
+/**
  * One group's rows as the compile takes them: the stored presentation strings parsed, parsed values passing through
  * (`parseStoredRrset` takes both forms, digby#61). Always called inside a `collect`, so a record that does not parse
  * joins the report's errors instead of escaping the check.
@@ -148,7 +164,7 @@ function parseGroup(group) {
  * failure, a TypeError from a broken seam) is a fault and propagates.
  * @param {{ errors: unknown[] }} result - the check result whose errors the refusal joins
  * @param {() => unknown} run - the compile (or validate) call
- * @returns {{ ok: boolean, value: unknown }} the compile's value, or `ok: false` after the refusal was collected
+ * @returns {{ ok: boolean, value?: unknown, refusal?: ZoneError }} the compile's value, or `ok: false` and the refusal after it was collected
  */
 function collect(result, run) {
 	try {
@@ -157,7 +173,7 @@ function collect(result, run) {
 	} catch (err) {
 		if (!(err instanceof ZoneError)) throw err;
 		result.errors.push(entryOf(err));
-		return { ok: false };
+		return { ok: false, refusal: err };
 	}
 }
 

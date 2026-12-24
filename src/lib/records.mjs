@@ -198,6 +198,29 @@ export function previewZone(zoneValue, rrsets) {
 }
 
 /**
+ * The preview of what stays behind at a name when records leave it: a delete, the old name of a rename, a view removal's drop
+ * (CLDMV/digby#77). A name that was fine and would not be afterwards is refused, with the refusal of what stays. A name already
+ * refused with the leaving records in place lets them go, whatever stays behind, so bad records (after a rule got stricter) can
+ * always be removed. A zone value that is itself refused says nothing about the name's content and is refused as ever. The second
+ * preview runs only when the first one refused.
+ * @param {object} zoneValue - the zone value (see {@link zoneValueOf})
+ * @param {object[]} before - the name's rows with the leaving records in place
+ * @param {object[]} after - the name's rows without them
+ * @param {(zoneValue: object, rrsets: object[]) => import("./errors.mjs").ZoneError|null} [refusalOf] - `previewRefusal` of
+ *   `check.mjs`, handed in by the caller because that module imports this one; absent, what stays is checked in full
+ * @throws {import("./errors.mjs").ZoneError}
+ */
+export function previewRemaining(zoneValue, before, after, refusalOf) {
+	if (typeof refusalOf !== "function") {
+		previewZone(zoneValue, after);
+		return;
+	}
+	validateZone(zoneValue);
+	const refusal = refusalOf(zoneValue, after);
+	if (refusal !== null && refusalOf(zoneValue, before) === null) throw refusal;
+}
+
+/**
  * Validate a ZONE write (the `zone` record type's rules). Returns the normalized fields to write, or `undefined` for a
  * delete (a delete has no fields and cannot make a zone invalid). A partial update writes only the fields it names —
  * the store patches; the returned fields are exactly the write's own, plus `serial` and `fingerprint` when the write
@@ -344,11 +367,12 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
  * @param {object} mutation - the record mutation
  * @param {object|null} current - the record as it stands (flattened), null on a create
  * @param {{ caller: object|null, module: string|null }} by - who writes
- * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[] }} [deps] - store
+ * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[], refusalOf?: Function }} [deps] - store
  *   accessors; `zoneOf`/`rrsetsOf` turn on their checks (zone existence, the compile preview) and `priorRowsOf` — the
  *   departing owner's rows, the leaf's second keyed read — turns on the rename's departing-group preview (the r4
  *   review's M9; a delete needs no second read, the write's own owner read IS the departing group); without it the
- *   zone read stands in, filtered to the departing owner (the r4 review's nit 1)
+ *   zone read stands in, filtered to the departing owner (the r4 review's nit 1); `refusalOf` is `previewRefusal` of
+ *   `check.mjs` and lets a record leave a name that is already refused (see {@link previewRemaining})
  * @returns {{ fields: object }|undefined} the normalized fields, or `undefined` for a delete
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -494,12 +518,14 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 			if (!isNameParseFailure(err)) throw err;
 		}
 		if (ownerKey !== null) {
-			const rows = deps.rrsetsOf(merged.zone);
-			const group = rows
-				.filter((r) => rowOwnerKey(r) === ownerKey && !(isDelete && current && r.id === current.id))
+			const owned = deps.rrsetsOf(merged.zone).filter((r) => rowOwnerKey(r) === ownerKey);
+			const group = owned
+				.filter((r) => !(isDelete && current && r.id === current.id))
 				.map((r) => (!isDelete && current && r.id === current.id ? previewRow : r));
 			if (!isDelete && !group.some((r) => r === previewRow)) group.push(previewRow);
-			previewZone(zoneValueOf(zone), group);
+			// A delete only takes away, so it is judged as what stays behind (CLDMV/digby#77); every other write is checked in full.
+			if (isDelete) previewRemaining(zoneValueOf(zone), owned, group, deps.refusalOf);
+			else previewZone(zoneValueOf(zone), group);
 		}
 	}
 	// RULE (the group the row is LEAVING is previewed too, the r4 review's M9): an update that renames the row away
@@ -515,8 +541,8 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		const priorKey = rowOwnerKey(current);
 		if (priorKey !== null) {
 			const priorRows = typeof deps.priorRowsOf === "function" ? deps.priorRowsOf(priorKey) : deps.rrsetsOf(merged.zone);
-			const group = (Array.isArray(priorRows) ? priorRows : []).filter((r) => rowOwnerKey(r) === priorKey && r.id !== current.id);
-			previewZone(zoneValueOf(zone), group);
+			const departing = (Array.isArray(priorRows) ? priorRows : []).filter((r) => rowOwnerKey(r) === priorKey);
+			previewRemaining(zoneValueOf(zone), departing, departing.filter((r) => r.id !== current.id), deps.refusalOf);
 		}
 	}
 
