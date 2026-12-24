@@ -111,7 +111,7 @@ describe("a compile pass rolled back with its action is repeated in the app (CLD
 						if (typeof member !== "function") return member;
 						return (...args) => {
 							const [mutation] = args;
-							if (!state.armed || key !== "applyMutation" || mutation?.op !== "update" || mutation?.recordType !== "zone") return member.apply(target, args);
+							if (!state.armed || key !== "applyMutation" || mutation?.op !== "upsert" || mutation?.recordType !== "zone") return member.apply(target, args);
 							state.updates++;
 							if (state.updates === 1) return (state.first = member.apply(target, args));
 							if (state.updates !== 2) return member.apply(target, args);
