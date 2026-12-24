@@ -46,7 +46,6 @@ export const ZoneErrorCode = Object.freeze({
 	// RRset values
 	BAD_OWNER: "BAD_OWNER", // an rrset whose name is outside the zone, relative, or claimed by another zone
 	BAD_TTL: "BAD_TTL", // a ttl that is neither null nor a non-negative number
-	VIEW_REMOVED: "VIEW_REMOVED", // a save that adds a view views has removed (CLDMV/digby#76; the field is `view`, `forward.views` or `secondary.views`)
 	BAD_VIEW: "BAD_VIEW", // an rrset tagged with a view the zone does not have (or tagged at all on a viewless zone)
 	BAD_SOURCE: "BAD_SOURCE", // a source other than manual/machines/transfer/acme, or (view.resolve) a record another extension writes
 	BAD_RECORD: "BAD_RECORD", // an rrset with no records, or a non-array records value
@@ -71,6 +70,8 @@ export const ZoneErrorCode = Object.freeze({
 	TARGET_IS_ALIAS: "TARGET_IS_ALIAS", // check warning W2: an MX/NS/SRV target that is a CNAME owner in that view (RFC 2181 §10.3)
 	MISSING_GLUE: "MISSING_GLUE", // check warning W3: an NS target inside its delegation's own bailiwick with no A/AAAA there
 	OVERRIDE_ACTIVE: "OVERRIDE_ACTIVE", // check warning W4: a manual rrset overriding a sourced one — informational
+	// A save that adds a view views has removed (CLDMV/digby#76)
+	VIEW_REMOVED: "VIEW_REMOVED", // a save that adds a view views has removed (the field is `view`, `forward.views` or `secondary.views`)
 	// The view.resolve preflight (CLDMV/digby#15 §11.3)
 	BAD_RESOLUTION: "BAD_RESOLUTION", // a resolutions entry that is not exactly { replace: <name ≠ view> } or { drop: true, rows, forward }, a real drop without rows, a malformed, merge-incapable or doubled conflict choice (RS-2, RS-3)
 	RESOLVE_TOO_LARGE: "RESOLVE_TOO_LARGE", // the plan moves or deletes more rrsets than one removal can finish in time with this many stored — never above 2,000 (RS-5)
