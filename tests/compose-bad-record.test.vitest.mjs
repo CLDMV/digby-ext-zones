@@ -82,11 +82,8 @@ const withTwoBad = async (zone, view = "lan") => {
 	return ids;
 };
 
-/** What the compile pass says of one zone: `null` when it compiles, else the refusal's code. */
-const compiled = async (zone) => {
-	const entry = (await t.api.zones.recompile()).find((result) => result.zone === zone);
-	return entry.ok ? null : entry.code;
-};
+/** What the zone check says of one zone: `null` when nothing in it is refused, else the first refusal's code. */
+const compiled = async (zone) => (await t.api.zones.check(zone)).errors[0]?.code ?? null;
 
 const remove = (id) => t.api.zones.record.remove({ id, type: "rrset" });
 const orders = [
