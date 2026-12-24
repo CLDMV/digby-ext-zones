@@ -142,9 +142,7 @@ export function checkZone(zone, rrsets, options = {}) {
  */
 export function previewRefusal(zoneValue, rrsets) {
 	const found = collect({ errors: [] }, () => compileZone(zoneValue, rrsets, null, { preview: true }));
-	if (found.ok) return null;
-	if (found.refusal.code === ZoneErrorCode.WIRE_NOT_READY) throw found.refusal;
-	return found.refusal;
+	return found.ok ? null : found.refusal;
 }
 
 /**
@@ -161,7 +159,8 @@ function parseGroup(group) {
 /**
  * Run one compile for the check and collect its refusal into the result's errors — the check's whole job is to report
  * the zone's problems, so the catch that receives one must not rethrow it. Anything that is not a `ZoneError` (a wire
- * failure, a TypeError from a broken seam) is a fault and propagates.
+ * failure, a TypeError from a broken seam) is a fault and propagates, and so does `WIRE_NOT_READY`, which says nothing about
+ * the zone (CLDMV/digby#97).
  * @param {{ errors: unknown[] }} result - the check result whose errors the refusal joins
  * @param {() => unknown} run - the compile (or validate) call
  * @returns {{ ok: boolean, value?: unknown, refusal?: ZoneError }} the compile's value, or `ok: false` and the refusal after it was collected
@@ -171,7 +170,7 @@ function collect(result, run) {
 		return { ok: true, value: run() };
 	// catch-exempt: the check's result — compiler refusals collected into errors; collecting them reports the zone's problems, never swallowed silently
 	} catch (err) {
-		if (!(err instanceof ZoneError)) throw err;
+		if (!(err instanceof ZoneError) || err.code === ZoneErrorCode.WIRE_NOT_READY) throw err;
 		result.errors.push(entryOf(err));
 		return { ok: false, refusal: err };
 	}

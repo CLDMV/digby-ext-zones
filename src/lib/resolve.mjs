@@ -368,7 +368,8 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			} else previewZone(zoneValue, post);
 		// catch-exempt: the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates
 		} catch (err) {
-			if (!(err instanceof ZoneError)) throw err;
+			// WIRE_NOT_READY is this package's own wiring and says nothing about the zone, so it is no refusal (CLDMV/digby#97).
+			if (!(err instanceof ZoneError) || err.code === ZoneErrorCode.WIRE_NOT_READY) throw err;
 			refusals.push({ code: err.code, message: err.message, ...(err.owner ? { owner: err.owner } : {}) });
 		}
 
