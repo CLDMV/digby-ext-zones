@@ -127,7 +127,8 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	const outside = [];
 	for (let i = 0; i < rrsetList.length; i++) {
 		const rr = rrsetList[i];
-		const refusal = judge(() => validateRrset(zone, zoneLabels, zoneKey, rr, i));
+		// A row with no name is named by its id there, not its place: the list may not depend on the order of the rows.
+		const refusal = judge(() => validateRrset(zone, zoneLabels, zoneKey, rr, aside ? String(rr?.id ?? "?") : i));
 		if (refusal) aside.bad.set(rr, refusal);
 		if (refusal && (!rr || typeof rr !== "object" || refusal.code === ZoneErrorCode.BAD_OWNER)) outside.push(rr);
 		else left.push(rr);
@@ -954,7 +955,7 @@ function checkSecondaryShape(secondary, zoneName) {
  * @param {Uint8Array[]} zoneLabels
  * @param {string} zoneKey
  * @param {object} rr
- * @param {number} index
+ * @param {number|string} index - what a message calls a row that has no name
  */
 function validateRrset(zone, zoneLabels, zoneKey, rr, index) {
 	const ctx = { zone: zone.name, view: rr?.view ?? null };

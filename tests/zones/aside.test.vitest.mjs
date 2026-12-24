@@ -417,8 +417,10 @@ describe("which refusals set a record aside, and which stay the zone's (section 
 	};
 	const thrownBy = (error) =>
 		withParse(
-			() => {
-				throw error;
+			// Only the name server row: the private ranges and the addresses are read by the same function.
+			(type, text) => {
+				if (type === NS) throw error;
+				return wire.rdata.parse(type, text);
 			},
 			() => {
 				try {
