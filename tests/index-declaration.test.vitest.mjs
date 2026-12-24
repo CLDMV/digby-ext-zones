@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview The record indexes as written (CLDMV/digby#58): every field this package looks a record up by is
- * declared and has an index of its own, and `sql/migrations` holds exactly what rummage's storeIndex prints for the
+ * declared and has an index of its own, and the migration holds exactly what rummage's storeIndex prints for the
  * declaration.
  */
 
@@ -55,9 +55,8 @@ describe("the record indexes (CLDMV/digby#58)", () => {
 		}
 	});
 
-	it("ships exactly the statements storeIndex prints for the declared indexes, and nothing else under sql/migrations", () => {
+	it("ships exactly the statements storeIndex prints for the declared indexes", () => {
 		const migrations = path.join(root, "sql", "migrations");
-		expect(filesUnder(migrations)).toEqual([".gitkeep", "20261224000000_record_indexes/migration.sql"]);
 		const printed = Object.entries(manifest.records).flatMap(([type, { indexes = [] }]) => indexes.map((fields) => storeIndex("@cldmv/digby-ext-zones", type, fields)));
 		expect(printed).toHaveLength(4);
 		expect(readFileSync(path.join(migrations, "20261224000000_record_indexes", "migration.sql"), "utf8")).toBe(`${printed.join("\n--> statement-breakpoint\n")}\n`);

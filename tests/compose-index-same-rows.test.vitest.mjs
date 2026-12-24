@@ -45,6 +45,14 @@ describe.each(["memory", "sqlite"])("the record lookups on %s (CLDMV/digby#58)",
 		// The removed record.
 		expect(await find("rrset", { key: `${ZONE}|gone.${ZONE}|1|null|manual` })).toEqual([]);
 		expect(await find("rrset", { owner: `${ZONE}|gone.${ZONE}` })).toEqual([]);
+		// A dot inside a label, under two spellings: one record, and not the record whose name has that dot between labels.
+		await t.api.zones.record.set({ zone: OTHER, name: `A\\.B.${OTHER}`, type: 1, records: ["10.0.10.60"] });
+		await t.api.zones.record.set({ zone: OTHER, name: `\\065\\.b.${OTHER}`, type: 1, records: ["10.0.10.61"] });
+		await t.api.zones.record.set({ zone: OTHER, name: `a.b.${OTHER}`, type: 1, records: ["10.0.10.62"] });
+		const held = async (where) => (await t.api.zones.probe.find("rrset", where)).map((r) => r.records.join(","));
+		expect(await held({ owner: `${OTHER}|a\\.b.${OTHER}` })).toEqual(["10.0.10.61"]);
+		expect(await held({ key: `${OTHER}|a\\.b.${OTHER}|1|null|manual` })).toEqual(["10.0.10.61"]);
+		expect(await held({ owner: `${OTHER}|a.b.${OTHER}` })).toEqual(["10.0.10.62"]);
 	});
 
 	it("zones.get answers a zone by any spelling with its own rrsets, and null for one that is not stored", async () => {

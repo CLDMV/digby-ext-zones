@@ -69,6 +69,17 @@ describe("a database made before the record indexes (CLDMV/digby#58)", () => {
 			const set = await t.api.zones.record.set({ zone: ZONE, name: `www.${ZONE}`, type: 1, records: ["10.0.10.50"] });
 			expect(set.record.id).toBe(old.rrsets[1]);
 		});
+		// Back to the version before, which declares nothing, and forward again: the indexes stay and nothing is applied twice.
+		for (const dir of [before.dir, after.dir]) {
+			await booted(dir, "sqlite", storage, async (t) => {
+				expect(t.init.errors).toEqual([]);
+				expect([indexesOf(t.storage.raw), applied(t.storage.raw)]).toEqual([names, 1]);
+				expect((await t.api.zones.get(ZONE)).rrsets.map((r) => r.id)).toEqual(old.rrsets);
+				const last = dir === before.dir ? 51 : 52;
+				await t.api.zones.record.set({ zone: ZONE, name: `www.${ZONE}`, type: 1, records: [`10.0.10.${last}`] });
+				expect((await t.api.zones.get(ZONE)).rrsets[1].records).toEqual([`10.0.10.${last}`]);
+			});
+		}
 	}, 300_000);
 
 	it("with no record store yet, waits without an error and takes the indexes on the first start that has it", async () => {
