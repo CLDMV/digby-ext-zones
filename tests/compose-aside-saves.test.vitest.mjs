@@ -162,7 +162,7 @@ describe("the replace import beside a record that is set aside", () => {
 		rewrite(alias, { source: "machines" });
 		rewrite(ns, { view: "lan" });
 		const report = await dry(file(zone, [APEX, "www A 203.0.113.9"]), zone);
-		expect(report.check.errors[0]).toMatchObject({ code: "CNAME_COEXISTENCE", owner: at("www", zone), type: CNAME });
+		expect(brief(report.check.errors)).toEqual([["CNAME_COEXISTENCE", at("www", zone), CNAME]]);
 	}, 120_000);
 });
 
