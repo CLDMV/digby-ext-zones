@@ -27,7 +27,7 @@ import { answer } from "@cldmv/rummage/answer";
 import { previewAside } from "../../lib/check.mjs";
 import { foldKey } from "../../lib/compiler.mjs";
 import { visibilityNow } from "../../lib/privacy.mjs";
-import { judge, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
+import { judgeSave, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
 /**
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
@@ -70,7 +70,7 @@ export default async function visibility(what) {
 function judgeDraft(value, rows, applied, draft, zoneKey) {
 	const name = rowOwnerKey({ zone: zoneKey, name: draft.name });
 	const atName = (list) => list.filter((row) => row === draft || (name !== null && rowOwnerKey(row) === name));
-	judge(value, atName(rows), atName(applied), { written: [draft], parse: (row) => row !== draft, lookOf: previewAside });
+	judgeSave(value, atName(rows), atName(applied), draft, { lookOf: previewAside });
 }
 
 /** The report the answer carries: the effective value and its reason, not the detail the operator does not need here. */

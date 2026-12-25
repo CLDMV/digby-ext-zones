@@ -124,13 +124,15 @@ describe("the replace import beside a record that is set aside", () => {
 		await save(zone, at("c", zone), A, ["203.0.113.9"]);
 		const alias = await save(zone, at("c", zone), TXT, ['"seed"']);
 		rewrite(alias, { type: CNAME, records: [at("www", zone)] });
+		await save(zone, at("d", zone), A, ["203.0.113.10"]);
+		rewrite(await save(zone, at("d", zone), A, ["203.0.113.11"], { view: "lan" }), { view: "all", ttl: -1 });
 		await h.barrier();
 		const text = await h.t.actions.act("zones.export.file", [zone], ADMIN);
 		expect(text).toContain("; set aside:");
 		const report = await dry(text, zone);
-		expect(warned(report, "REMOVES_SET_ASIDE").sort((x, y) => x[1] - y[1])).toEqual([
-			[at("c", zone), A],
-			[at("c", zone), CNAME]
+		expect(warned(report, "REMOVES_SET_ASIDE").sort((x, y) => x[0].localeCompare(y[0]))).toEqual([
+			[at("c", zone), CNAME],
+			[at("d", zone), A]
 		]);
 	}, 120_000);
 
@@ -145,7 +147,7 @@ describe("the replace import beside a record that is set aside", () => {
 
 	it("row 69: an unchanged record of the file that is bad is refused", async () => {
 		const zone = "same.example.com.";
-		await primary(zone);
+		rewrite(await primary(zone), { ttl: 3600 });
 		const id = await save(zone, at("*", zone), TXT, ['"seed"']);
 		rewrite(id, { type: NS, records: ["ns1.example.com."], ttl: 3600 });
 		const report = await dry(file(zone, [APEX, "* NS ns1.example.com."]), zone);
@@ -198,6 +200,15 @@ describe("a view removal's replace beside a record that is set aside", () => {
 		expect(conflicts).toHaveLength(1);
 		const result = await plan(zone, [{ ...conflicts[0], choice: "overwrite" }]);
 		expect(refusals(result, zone)).toEqual(["BAD_TTL"]);
+	}, 120_000);
+
+	it("row 67.4: a record whose value can't be read is not moved", async () => {
+		const zone = "odd.example.com.";
+		await primary(zone);
+		const moved = await save(zone, at("w", zone), A, ["203.0.113.9"], { view: "office" });
+		rewrite(moved, { records: ["not-an-address"] });
+		expect(refusals(await plan(zone), zone)).toEqual(["BAD_RECORD"]);
+		expect(stored(moved).view).toBe("office");
 	}, 120_000);
 });
 

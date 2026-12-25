@@ -179,7 +179,9 @@ A save is judged by what it makes worse, not by what is wrong already. The recor
 - the zone itself would be refused;
 - the record being written would be set aside;
 - the record being written would not be served because of another one, in a view it has a place in: it shares the name and type with it, or the name is handed to other name servers by an NS that is set aside there. An NS further up is not looked at;
-- a record would be set aside that wasn't before.
+- a record would be set aside that wasn't before, or would close its name in a view where it didn't: one that another record hid, after that one moves away.
+
+A value that can't be read is tried wherever the save carries it over as it is: a change of view or TTL alone, and a view removal's move.
 
 The refusal has the code and the message of the record that is the reason: repair or remove that record. A record save looks at the records of its name, and tries the stored values of the others too, since one that can't be read closes its type. A zone save looks at the whole zone and leaves the values alone. So an A record can be saved beside a refused TXT, and a zone with a refused record can be changed, switched off and switched on. A replace import of a zone with a changed SOA writes the zone first and works in the same way. A view removal's replace is judged like a save of the records it moves and of those a choice changes. A zone whose apex NS records are all tagged, or a forward or stub zone that has records, can be saved while it keeps that same fault, so it can be switched off; a save that brings such a fault is refused.
 

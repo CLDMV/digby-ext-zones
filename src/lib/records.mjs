@@ -39,7 +39,7 @@
 
 import { TYPE, isNameParseFailure, isWireError, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
-import { compileZone, foldKey, SOURCES, validateZone } from "./compiler.mjs";
+import { compileZone, foldKey, IMPLICIT_VIEW, SOURCES, validateZone } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** This package's module identity (slothlet's caller metadata): the writer the server-written rules admit. */
@@ -239,7 +239,8 @@ const lookDirectly = (zoneValue, rrsets, options) => ({ ok: true, value: preview
  *
  * In this order: a fault of the zone in the state after; a written row that is set aside there; a written row that
  * isn't served because of another one (it stands in that entry's `beside`, or `below` is set at its own name, in a
- * variant where it has a place); a row that is set aside after and wasn't before. The state before is compiled only
+ * variant where it has a place); a row that is set aside after and wasn't before, or closes its name in a view where
+ * it didn't. The state before is compiled only
  * when something after is set aside, or a zone fault is to be compared with it. Where the state before can't be
  * compiled at all (records in a forward or stub zone, a bad zone value) there is nothing to compare with.
  *
@@ -279,8 +280,14 @@ export function findings(zoneValue, before, after, { written = [], was = zoneVal
 	if (aside.length > 0) {
 		const compared = found.before();
 		if (compared !== null) {
-			const had = new Set(compared.aside.map((entry) => sameAs(entry.row)));
-			for (const entry of aside) if (!had.has(sameAs(entry.row))) refuseRow(entry.row, entry.error);
+			// "Wasn't set aside before" goes by view: a row that another one hid closed nothing, and closes its name once
+			// that one has moved away. A view the state before didn't have was answered from `all`.
+			const had = new Map(compared.aside.map((entry) => [sameAs(entry.row), entry.where]));
+			const then = (view) => (compared.variants[view] ? view : IMPLICIT_VIEW);
+			for (const entry of aside) {
+				const where = had.get(sameAs(entry.row));
+				if (!where || entry.where.some((view) => !where.includes(then(view)))) refuseRow(entry.row, entry.error);
+			}
 		}
 	}
 	found.refused = [...refused].map(([row, error]) => ({ row, error }));
@@ -322,6 +329,22 @@ export function judge(zoneValue, before, after, how) {
 	const error = found.fault ?? found.refused[0]?.error;
 	if (error) throw error;
 	return found;
+}
+
+/**
+ * A record that is saved, judged by the rows of its name: the record save and the editor's draft. The other rows'
+ * stored values are tried, since one that can't be read closes its type. The saved row's own are tried only when they
+ * are the stored ones (`kept`): new values are checked by the write itself, with their own message.
+ * @param {object} zoneValue
+ * @param {object[]} before - the rows of the name before
+ * @param {object[]} after - and after
+ * @param {object} row - the saved row, as it stands in `after`
+ * @param {{ kept?: boolean, lookOf?: Function }} [how]
+ * @returns {ReturnType<typeof findings>}
+ * @throws {import("./errors.mjs").ZoneError}
+ */
+export function judgeSave(zoneValue, before, after, row, { kept = false, lookOf } = {}) {
+	return judge(zoneValue, before, after, { written: [row], parse: (other) => kept || other !== row, lookOf });
 }
 
 /**
@@ -635,10 +658,12 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 				.map((r) => (!isDelete && current && r.id === current.id ? previewRow : r));
 			if (!isDelete && !group.some((r) => r === previewRow)) group.push(previewRow);
 			// A delete only takes away, so it is judged as what stays behind (CLDMV/digby#77); every other write by what it
-			// makes worse. The other rows' values are tried: one that can't be read closes its type. The written row's
-			// values are checked further down.
+			// makes worse (see `judgeSave`). A change of view, name or TTL alone keeps the stored values.
 			if (isDelete) previewRemaining(zoneValueOf(zone), owned, group, deps.refusalOf);
-			else judge(zoneValueOf(zone), owned, group, { written: [previewRow], parse: (row) => row !== previewRow, lookOf: deps.lookOf });
+			else {
+				const kept = out.records === undefined && (out.type === undefined || out.type === current?.type);
+				judgeSave(zoneValueOf(zone), owned, group, previewRow, { kept, lookOf: deps.lookOf });
+			}
 		}
 	}
 	// RULE (the group the row is LEAVING is previewed too, the r4 review's M9): an update that renames the row away

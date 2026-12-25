@@ -127,6 +127,12 @@ describe("a written record that would not be served", () => {
 		refusedAs(() => transferred([apexNs(), bad], { name: WWW, type: TYPE.TXT, records: ['"new"'] }), todays([bad]));
 	});
 
+	it("row 61.3: a record that hid a set-aside one is not moved out of its way", () => {
+		const bad = rr(WWW, TYPE.A, ["203.0.113.8"], { ...BAD, source: "machines" });
+		const manual = rr(WWW, TYPE.A, ["203.0.113.9"]);
+		refusedAs(() => update([apexNs(), bad, manual], manual, { view: "lan" }), todays([bad]));
+	});
+
 	it("row 62.1: an A beside a sourced A whose value can't be read, both sourced, is refused", () => {
 		const bad = rr(WWW, TYPE.A, ["not-an-address"], { source: "machines" });
 		refusedAs(() => transferred([apexNs(), bad], a(WWW)), { code: ZoneErrorCode.BAD_RECORD });
@@ -135,6 +141,11 @@ describe("a written record that would not be served", () => {
 	it("row 62.2: an A beside an unreadable sourced record of another type is saved", () => {
 		const bad = rr(WWW, TYPE.AAAA, ["not-an-address"], { source: "machines" });
 		expect(() => transferred([apexNs(), bad], a(WWW))).not.toThrow();
+	});
+
+	it("row 62.3: a record whose value can't be read is not moved to another view", () => {
+		const bad = rr(WWW, TYPE.A, ["not-an-address"]);
+		refusedAs(() => update([apexNs(), bad], bad, { view: "office" }), { code: ZoneErrorCode.BAD_RECORD });
 	});
 
 	it("row 63: the written record's own bad value gives the same message as before", () => {

@@ -370,7 +370,8 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 				const changed = new Set(moving.map((row) => row.id));
 				for (const { choice, existingRow } of applied.values()) if (choice !== "keep") changed.add(existingRow.id);
 				const written = post.filter((row) => changed.has(row.id));
-				judge(zoneValue, stored, post, { written, was: zoneValueOf(zoneRow), parse: (row) => !written.includes(row), lookOf: previewAside });
+				// Nothing here is newly typed: every value is a stored one, and each is tried.
+				judge(zoneValue, stored, post, { written, was: zoneValueOf(zoneRow), parse: () => true, lookOf: previewAside });
 			}
 		// catch-exempt: the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates
 		} catch (err) {
