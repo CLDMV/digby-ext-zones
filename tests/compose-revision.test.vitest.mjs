@@ -363,6 +363,7 @@ describe("an entry another extension owns", () => {
 			await t.api.machines.apply({ recordType: "rrset", op: "create", id: uuid(), fields });
 			const box = async () => (await t.api.zones.get("example.net.")).rrsets.find((r) => r.name === "box.example.net.");
 			const read = await box();
+			expect(Number.isInteger(read.rowVersion), "R17: the row carries its version").toBe(true);
 			const change = { id: read.id, zone: fields.zone, name: fields.name, type: 1, records: [{ address: "10.0.10.10" }] };
 			const write = await outcome(t.api.zones.record.set(change, { revision: read.rowVersion }));
 			expect(write.error, "R17: the save").toMatchObject({ code: "BAD_SOURCE" });
