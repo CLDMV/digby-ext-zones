@@ -25,7 +25,7 @@ import { foldKey, readZoneRows } from "../../lib/compiler.mjs";
 import { asideCount } from "../../lib/aside-state.mjs";
 
 export default async function list() {
-	// A stored zone whose name can't be read is no zone of the tree: `zones.aside` lists it (CLDMV/digby#120).
+	// A zone whose stored name can't be read is listed under its key; with no readable key only `zones.aside` has it (CLDMV/digby#120).
 	const { readable } = readZoneRows(await self.host.records.query("zone"));
 	return readable
 		.sort((a, b) => foldKey(a.name).localeCompare(foldKey(b.name)))

@@ -21,7 +21,7 @@
  * record and writes it here when its saves are (src/lib/compile-run.mjs).
  */
 
-import { foldKey } from "./compiler.mjs";
+import { foldKey, zoneKeyOfRow } from "./compiler.mjs";
 import { typeToString } from "./codec.mjs";
 import { ZoneErrorCode } from "./errors.mjs";
 
@@ -29,7 +29,8 @@ import { ZoneErrorCode } from "./errors.mjs";
 const zones = new Map();
 /**
  * What is in no zone because a name can't be read (CLDMV/digby#120): stored zones, and records by their `zone`. Each is
- * `{ id, what, stored, owner, type, view, source }`; `stored` is the value that can't be read, as it is stored.
+ * `{ id, what, stored, owner, type, view, source }`; `stored` is the value that can't be read, as it is stored. A zone has a
+ * `state`: `kept` (it stands under its key), `spare` (another stored zone has its key) or `out` (no readable key either).
  */
 let lost = { zones: [], records: [] };
 let ready = false;
@@ -100,7 +101,7 @@ function shown() {
 				zone.disabled,
 				zone.rows.map((row) => [row.id, row.owner, row.type, row.view, row.source, row.code, row.message, row.where])
 			]),
-		lostEntries().map((entry) => [entry.id, entry.what, safeText(entry.stored), entry.owner, entry.type, entry.view, entry.source])
+		lostEntries().map((entry) => [entry.id, entry.what, safeText(entry.stored), entry.state, entry.owner, entry.type, entry.view, entry.source])
 	]);
 }
 
@@ -109,12 +110,15 @@ function lostEntries() {
 	return [...lost.zones, ...lost.records].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
 }
 
-/** A stored zone or record that is in no zone. */
-function lostEntry(what, row, stored) {
+/** A stored zone or record whose name, or whose zone, can't be read. */
+function lostEntry(what, row, stored, state = null) {
 	const record = what === "record";
 	return {
 		id: row.id,
 		what,
+		state,
+		// The name a kept zone stands under.
+		under: state === "kept" ? zoneKeyOfRow(row) : null,
 		stored,
 		owner: record ? row.name : null,
 		type: record ? row.type : null,
@@ -124,11 +128,12 @@ function lostEntry(what, row, stored) {
 }
 
 /** An entry in the shape of a set-aside row, without its `zone`. */
-function lostRow({ id, what, owner, type, view, source }) {
+function lostRow({ id, what, state, under, owner, type, view, source }) {
 	const zone = what === "zone";
 	return {
 		id,
 		lost: what,
+		...(state === null ? {} : { state, under }),
 		owner,
 		type,
 		view,
@@ -147,20 +152,21 @@ function lostRow({ id, what, owner, type, view, source }) {
  */
 function writeLost({ zones: zoneRows, records, seen }) {
 	const before = new Set(lostEntries().map((entry) => entry.id));
-	const blind = lost.zones.length > 0;
+	const blind = lost.zones.some((entry) => entry.state === "out");
 	lost = {
-		zones: zoneRows.map((row) => lostEntry("zone", row, row.name)),
+		zones: zoneRows.map(({ row, state }) => lostEntry("zone", row, row.name, state)),
 		records: records === null ? lost.records.filter((entry) => !seen.has(entry.id)) : records.map((row) => lostEntry("record", row, row.zone))
 	};
 	const added = lostEntries().filter((entry) => !before.has(entry.id));
 	const lines = added.slice(0, LOGGED).map((entry) => {
 		const value = `"${safeText(entry.stored)}"`;
-		return entry.what === "zone"
-			? `a stored zone is left out: its name ${value} can't be read`
-			: `record "${safeText(entry.owner)}" ${typeName(entry.type)} is set aside: its zone ${value} can't be read`;
+		if (entry.what === "record") return `record "${safeText(entry.owner)}" ${typeName(entry.type)} is set aside: its zone ${value} can't be read`;
+		if (entry.state === "kept") return `the stored name ${value} of zone "${entry.under}" can't be read: the zone isn't compiled until it is repaired`;
+		if (entry.state === "spare") return `a stored zone is left out: its name ${value} can't be read, and another stored zone has its key`;
+		return `a stored zone is left out: its name ${value} can't be read`;
 	});
 	if (added.length > LOGGED) lines.push(`and ${added.length - LOGGED} more are left out because a name can't be read`);
-	if (!blind && lost.zones.length > 0)
+	if (!blind && lost.zones.some((entry) => entry.state === "out"))
 		lines.push("no left-over record of a removed zone is deleted while a stored zone's name can't be read");
 	return lines;
 }

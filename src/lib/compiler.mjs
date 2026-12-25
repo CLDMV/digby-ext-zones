@@ -1288,15 +1288,51 @@ export function storedKey(name) {
 }
 
 /**
- * Stored zone records, split by whether their name can be read.
+ * The key a stored zone record stands under: its name, and when that can't be read its `key`, which the record write
+ * derived from the name. Null when neither can be read.
+ * @param {object} row
+ * @returns {string|null}
+ */
+export function zoneKeyOfRow(row) {
+	return storedKey(row?.name) ?? storedKey(row?.key);
+}
+
+/**
+ * Stored zone records as everything that goes through all of them takes them (CLDMV/digby#120). A record whose name
+ * can't be read but whose key can is still that zone: it is in `readable` with the key as its `name`, so it is found,
+ * keeps its records and is never compiled from a guess (the pass refuses it). A record with a readable name wins its
+ * key over such a one, and among several such ones the lowest `id` does.
  * @param {object[]} rows
- * @returns {{ readable: object[], unreadable: object[] }}
+ * @returns {{ readable: object[], damaged: Map<string, object>, spare: object[], unreadable: object[] }} `damaged` holds,
+ *   by `id`, the stored records that are in `readable` under their key; `spare` the ones whose key another record has;
+ *   `unreadable` the ones with neither a readable name nor key
  */
 export function readZoneRows(rows) {
 	const readable = [];
+	const nameless = [];
 	const unreadable = [];
-	for (const row of rows) (storedKey(row?.name) === null ? unreadable : readable).push(row);
-	return { readable, unreadable };
+	const taken = new Set();
+	for (const row of rows) {
+		const key = storedKey(row?.name);
+		if (key === null) nameless.push(row);
+		else {
+			taken.add(key);
+			readable.push(row);
+		}
+	}
+	const damaged = new Map();
+	const spare = [];
+	for (const row of nameless.sort((a, b) => (String(a?.id) < String(b?.id) ? -1 : 1))) {
+		const key = zoneKeyOfRow(row);
+		if (key === null) unreadable.push(row);
+		else if (taken.has(key)) spare.push(row);
+		else {
+			taken.add(key);
+			damaged.set(row.id, row);
+			readable.push({ ...row, name: key });
+		}
+	}
+	return { readable, damaged, spare, unreadable };
 }
 
 /**

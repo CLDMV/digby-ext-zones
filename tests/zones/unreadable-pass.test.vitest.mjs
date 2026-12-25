@@ -24,7 +24,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { compileAll } from "../../src/lib/compile-run.mjs";
 import { asideRows, asideStatus, clearAside } from "../../src/lib/aside-state.mjs";
-import { clearSnapshots } from "../../src/lib/state.mjs";
+import { clearSnapshots, failures, older, snapshotOf } from "../../src/lib/state.mjs";
 import { card, headline } from "../../src/view/zones/page.mjs";
 
 const T = new Date(Date.UTC(2026, 11, 22));
@@ -34,7 +34,7 @@ const LONG = `${"a".repeat(64)}.example.com.`;
 const NS = 2;
 const TXT = 16;
 
-const zoneRow = (id, name) => ({ id, rowVersion: 1, name, kind: "primary", soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 }, defaultTtl: 3600, disabled: false });
+const zoneRow = (id, name, key = name) => ({ id, rowVersion: 1, name, key, kind: "primary", soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 }, defaultTtl: 3600, disabled: false });
 let made = 0;
 const row = (zone, name, type, records, over = {}) => ({ id: `r${String(++made).padStart(6, "0")}`, rowVersion: 1, zone, name, type, view: null, ttl: null, records, comment: null, source: "manual", ...over });
 const apexNs = (zone) => row(zone, zone, NS, ["ns1.example.com."]);
@@ -194,12 +194,83 @@ describe("a stored zone whose name can't be read", () => {
 	});
 });
 
+describe("a zone whose name can't be read and whose key can", () => {
+	const DAMAGED = "damaged.example.com.";
+	/** A good zone, a second one with a record, and a left-over of a removed zone. */
+	const two = () => {
+		const s = store();
+		s.zones.push(zoneRow("z-d", DAMAGED));
+		s.rrsets.push(apexNs(DAMAGED), text(DAMAGED, `a.${DAMAGED}`));
+		return s;
+	};
+	const damage = (s) => (s.zones.find((z) => z.id === "z-d").name = null);
+	const of = (results) => results.filter((r) => r.zone === DAMAGED);
+	const listed = () => lost().map((r) => [r.id, r.state, r.under, r.stored]);
+
+	it("row K1: in service, it keeps its version and its records, and real left-overs are swept", async () => {
+		const s = two();
+		await pass(s);
+		const serving = snapshotOf(DAMAGED);
+		damage(s);
+		const leftover = text(GONE, `a.${GONE}`);
+		s.rrsets.push(leftover);
+		const results = await pass(s);
+		expect(of(results), "K1 its turn fails").toMatchObject([{ ok: false, code: "BAD_ZONE" }]);
+		expect(snapshotOf(DAMAGED), "K1 the old version stays").toBe(serving);
+		expect([older().has(DAMAGED), failures().has(DAMAGED)], "K1 marks").toEqual([true, false]);
+		expect(s.deleted, "K1 only the real left-over is deleted").toEqual([leftover.id]);
+		expect(listed(), "K1 listed").toEqual([["z-d", "kept", DAMAGED, "null"]]);
+	});
+
+	it("row K2: with no version in memory it is marked failed, not forgotten", async () => {
+		const s = two();
+		damage(s);
+		await pass(s);
+		expect([failures().has(DAMAGED), snapshotOf(DAMAGED)], "K2").toEqual([true, null]);
+		expect(s.deleted, "K2 its records stay").toEqual([]);
+	});
+
+	it("row K3: repaired, it compiles again and the mark and the list entry are gone", async () => {
+		const s = two();
+		damage(s);
+		await pass(s);
+		s.zones.find((z) => z.id === "z-d").name = DAMAGED;
+		const results = await pass(s);
+		expect(of(results), "K3 compiles").toMatchObject([{ ok: true }]);
+		expect([failures().has(DAMAGED), older().has(DAMAGED), lost()], "K3 nothing left").toEqual([false, false, []]);
+	});
+
+	it("row K4: beside a readable zone with its key the readable one is used, pass after pass", async () => {
+		const s = two();
+		s.zones.unshift(zoneRow("z-a", null, DAMAGED));
+		const first = await pass(s);
+		const second = await pass(s);
+		expect([of(first), of(second)].map((r) => r.map((x) => [x.ok, x.changed])), "K4 one zone, settled").toEqual([[[true, true]], [[true, false]]]);
+		expect(listed(), "K4 listed").toEqual([["z-a", "spare", null, "null"]]);
+	});
+
+	it("row K5: of two unreadable ones with one key the lowest id stands, in either order", async () => {
+		const s = store();
+		s.zones.push(zoneRow("z-2", null, DAMAGED), zoneRow("z-1", 5, DAMAGED));
+		await pass(s);
+		const first = listed();
+		s.zones.reverse();
+		await pass(s);
+		expect([first, listed()].map((rows) => rows.map((row) => row.slice(0, 2))), "K5").toEqual([
+			[["z-1", "kept"], ["z-2", "spare"]],
+			[["z-1", "kept"], ["z-2", "spare"]]
+		]);
+	});
+});
+
 describe("the page", () => {
 	const texts = () => new Function(`return (${readFileSync(new URL("../../i18n/en-us.jsonv", import.meta.url), "utf8")}\n)`)().zones.aside;
 	const lookup = (key) => key.split(".").reduce((at, part) => at?.[part], texts());
 	const shown = (over) => ({ id: "r1", disabled: false, held: false, zone: "5", owner: "a.example.com.", type: "TXT", view: null, source: "manual", code: "BAD_ZONE", field: "zone", message: "m", where: [], apex: false, ...over });
 	const record = shown({ lost: "record" });
-	const zone = shown({ id: "z1", lost: "zone", owner: "", type: "", field: "name" });
+	const zone = shown({ id: "z1", lost: "zone", state: "out", under: null, owner: "", type: "", field: "name" });
+	const kept = shown({ id: "z2", lost: "zone", state: "kept", under: "kept.example.com.", owner: "", type: "", field: "name" });
+	const spare = shown({ id: "z3", lost: "zone", state: "spare", under: null, owner: "", type: "", field: "name" });
 	const state = (rows) => ({ id: "aside", ready: true, failing: false, unchecked: [], held: [], rows });
 	const online = { stale: false, offline: false };
 
@@ -209,7 +280,10 @@ describe("the page", () => {
 		expect(headline(state([record, zone]), online), "V1 a zone is said before records").toEqual(unserved);
 		expect(headline(state([shown({ id: "r2", zone: "good.example.com.", code: "BAD_TTL" }), zone]), online), "V1 also before a quiet one").toEqual(unserved);
 		expect(headline(state([zone]), online), "V1 only a zone").toEqual(unserved);
-		expect(typeof texts().zones, "V1 the text").toBe("string");
+		expect(headline(state([record, kept]), online), "V1 a zone that takes no changes").toEqual({ key: "kept", params: { count: 1 }, tone: "warn" });
+		expect(headline(state([kept, zone]), online).key, "V1 one that isn't served goes first").toBe("zones");
+		expect(headline(state([spare]), online), "V1 only an extra entry").toEqual({ key: "spare", params: { count: 1 }, tone: "warn" });
+		expect([typeof texts().zones, typeof texts().kept, typeof texts().spare], "V1 the texts").toEqual(["string", "string", "string"]);
 	});
 
 	it("row V2: each card says what can't be read and what happens now, with the stored text as a field", () => {
@@ -225,5 +299,11 @@ describe("the page", () => {
 			"The name of this zone can't be read.",
 			{ Zone: "5", Note: "This zone isn't served. Digby deletes no left-over records until this is fixed.", Details: "m" }
 		]);
+		expect(of(kept)[1], "V2 a zone that stands under its key").toEqual({
+			Name: "kept.example.com.",
+			Zone: "5",
+			Note: "Digby keeps answering with the last version it made of this zone, or with an error if it has none. Saving the zone again under its name repairs it.",
+			Details: "m"
+		});
 	});
 });

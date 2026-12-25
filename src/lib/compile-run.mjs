@@ -270,8 +270,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		const numbers = taken.get(key);
 		if (numbers !== undefined && live() && typeof marks.settle === "function") marks.settle(numbers);
 	};
-	// A stored zone whose name can't be read is in no pass: it is listed (CLDMV/digby#120).
-	const { readable: zoneRows, unreadable: unreadZones } = readZoneRows(await query("zone"));
+	// A zone whose stored name can't be read is in the pass under its key and fails its turn; with no readable key it is in
+	// no pass (CLDMV/digby#120).
+	const { readable: zoneRows, damaged, spare, unreadable: unreadZones } = readZoneRows(await query("zone"));
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
 	const only = Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
@@ -376,6 +377,10 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 					// A zone marked failed or older has had its turn; one with a fault keeps its holds (section 4.7).
 					if (!failure.fault) settleAt(foldKey(zone.name));
 					break;
+				}
+				// Never compiled under its key alone: the rules of a zone that doesn't compile apply to it (section 4.6).
+				if (damaged.has(zone.id)) {
+					throw new ZoneError(ZoneErrorCode.BAD_ZONE, `the stored name of zone "${zone.name}" can't be read`, { zone: zone.name, field: "name" });
 				}
 				const snap = compileZone(value, mine, previous, { ...options, privateTable, aside: true });
 				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
@@ -662,7 +667,12 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			marks.finish(startEpoch);
 		}
 	}
-	const lost = { zones: unreadZones, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []) };
+	const zonesLost = [
+		...[...damaged.values()].map((row) => ({ row, state: "kept" })),
+		...spare.map((row) => ({ row, state: "spare" })),
+		...unreadZones.map((row) => ({ row, state: "out" }))
+	];
+	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []) };
 	record?.end({ gone: { only, stored }, ready: !only, served: !due && !item, lost });
 	return results;
 }

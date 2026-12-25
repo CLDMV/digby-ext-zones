@@ -19,6 +19,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { failures, heldNow } from "../src/lib/state.mjs";
 import { SOA, startHost } from "./helpers/holds-host.mjs";
 
 const GOOD = "good.example.com.";
@@ -76,14 +77,14 @@ describe("stored rows that can't be read", () => {
 		expect(await h.t.api.zones.aside.list({ zone: GOOD }), "C1 they are no record of the good zone").toEqual([]);
 	}, 120_000);
 
-	it("row C2: a zone without a readable name: the others compile and the reads that go through all rows answer", async () => {
+	it("row C2: a zone with neither a readable name nor key: the others compile and the reads that go through all rows answer", async () => {
 		// The bad zone first, so a search by name meets it before the good one.
 		const id = await zone(BAD);
 		await save(BAD, "t", { view: "lan" });
 		await zone(GOOD);
 		await save(GOOD, "t", { view: "lan" });
 		await h.barrier();
-		rewrite("zone", id, { name: LONG });
+		rewrite("zone", id, { name: LONG, key: LONG });
 		const results = await h.barrier();
 		expect(results.find((r) => r.zone === GOOD), "C2 the good zone").toMatchObject({ ok: true });
 		expect((await h.t.api.zones.list()).map((row) => row.name), "C2 zones.list").toEqual([GOOD]);
@@ -97,5 +98,47 @@ describe("stored rows that can't be read", () => {
 		).toEqual([["zone", LONG]]);
 		// Its records are left-overs by the zone list, and may be that zone's: they stay.
 		expect(h.t.storage.raw.prepare("SELECT COUNT(*) AS n FROM store__records WHERE record_type = 'rrset' AND deleted_at IS NULL AND json_extract(data, '$.zone') = ?").get(BAD).n, "C2 its records").toBe(2);
+	}, 120_000);
+
+	const ADDRESS = "10.0.10.5";
+	const address = { type: 1, records: [{ address: ADDRESS }] };
+
+	it("row C3: a zone in service whose name is damaged keeps answering, shows under its key, and is repaired by saving it", async () => {
+		const id = await zone(BAD);
+		await save(BAD, "t", { view: "lan" });
+		await save(BAD, "in", address);
+		await zone(GOOD);
+		await h.until(async () => {
+			await h.fire();
+			return h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS);
+		}, true);
+		rewrite("zone", id, { name: LONG });
+		const results = await h.barrier();
+		expect(results.find((r) => r.zone === BAD), "C3 its turn fails").toMatchObject({ ok: false, code: "BAD_ZONE" });
+		expect(h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS), "C3 the old version still answers").toBe(true);
+		h.outsideNever(`in.${BAD}`, ADDRESS);
+		expect((await h.t.api.zones.list()).map((row) => row.name), "C3 zones.list").toEqual([BAD, GOOD]);
+		expect((await h.t.api.zones.get(BAD)).rrsets.length, "C3 zones.get").toBe(3);
+		expect(await h.t.api.zones.view.references(), "C3 view.references").toEqual([{ view: "lan", zones: [BAD], forwards: [] }]);
+		expect((await h.t.api.zones.view.resolve({ view: "lan", dryRun: true })).missing, "C3 view.resolve").toEqual([BAD]);
+		await h.set({ name: BAD, kind: "primary", soa: SOA, defaultTtl: 3600 });
+		const repaired = await h.barrier();
+		expect(repaired.find((r) => r.zone === BAD), "C3 repaired by saving").toMatchObject({ ok: true });
+		expect(await h.t.api.zones.aside.list(), "C3 the list is empty").toEqual([]);
+	}, 120_000);
+
+	it("row C4: a zone that was never compiled is answered with an error, not as a name that isn't ours", async () => {
+		const go = h.holdQueue();
+		const id = await zone(BAD);
+		await save(BAD, "in", address);
+		rewrite("zone", id, { name: LONG });
+		go();
+		await h.barrier();
+		await h.until(async () => {
+			await h.fire();
+			return heldNow().length === 0 && h.ask("lan", `in.${BAD}`).rcode;
+		}, 2);
+		expect(failures().has(BAD), "C4 marked failed").toBe(true);
+		h.outsideNever(`in.${BAD}`, ADDRESS);
 	}, 120_000);
 });

@@ -20,7 +20,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey, storedKey } from "../../lib/compiler.mjs";
+import { foldKey, readZoneRows, storedKey } from "../../lib/compiler.mjs";
 import { asideCount } from "../../lib/aside-state.mjs";
 
 /**
@@ -31,7 +31,7 @@ import { asideCount } from "../../lib/aside-state.mjs";
 export default async function get(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
 	const key = foldKey(name);
-	const zone = (await self.host.records.query("zone")).find((z) => storedKey(z.name) === key) ?? null;
+	const zone = readZoneRows(await self.host.records.query("zone")).readable.find((z) => foldKey(z.name) === key) ?? null;
 	if (!zone) return null;
 	const rrsets = (await self.host.records.query("rrset")).filter((r) => storedKey(r.zone) === key);
 	const aside = asideCount(zone.name, zone.id);

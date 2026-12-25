@@ -29,7 +29,7 @@
 import { answer } from "@cldmv/rummage/answer";
 import { createAddresses } from "./addresses.mjs";
 import { defaultLog } from "./compile-run.mjs";
-import { foldKey, forwardVisibility } from "./compiler.mjs";
+import { foldKey, forwardVisibility, zoneKeyOfRow } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { sameViews, viewsOf } from "./privacy.mjs";
 import { zoneValueOf } from "./records.mjs";
@@ -218,7 +218,7 @@ export function createHolds({
 		async zoneWrite({ mutation, current, fields }) {
 			if (mutation?.op === "delete" || fields === undefined) return;
 			const after = { ...current, ...fields };
-			const zone = foldKey(current?.name ?? after.name);
+			const zone = zoneKeyOfRow(current) ?? foldKey(after.name);
 			if (!current) return place({ zone, everyone: true, field: "name", needed: false });
 			const change = await changeOf(current, after, readSetting);
 			if (change !== null) await place({ zone, ...change, needed: true });
