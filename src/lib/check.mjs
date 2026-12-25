@@ -195,7 +195,7 @@ function collect(result, run) {
  * @param {ZoneError} err
  * @returns {{ code: string, owner?: string, type?: number, view?: string|null, message: string }}
  */
-function entryOf(err) {
+export function entryOf(err) {
 	const entry = { code: err.code, message: err.message };
 	if (typeof err.owner === "string" && err.owner) entry.owner = err.owner;
 	if (typeof err.type === "number") entry.type = err.type;

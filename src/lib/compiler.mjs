@@ -362,6 +362,16 @@ function previewSetAside({ zone, zoneKey, variantNames, left, outside, aside, fa
 }
 
 /**
+ * Which way a zone goes when nobody can say whether it is private: a disabled zone stays unseen outside, since it has
+ * no `held` and "all" would tell that it exists (digby#77).
+ * @param {object} zone
+ * @returns {"all"|"private"}
+ */
+export function unknownEffective(zone) {
+	return zone.disabled ? "private" : "all";
+}
+
+/**
  * The visibility of a disabled zone, from its content-blind variants.
  * @param {boolean} counts - whether what can't be said is counted: without `aside` a disabled zone derives as it always did
  */
@@ -369,8 +379,7 @@ function disabledVisibility(zone, variants, outside, table, counts) {
 	if (zone.kind === "forward" || zone.kind === "stub") return forwardVisibility(zone, table);
 	const { addresses, unknown } = countAddresses(variants, outside);
 	const visibility = deriveVisibility(zone, addresses, table, counts && unknown);
-	// No `held` for a disabled zone, so it stays unseen outside: "all" would tell that it exists.
-	return visibility.reason === "AUTO_UNKNOWN" ? { ...visibility, effective: "private" } : visibility;
+	return visibility.reason === "AUTO_UNKNOWN" ? { ...visibility, effective: unknownEffective(zone) } : visibility;
 }
 
 /**

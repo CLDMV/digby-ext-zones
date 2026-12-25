@@ -182,12 +182,13 @@ describe("a view removal's replace beside a record that is set aside", () => {
 		expect(stored(moved).view).toBe("guest");
 	}, 120_000);
 
-	it("row 67.2: a bad record is not moved", async () => {
+	it("row 67.2: a record that a bad NS keeps from being served is not moved", async () => {
 		const zone = "movebad.example.com.";
 		await primary(zone);
-		const moved = await badTxt(zone, at("w", zone), { view: "office" });
-		expect(refusals(await plan(zone), zone)).toEqual(["BAD_TTL"]);
-		await expect(run(zone)).rejects.toMatchObject({ code: "BAD_TTL" });
+		const moved = await save(zone, at("*", zone), A, ["203.0.113.9"], { view: "office" });
+		rewrite(await save(zone, at("*", zone), TXT, ['"seed"']), { type: NS, records: ["ns1.example.com."] });
+		expect(refusals(await plan(zone), zone)).toEqual(["BAD_WILDCARD"]);
+		await expect(run(zone)).rejects.toMatchObject({ code: "BAD_WILDCARD" });
 		expect(stored(moved).view).toBe("office");
 	}, 120_000);
 

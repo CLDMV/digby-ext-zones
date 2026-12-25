@@ -52,7 +52,7 @@ import { isAnswer } from "@cldmv/rummage/answer";
 import { isNameParseFailure, typeToString } from "./codec.mjs";
 import { foldKey } from "./compiler.mjs";
 import { safeText, typeName } from "./aside-state.mjs";
-import { checkZone, previewAside } from "./check.mjs";
+import { checkZone, entryOf, previewAside } from "./check.mjs";
 import { parseZoneFile } from "./reader.mjs";
 import { findings, normalizeValue, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
@@ -194,18 +194,12 @@ function preCheck(current, storedRows, state) {
 	);
 	// An error of `checkZone` without an owner is the zone's; the others are records, judged above.
 	const errors = check.errors.filter((error) => error.owner === undefined);
-	if (found.fault && !errors.some((error) => error.code === found.fault.code)) errors.push(errorEntry(found.fault));
+	if (found.fault && !errors.some((error) => error.code === found.fault.code)) errors.push(entryOf(found.fault));
 	const place = new Map(state.rrsets.map((row, i) => [row, i]));
 	for (const { row, error } of [...found.refused].sort((a, b) => place.get(a.row) - place.get(b.row))) {
-		errors.push({ ...errorEntry(error), owner: outside.has(row) ? row.name : foldKey(row.name), type: row.type });
+		errors.push({ ...entryOf(error), owner: outside.has(row) ? row.name : foldKey(row.name), type: row.type });
 	}
 	return { check: { ...check, ok: errors.length === 0, errors }, earlier: current ? found.before() : null };
-}
-
-/** A refusal as the check reports one. */
-function errorEntry(error) {
-	const view = error.view === undefined || error.view === null ? {} : { view: error.view };
-	return { code: error.code, message: error.message, ...view };
 }
 
 /**

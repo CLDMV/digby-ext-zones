@@ -25,7 +25,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { previewAside } from "../../lib/check.mjs";
-import { foldKey } from "../../lib/compiler.mjs";
+import { foldKey, unknownEffective } from "../../lib/compiler.mjs";
 import { visibilityNow } from "../../lib/privacy.mjs";
 import { judgeSave, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
@@ -76,8 +76,7 @@ function judgeDraft(value, rows, applied, draft, zoneKey) {
 /** The report the answer carries: the effective value and its reason, not the detail the operator does not need here. */
 function report(value, rows, privateRanges) {
 	const found = visibilityNow(value, rows, privateRanges, true);
-	// Nobody can say: a disabled zone stays unseen outside.
-	if (found === null) return { effective: value.disabled ? "private" : "all", reason: "AUTO_UNKNOWN" };
+	if (found === null) return { effective: unknownEffective(value), reason: "AUTO_UNKNOWN" };
 	return { effective: found.visibility.effective, reason: found.visibility.reason };
 }
 
