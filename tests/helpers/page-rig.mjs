@@ -132,7 +132,8 @@ export async function startRig({ identity = ADMIN, held = false } = {}) {
 	const calls = [];
 	h.t.fault("host.state.changed", {
 		when: (args) => {
-			calls.push({ args: structuredClone(args), version: asideStatus().version });
+			// Other packages of the app announce state types of their own.
+			if (args[0] === "zone-aside") calls.push({ args: structuredClone(args), version: asideStatus().version });
 			return false;
 		},
 		answer: (value) => value

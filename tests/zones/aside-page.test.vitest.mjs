@@ -219,6 +219,7 @@ describe("a pass rolled back with its action", () => {
 		// The action takes the callback and is rolled back: it never runs it.
 		await compileAll({
 			query: async (type) => structuredClone(type === "zone" ? [zone] : rrsets),
+			find: async (type) => structuredClone(type === "zone" ? [zone] : rrsets),
 			apply: async () => ({ status: "applied" }),
 			options: { now: new Date(Date.UTC(2026, 11, 22)) },
 			log: () => {},
