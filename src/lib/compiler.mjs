@@ -1272,6 +1272,34 @@ export function foldKey(name) {
 }
 
 /**
+ * The key of a name as a stored row holds it (a zone record's `name`, an rrset record's `zone`): which zone the row
+ * belongs to, or null when that can't be read (CLDMV/digby#120). Whatever goes through all stored rows asks here, so one
+ * row written past the rules leaves out only itself. A caller's own name goes through {@link foldKey}, which throws.
+ * @param {unknown} name
+ * @returns {string|null}
+ */
+export function storedKey(name) {
+	try {
+		return foldKey(name);
+	} catch (err) {
+		if (!isNameParseFailure(err)) throw err;
+		return null;
+	}
+}
+
+/**
+ * Stored zone records, split by whether their name can be read.
+ * @param {object[]} rows
+ * @returns {{ readable: object[], unreadable: object[] }}
+ */
+export function readZoneRows(rows) {
+	const readable = [];
+	const unreadable = [];
+	for (const row of rows) (storedKey(row?.name) === null ? unreadable : readable).push(row);
+	return { readable, unreadable };
+}
+
+/**
  * Is `key` strictly below `cut`? Both are dotted absolute keys in the codec's canonical folded form, so the test is a
  * LABEL-SEQUENCE suffix match — only the unescaped dots separate labels, because `\.` inside a label is label content
  * (`a\.b.example.` is NOT below the cut `b.example.`, though the raw string ends with ".b.example."). A root cut `.`

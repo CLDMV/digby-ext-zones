@@ -36,8 +36,10 @@ function shownRow(row) {
 		zone: text(row.zone),
 		disabled: row.disabled,
 		held: row.held,
-		owner: text(row.owner),
-		type: typeName(row.type, SHOWN),
+		// In no zone (CLDMV/digby#120): `zone` is then the stored value that can't be read, and a zone has no owner or type.
+		...(row.lost ? { lost: row.lost } : {}),
+		owner: row.lost === "zone" ? "" : text(row.owner),
+		type: row.lost === "zone" ? "" : typeName(row.type, SHOWN),
 		view: row.view === null ? null : text(row.view),
 		source: row.source === null ? "manual" : text(row.source),
 		code: row.code,
@@ -45,7 +47,7 @@ function shownRow(row) {
 		message: text(row.message),
 		where: row.where.map(text),
 		// An NS at the zone's own name. A row whose name can't be read is `BAD_OWNER`, so `foldKey` reads the others.
-		apex: row.type === TYPE.NS && row.code !== ZoneErrorCode.BAD_OWNER && foldKey(row.owner) === foldKey(row.zone)
+		apex: !row.lost && row.type === TYPE.NS && row.code !== ZoneErrorCode.BAD_OWNER && foldKey(row.owner) === foldKey(row.zone)
 	};
 }
 

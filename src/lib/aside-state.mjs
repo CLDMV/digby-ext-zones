@@ -23,9 +23,15 @@
 
 import { foldKey } from "./compiler.mjs";
 import { typeToString } from "./codec.mjs";
+import { ZoneErrorCode } from "./errors.mjs";
 
 /** folded zone name → `{ id, name, checked, disabled, held, rows }` */
 const zones = new Map();
+/**
+ * What is in no zone because a name can't be read (CLDMV/digby#120): stored zones, and records by their `zone`. Each is
+ * `{ id, what, stored, owner, type, view, source }`; `stored` is the value that can't be read, as it is stored.
+ */
+let lost = { zones: [], records: [] };
 let ready = false;
 let failing = false;
 let version = 0;
@@ -93,8 +99,70 @@ function shown() {
 				zone.held,
 				zone.disabled,
 				zone.rows.map((row) => [row.id, row.owner, row.type, row.view, row.source, row.code, row.message, row.where])
-			])
+			]),
+		lostEntries().map((entry) => [entry.id, entry.what, safeText(entry.stored), entry.owner, entry.type, entry.view, entry.source])
 	]);
+}
+
+/** Everything that is in no zone, sorted by `id`. */
+function lostEntries() {
+	return [...lost.zones, ...lost.records].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
+}
+
+/** A stored zone or record that is in no zone. */
+function lostEntry(what, row, stored) {
+	const record = what === "record";
+	return {
+		id: row.id,
+		what,
+		stored,
+		owner: record ? row.name : null,
+		type: record ? row.type : null,
+		view: record ? (row.view ?? null) : null,
+		source: record ? (row.source ?? null) : null
+	};
+}
+
+/** An entry in the shape of a set-aside row, without its `zone`. */
+function lostRow({ id, what, owner, type, view, source }) {
+	const zone = what === "zone";
+	return {
+		id,
+		lost: what,
+		owner,
+		type,
+		view,
+		source,
+		code: ZoneErrorCode.BAD_ZONE,
+		field: zone ? "name" : "zone",
+		message: zone ? "the zone's name can't be read as a name" : "the zone this record names can't be read as a name",
+		where: []
+	};
+}
+
+/**
+ * Take over what a pass found outside every zone. All stored zones are read by every pass; the records only by a pass that
+ * reads them all, so a pass by zone only drops those it has seen in a zone again.
+ * @returns {string[]} the lines to log
+ */
+function writeLost({ zones: zoneRows, records, seen }) {
+	const before = new Set(lostEntries().map((entry) => entry.id));
+	const blind = lost.zones.length > 0;
+	lost = {
+		zones: zoneRows.map((row) => lostEntry("zone", row, row.name)),
+		records: records === null ? lost.records.filter((entry) => !seen.has(entry.id)) : records.map((row) => lostEntry("record", row, row.zone))
+	};
+	const added = lostEntries().filter((entry) => !before.has(entry.id));
+	const lines = added.slice(0, LOGGED).map((entry) => {
+		const value = `"${safeText(entry.stored)}"`;
+		return entry.what === "zone"
+			? `a stored zone is left out: its name ${value} can't be read`
+			: `record "${safeText(entry.owner)}" ${typeName(entry.type)} is set aside: its zone ${value} can't be read`;
+	});
+	if (added.length > LOGGED) lines.push(`and ${added.length - LOGGED} more are left out because a name can't be read`);
+	if (!blind && lost.zones.length > 0)
+		lines.push("no left-over record of a removed zone is deleted while a stored zone's name can't be read");
+	return lines;
 }
 
 /** Change the state by `change`, and count a version when a page would show something else. */
@@ -128,6 +196,8 @@ function line(name, rows) {
  *   (null: all) and those still stored; a covered one that isn't stored goes
  * @param {boolean} record.ready - a full pass
  * @param {boolean} record.served - a regular pass, which ends `failing`
+ * @param {{ zones: object[], records: object[]|null, seen: Set<string> }} [record.lost] - the stored zones whose name can't
+ *   be read; the records whose zone can't be, null when the pass read by zone; and then the ids of the records it read
  * @param {(message: string) => void} log
  * @returns {void}
  */
@@ -148,6 +218,7 @@ export function writeAside(record, log) {
 		for (const key of zones.keys()) if ((!only || only.has(key)) && !stored.has(key)) zones.delete(key);
 		if (record.ready) ready = true;
 		if (record.served) failing = false;
+		if (record.lost) lines.push(...writeLost(record.lost));
 	});
 	for (const message of lines) log(message);
 }
@@ -169,6 +240,7 @@ export function setFailing() {
 export function clearAside() {
 	counted(() => {
 		zones.clear();
+		lost = { zones: [], records: [] };
 		ready = false;
 		failing = false;
 	});
@@ -183,7 +255,8 @@ export function asideStatus() {
 
 /**
  * All that a page shows, as stored: the flags, the names of the zones that couldn't be checked and of those held for
- * devices outside, and the rows of all zones, each with its `zone` and whether that zone is switched off or held.
+ * devices outside, and the rows of all zones, each with its `zone` and whether that zone is switched off or held. After
+ * them comes what is in no zone, with `lost` (`zone` or `record`) and the unreadable stored value as its `zone`.
  * @returns {{ ready: boolean, failing: boolean, unchecked: string[], held: string[], rows: object[] }}
  */
 export function asideAll() {
@@ -193,18 +266,24 @@ export function asideAll() {
 		failing,
 		unchecked: list.filter((zone) => !zone.checked).map((zone) => zone.name),
 		held: list.filter((zone) => zone.held).map((zone) => zone.name),
-		rows: list.flatMap((zone) => zone.rows.map((row) => ({ ...row, zone: zone.name, disabled: zone.disabled, held: zone.held })))
+		rows: [
+			...list.flatMap((zone) => zone.rows.map((row) => ({ ...row, zone: zone.name, disabled: zone.disabled, held: zone.held }))),
+			...lostEntries().map((entry) => ({ ...lostRow(entry), zone: entry.stored, disabled: false, held: false }))
+		]
 	};
 }
 
 /**
- * The kept rows, each with its `zone`, sorted by zone and `id`.
+ * The kept rows, each with its `zone`, sorted by zone and `id`. Without `name`, what is in no zone follows, with
+ * `zone: null`, `lost` and `stored`, the value that can't be read, made safe to show.
  * @param {string} [name] - one zone, in any spelling; without it all zones. A zone that isn't kept has none.
  * @returns {object[]}
  */
 export function asideRows(name) {
 	const keys = name === undefined ? [...zones.keys()].sort() : typeof name === "string" && name ? [foldKey(name)] : [];
-	return keys.flatMap((key) => (zones.get(key)?.rows ?? []).map((row) => ({ ...row, zone: zones.get(key).name })));
+	const rows = keys.flatMap((key) => (zones.get(key)?.rows ?? []).map((row) => ({ ...row, zone: zones.get(key).name })));
+	if (name !== undefined) return rows;
+	return [...rows, ...lostEntries().map((entry) => ({ ...lostRow(entry), zone: null, stored: safeText(entry.stored) }))];
 }
 
 /**

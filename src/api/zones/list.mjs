@@ -21,12 +21,13 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey } from "../../lib/compiler.mjs";
+import { foldKey, readZoneRows } from "../../lib/compiler.mjs";
 import { asideCount } from "../../lib/aside-state.mjs";
 
 export default async function list() {
-	const rows = await self.host.records.query("zone");
-	return rows
+	// A stored zone whose name can't be read is no zone of the tree: `zones.aside` lists it (CLDMV/digby#120).
+	const { readable } = readZoneRows(await self.host.records.query("zone"));
+	return readable
 		.sort((a, b) => foldKey(a.name).localeCompare(foldKey(b.name)))
 		.map((row) => {
 			const aside = asideCount(row.name, row.id);

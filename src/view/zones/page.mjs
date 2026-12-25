@@ -55,11 +55,14 @@ export function headline(state, { stale, offline }) {
 		const sure = state.unchecked.length === 0 && !state.failing && !stale && !offline;
 		return { key: sure ? "none.sure" : "none.known", tone: "neutral" };
 	}
-	const count = state.rows.filter(hasEffect).length;
+	// A stored zone whose name can't be read is no record (CLDMV/digby#120).
+	const records = state.rows.filter((row) => row.lost !== "zone");
+	if (records.length === 0) return { key: "zones", params: { count: state.rows.length }, tone: "warn" };
+	const count = records.filter(hasEffect).length;
 	if (count > 0) return { key: "some.broken", params: { count }, tone: "warn" };
-	// A zone held for devices outside: something is missing, though no name is closed.
-	if (state.held.length > 0) return { key: "some.held", params: { count: state.rows.length }, tone: "warn" };
-	return { key: "some.quiet", params: { count: state.rows.length }, tone: "neutral" };
+	// A zone held for devices outside, or a record whose zone can't be read: something is missing, though no name is closed.
+	if (state.held.length > 0 || records.some((row) => row.lost)) return { key: "some.held", params: { count: records.length }, tone: "warn" };
+	return { key: "some.quiet", params: { count: records.length }, tone: "neutral" };
 }
 
 /** A line that names zones. */
@@ -115,6 +118,15 @@ function notes(row, t) {
  * @returns {{ title: string, items: Array<{ label: string, value: string, wide?: boolean }> }}
  */
 export function card(row, t) {
+	if (row.lost === "zone")
+		return {
+			title: t("reason.lost.zone"),
+			items: [
+				{ label: t("field.zone"), value: row.zone, wide: true },
+				{ label: t("field.note"), value: t("note.lost.zone"), wide: true },
+				{ label: t("field.details"), value: row.message, wide: true }
+			]
+		};
 	const items = [
 		{ label: t("field.name"), value: row.owner, wide: true },
 		{ label: t("field.type"), value: row.type },
@@ -122,10 +134,10 @@ export function card(row, t) {
 		{ label: t("field.for"), value: row.view === null ? t("value.all") : t("value.only", { view: row.view }) }
 	];
 	if (row.source !== "manual") items.push({ label: t("field.added"), value: t("value.added", { source: row.source }) });
-	const note = notes(row, t);
+	const note = row.lost ? t("note.lost.record") : notes(row, t);
 	if (note) items.push({ label: t("field.note"), value: note, wide: true });
 	items.push({ label: t("field.details"), value: row.message, wide: true });
-	return { title: reason(row, t), items };
+	return { title: row.lost ? t("reason.lost.record") : reason(row, t), items };
 }
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

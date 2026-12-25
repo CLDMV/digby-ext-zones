@@ -12,6 +12,7 @@
  * refusal and fault propagates and ends the action.
  */
 
+import { readZoneRows } from "../../../lib/compiler.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { ZoneErrorCode } from "../../../lib/errors.mjs";
@@ -40,7 +41,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 	// A failure partway through the writes can only be undone by the action's rollback: outside one transactional
 	// action a real run is refused before it reads anything. `afterCommit` answers false when there is none.
 	if (!dryRun && !self.host.actions.afterCommit(() => {})) throw answer(ZoneErrorCode.NEEDS_TRANSACTION, "a view is removed from its zones only inside one transaction, so a failure leaves nothing half changed — nothing was written");
-	const zoneRows = await self.host.records.query("zone");
+	const { readable: zoneRows } = readZoneRows(await self.host.records.query("zone"));
 	const rrsetRows = await self.host.records.query("rrset");
 
 	const plan = buildPlan({ view, resolutions, conflicts, zones: zoneRows, rrsets: rrsetRows });

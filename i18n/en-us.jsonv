@@ -28,6 +28,7 @@
 				sure: "No record is set aside.",
 				known: "No record is known to be set aside."
 			},
+			zones: "{count, plural, one {Digby can't read the name of 1 zone, so it isn't served.} other {Digby can't read the names of # zones, so they aren't served.}}",
 			some: {
 				broken: "{count, plural, one {Digby has set 1 record aside because something in it is wrong. Devices that ask for it get an error until it is repaired.} other {Digby has set # records aside because something in them is wrong. Devices that ask for them get an error until they are repaired.}}",
 				quiet: "{count, plural, one {Digby has set 1 record aside. Nothing is missing because of it right now.} other {Digby has set # records aside. Nothing is missing because of them right now.}}",
@@ -61,7 +62,11 @@
 				instead: "Another record is used instead of this one.",
 				off: "This zone is switched off.",
 				cname: "No question about this name is answered, except for other records stored there.",
-				ns: "Nothing at or below this name is answered."
+				ns: "Nothing at or below this name is answered.",
+				lost: {
+					record: "It isn't served. Every zone that can be read works as before.",
+					zone: "This zone isn't served. Digby deletes no left-over records until this is fixed."
+				}
 			},
 			reason: {
 				BAD_TTL: "The time it may be kept (TTL) is not valid.",
@@ -74,7 +79,11 @@
 				CNAME_AT_APEX: "The zone's own name can't be an alias (CNAME).",
 				CNAME_COEXISTENCE: "This name is an alias (CNAME) and has other records too. Only one of the two is possible.",
 				CNAME_MULTIPLE: "This name is an alias (CNAME) for more than one name. Only one is possible.",
-				other: "This record breaks a rule: {code}"
+				other: "This record breaks a rule: {code}",
+				lost: {
+					record: "The zone this record belongs to can't be read.",
+					zone: "The name of this zone can't be read."
+				}
 			}
 		}
 	}

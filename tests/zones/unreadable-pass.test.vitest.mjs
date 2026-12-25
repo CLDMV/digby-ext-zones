@@ -1,0 +1,225 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: tests/zones/unreadable-pass.test.vitest.mjs
+ *	@Date: 2026-12-25T00:00:00-08:00 (1798185600)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T00:00:00-08:00 (1798185600)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview CLDMV/digby#120: one stored row whose zone can't be read leaves out only itself. The compile pass over a
+ * fake store, and what the page decides for such a row.
+ */
+
+import "../helpers/real-wire.mjs";
+
+import { beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { compileAll } from "../../src/lib/compile-run.mjs";
+import { asideRows, clearAside } from "../../src/lib/aside-state.mjs";
+import { clearSnapshots } from "../../src/lib/state.mjs";
+import { card, headline } from "../../src/view/zones/page.mjs";
+
+const T = new Date(Date.UTC(2026, 11, 22));
+const GOOD = "good.example.com.";
+const GONE = "gone.example.com.";
+const LONG = `${"a".repeat(64)}.example.com.`;
+const NS = 2;
+const TXT = 16;
+
+const zoneRow = (id, name) => ({ id, rowVersion: 1, name, kind: "primary", soa: { mname: "ns1.example.com.", rname: "host.example.com.", serial: 5, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 }, defaultTtl: 3600, disabled: false });
+let made = 0;
+const row = (zone, name, type, records, over = {}) => ({ id: `r${String(++made).padStart(6, "0")}`, rowVersion: 1, zone, name, type, view: null, ttl: null, records, comment: null, source: "manual", ...over });
+const apexNs = (zone) => row(zone, zone, NS, ["ns1.example.com."]);
+const text = (zone, name) => row(zone, name, TXT, ['"text"']);
+/** One record for each way a `zone` can't be read: none, a number, a label over 63 octets. */
+const unreadable = () => [null, 5, LONG].map((zone, index) => text(zone, `u${index}.${GOOD}`));
+
+function store() {
+	const s = { zones: [zoneRow("z-good", GOOD)], rrsets: [apexNs(GOOD)], lines: [], deleted: [], queries: [], finds: 0 };
+	s.query = async (type) => {
+		s.queries.push(type);
+		return structuredClone(type === "zone" ? s.zones : s.rrsets);
+	};
+	// As the store matches a stored field: by the value itself.
+	s.find = async (_type, filter) => {
+		s.finds++;
+		return structuredClone(s.rrsets.filter((r) => r.zone === filter.zone));
+	};
+	s.apply = async (mutation) => {
+		if (mutation.op === "delete") {
+			s.deleted.push(mutation.id);
+			s.rrsets = s.rrsets.filter((r) => r.id !== mutation.id);
+			return { status: "tombstoned" };
+		}
+		Object.assign(
+			s.zones.find((z) => z.id === mutation.id),
+			mutation.fields
+		);
+		return { status: "applied" };
+	};
+	return s;
+}
+const pass = (s, over = {}) => compileAll({ query: s.query, find: s.find, apply: s.apply, options: { now: T }, log: (line) => s.lines.push(line), ...over });
+const good = (results) => results.find((r) => r.zone === GOOD);
+const lost = () => asideRows().filter((r) => r.lost);
+const sweepLines = (s) => s.lines.filter((line) => line.includes("no left-over record of a removed zone is deleted"));
+
+beforeEach(() => {
+	clearSnapshots();
+	clearAside();
+});
+
+describe("a record whose zone can't be read", () => {
+	it("row U1: a full pass compiles the good zone and lists the three records, deleting none", async () => {
+		const s = store();
+		const bad = unreadable();
+		s.rrsets.push(...bad);
+		const results = await pass(s);
+		expect(good(results), "U1 the good zone").toMatchObject({ ok: true, changed: true });
+		expect(
+			lost().map((r) => [r.id, r.lost, r.zone, r.stored]),
+			"U1 listed"
+		).toEqual([
+			[bad[0].id, "record", null, "null"],
+			[bad[1].id, "record", null, "5"],
+			[bad[2].id, "record", null, LONG]
+		]);
+		expect(s.deleted, "U1 nothing is deleted").toEqual([]);
+	});
+
+	it("row U2: a pass by zone keeps them listed and compiles its zone", async () => {
+		const s = store();
+		s.rrsets.push(...unreadable());
+		await pass(s);
+		s.rrsets.push(text(GOOD, `new.${GOOD}`));
+		const results = await pass(s, { zones: [GOOD] });
+		expect(good(results), "U2 the good zone").toMatchObject({ ok: true, changed: true });
+		expect(lost().length, "U2 still listed").toBe(3);
+		expect(s.deleted).toEqual([]);
+	});
+
+	it("row U4: repaired, it is in its zone and the list is empty, after a pass by zone", async () => {
+		const s = store();
+		const bad = text(5, `fixed.${GOOD}`);
+		s.rrsets.push(bad);
+		await pass(s);
+		expect(lost().length, "U4 listed before").toBe(1);
+		bad.zone = GOOD;
+		const results = await pass(s, { zones: [GOOD] });
+		expect(good(results), "U4 the repaired record changes its zone").toMatchObject({ ok: true, changed: true });
+		expect(lost(), "U4 the list is empty").toEqual([]);
+	});
+
+	it("row U5: among 10,000 good records, the pass reads the zones once and the records once", async () => {
+		const s = store();
+		for (let i = 0; i < 10_000; i++) s.rrsets.push(text(GOOD, `h${i}.${GOOD}`));
+		s.rrsets.push(...unreadable());
+		const results = await pass(s);
+		expect(good(results), "U5 the good zone").toMatchObject({ ok: true });
+		expect([s.queries, s.finds], "U5 reads").toEqual([["zone", "rrset"], 0]);
+	}, 120_000);
+
+});
+
+describe("a stored zone whose name can't be read", () => {
+	const withBadZone = () => {
+		const s = store();
+		s.zones.push(zoneRow("z-bad", LONG));
+		s.rrsets.push(text(GONE, `a.${GONE}`), text(GONE, `b.${GONE}`));
+		return s;
+	};
+
+	it("row U3: the good zone compiles, no left-over is deleted, and the log says so once", async () => {
+		const s = withBadZone();
+		const results = await pass(s);
+		await pass(s);
+		expect(good(results), "U3 the good zone").toMatchObject({ ok: true, changed: true });
+		expect(s.deleted, "U3 no left-over is deleted").toEqual([]);
+		expect(
+			lost().map((r) => [r.id, r.lost, r.zone, r.stored]),
+			"U3 the zone is listed"
+		).toEqual([["z-bad", "zone", null, LONG]]);
+		expect(sweepLines(s).length, "U3 said once").toBe(1);
+	});
+
+	it("row U3b: once it is gone, the left-overs are swept as before", async () => {
+		const s = withBadZone();
+		await pass(s);
+		s.zones.pop();
+		await pass(s);
+		expect(s.deleted.length, "U3b the left-overs").toBe(2);
+		expect(lost(), "U3b the list is empty").toEqual([]);
+	});
+
+	it("row U6: a call that names a readable zone works next to it", async () => {
+		const s = withBadZone();
+		const results = await pass(s, { zones: [GOOD, GONE] });
+		expect(good(results), "U6 the named zone").toMatchObject({ ok: true });
+		expect(s.deleted, "U6 no left-over is deleted").toEqual([]);
+		expect(lost().map((r) => r.id), "U6 the zone is listed").toEqual(["z-bad"]);
+	});
+
+	/** The zone's name becomes unreadable between the pass's first read of the zones and its second. */
+	const appearsLater = () => {
+		const s = store();
+		s.rrsets.push(text(GONE, `a.${GONE}`));
+		let reads = 0;
+		s.query = async (type) => {
+			if (type === "zone" && ++reads === 2) s.zones.push(zoneRow("z-bad", LONG));
+			return structuredClone(type === "zone" ? s.zones : s.rrsets);
+		};
+		return s;
+	};
+
+	it("row U7: one that shows up at the second read stops the sweep too", async () => {
+		const s = appearsLater();
+		await pass(s);
+		expect(s.deleted, "U7 no left-over is deleted").toEqual([]);
+	});
+
+	it("row U7b: and in the clean-up of a requested pass", async () => {
+		const s = appearsLater();
+		await pass(s, { item: (fn) => fn() });
+		expect(s.deleted, "U7b no left-over is deleted").toEqual([]);
+	});
+});
+
+describe("the page", () => {
+	const texts = () => new Function(`return (${readFileSync(new URL("../../i18n/en-us.jsonv", import.meta.url), "utf8")}\n)`)().zones.aside;
+	const lookup = (key) => key.split(".").reduce((at, part) => at?.[part], texts());
+	const shown = (over) => ({ id: "r1", disabled: false, held: false, zone: "5", owner: "a.example.com.", type: "TXT", view: null, source: "manual", code: "BAD_ZONE", field: "zone", message: "m", where: [], apex: false, ...over });
+	const record = shown({ lost: "record" });
+	const zone = shown({ id: "z1", lost: "zone", owner: "", type: "", field: "name" });
+	const state = (rows) => ({ id: "aside", ready: true, failing: false, unchecked: [], held: [], rows });
+	const online = { stale: false, offline: false };
+
+	it("row V1: a record in no zone is counted, and nothing says that nothing is missing", () => {
+		expect(headline(state([record]), online), "V1 one record").toEqual({ key: "some.held", params: { count: 1 }, tone: "warn" });
+		expect(headline(state([record, zone]), online).params, "V1 a zone is no record").toEqual({ count: 1 });
+		expect(headline(state([zone]), online), "V1 only a zone").toEqual({ key: "zones", params: { count: 1 }, tone: "warn" });
+		expect(typeof texts().zones, "V1 the text").toBe("string");
+	});
+
+	it("row V2: each card says what can't be read and what happens now, with the stored text as a field", () => {
+		const of = (row) => {
+			const made = card(row, lookup);
+			return [made.title, Object.fromEntries(made.items.map((item) => [item.label, item.value]))];
+		};
+		expect(of(record), "V2 a record").toEqual([
+			"The zone this record belongs to can't be read.",
+			{ Name: "a.example.com.", Type: "TXT", Zone: "5", For: "all devices", Note: "It isn't served. Every zone that can be read works as before.", Details: "m" }
+		]);
+		expect(of(zone), "V2 a zone").toEqual([
+			"The name of this zone can't be read.",
+			{ Zone: "5", Note: "This zone isn't served. Digby deletes no left-over records until this is fixed.", Details: "m" }
+		]);
+	});
+});
