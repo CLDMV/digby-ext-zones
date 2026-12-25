@@ -1214,7 +1214,7 @@ function soaWithoutSerial(data) {
  * @param {unknown} v
  * @returns {string}
  */
-function canon(v) {
+export function canon(v) {
 	if (v === null) return "n";
 	if (typeof v === "number") return `${Number.isInteger(v) ? "i" : "f"}${v}`;
 	if (typeof v === "boolean") return v ? "b1" : "b0";

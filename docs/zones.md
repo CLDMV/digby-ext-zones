@@ -46,8 +46,8 @@ Known gap, not hit by the app today (CLDMV/rummage#1204, referenced only — the
 |---|---|
 | `list()` | every stored zone record, sorted by name |
 | `get(name)` | one zone by name (case-insensitive) with its `rrsets` attached, or null |
-| `record.set(mutation)` | create or update one record — an rrset value (`type` a number) or a zone value; resolved by `id`, or by its derived unique key through `records.find` (an rrset's (zone, name, type, view, source), a zone's folded name; the r3 review's M7.5 — never a query over the table). A zone write never carries `serial` or `fingerprint`. Answers the framework's apply outcome |
-| `record.remove({ id, type })` | tombstone one record (`type` `"rrset"` default / `"zone"`); no cascade |
+| `record.set(mutation, { revision })` | create or update one record — an rrset value (`type` a number) or a zone value; resolved by `id`, or by its derived unique key through `records.find` (an rrset's (zone, name, type, view, source), a zone's folded name; the r3 review's M7.5 — never a query over the table). A zone write never carries `serial` or `fingerprint`. Optional second argument `{ revision }` (below). Answers the framework's apply outcome |
+| `record.remove({ id, type, revision })` | tombstone one record (`type` `"rrset"` default / `"zone"`); no cascade. `revision` is optional (below) |
 | `record.history(id, { type, limit })` | one record's history, newest first, through `self.host.records.history.list` |
 | `recompile()` | compile every zone now and answer with the result for each (every zone compiled from its records, the serial written back). For administrators. Refused with `RECOMPILE_AFTER_WRITE` in an action that has already written or holds the database: save first, then compile. An action can't save anything after it. Refused `NOT_READY` while this package is starting or stopped, or when the job can't be started |
 | `import.parse(text, { kind, lines })` | parse a master file (RFC 1035) into a zone value + rrsets — pure, unpersisted; `lines: true` adds the rrsets' first lines as a parallel array |
@@ -63,6 +63,23 @@ Known gap, not hit by the app today (CLDMV/rummage#1204, referenced only — the
 The record leaves and `recompile` are the host's surface (the UI reaches them with host standing), like the settings leaves; the four published leaves are `import.parse`, `compile`, `export.zone`, `export.snapshot`.
 
 `recompile` checks the caller itself: a signed-in person must be an administrator and not read-only. A call over an AI connection (MCP) is refused until the gateway has permission settings for each key (CLDMV/rummage#757); keys for REST calls come with the same change.
+
+### Saving on top of a version you have seen
+
+A record comes with its `rowVersion`. Giving it back as `revision` makes the write conditional, so that two people or programs changing one record do not overwrite each other unnoticed (CLDMV/digby#125). It is an option beside the value, never a field of it.
+
+```js
+self.zones.record.set(mutation, { revision: 7 }); // only if nobody has changed it since version 7
+self.zones.record.set(mutation, { revision: 0 }); // only if there is none yet
+self.zones.record.remove({ id, type, revision: 7 });
+self.zones.record.set(mutation); // nothing is compared
+```
+
+`set` with a number above 0 names the record by `mutation.id`. `0` is for `set` alone and refuses when a record with that key or id is stored. A refused write saves nothing and answers `conflict` with field `revision` and the message "This record has changed since you read it. Nothing was saved.". The error's `current` is the record as it is now (with `id` and `rowVersion`), or null when it is no longer there. `current` reaches callers in the same process; rummage's answers do not carry it to a browser or the API. Two writes that both create at the same moment are stopped by the record's unique key instead, so the second may get the store's own `conflict` without `current`. Removing a record that is already gone is `noop`, whatever the `revision`.
+
+A zone's `rowVersion` can rise without a change anybody made: the compile writes `serial` and `fingerprint` onto the zone record. An older `revision` of a zone therefore still stands when everything else is as it was at that version, read from the record's history, up to 500 versions back. An entry stands at its own number only.
+
+The comparison and the write are one step where the call runs in an action with transactions on, which every entry rummage opens does. A limit: a caller that read a record before a backup was restored and saves afterwards is not caught when the record has the same number again with other content.
 
 ## Import and export (digby#14)
 
