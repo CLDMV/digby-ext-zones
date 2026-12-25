@@ -51,15 +51,14 @@ const save = async (zone, name, type, records) => {
 	return res.record.id;
 };
 
-/** A primary zone with its apex NS; returns the zone record's id. */
+/** A primary zone with its apex NS. */
 const primary = async (zone) => {
 	const res = await t.api.zones.record.set({ name: zone, kind: "primary", soa: SOA, defaultTtl: 3600 });
 	expect(res.status).toBe("applied");
 	await save(zone, zone, NS, ["ns1.example.com."]);
-	return res.record.id;
 };
 
-const switchOff = async (id) => expect((await t.api.zones.record.set({ id, disabled: true })).status).toBe("applied");
+const switchOff = async (zone) => expect((await t.api.zones.record.set({ name: zone, disabled: true })).status).toBe("applied");
 
 /** Rewrite a stored rrset past the validate leaf, its derived key with it. */
 const rewrite = (id, patch) => {
@@ -120,11 +119,11 @@ describe("zones.off.preview", () => {
 describe("zones.check", () => {
 	it("row H4: a switched-off zone carries the warning, last, beside the same ok and errors", async () => {
 		const zone = "off.example.net.";
-		const id = await primary(zone);
+		await primary(zone);
 		await save(zone, `www.${zone}`, A, ["203.0.113.9"]);
 		await save(zone, `alias.${zone}`, 5, [`missing.${zone}`]);
 		const before = await t.api.zones.check(zone);
-		await switchOff(id);
+		await switchOff(zone);
 		const after = await t.api.zones.check(zone);
 		const [warning] = (await off(zone)).warnings;
 		expect(after.warnings, "H4: last").toEqual([...before.warnings, warning]);
@@ -139,11 +138,11 @@ describe("zones.check", () => {
 
 	it("row H6: a switched-off zone the compiler refuses keeps its errors and is warned about, as private", async () => {
 		const zone = "refused.example.net.";
-		const id = await primary(zone);
+		await primary(zone);
 		await save(zone, `www.${zone}`, A, ["203.0.113.9"]);
 		const bad = await save(zone, `*.${zone}`, TXT, ['"seed"']);
 		// Switched off first: the save refuses any write over records the rules refuse.
-		await switchOff(id);
+		await switchOff(zone);
 		rewrite(bad, { type: NS, records: ["ns1.example.com."] });
 		const report = await t.api.zones.check(zone);
 		expect([report.ok, report.errors.map((error) => error.code)]).toEqual([false, ["BAD_WILDCARD"]]);
@@ -154,9 +153,9 @@ describe("zones.check", () => {
 
 	it("row H7: a stored record that can't be read stops neither leaf", async () => {
 		const zone = "unread.example.net.";
-		const id = await primary(zone);
+		await primary(zone);
 		const bad = await save(zone, `www.${zone}`, A, ["203.0.113.9"]);
-		await switchOff(id);
+		await switchOff(zone);
 		rewrite(bad, { records: ["not-an-address"] });
 		const report = await t.api.zones.check(zone);
 		expect(report.errors.map((error) => error.code)).toEqual(["BAD_RECORD"]);
