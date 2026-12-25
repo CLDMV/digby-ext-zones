@@ -69,7 +69,7 @@ describe("revision: what counts as a change", () => {
 	it("row 7b: the order of keys, an undefined field, the store's columns and `$` names are not content", () => {
 		const one = contentOf("zone", { name: "a.", soa: { mname: "m", rname: "r" }, id: "1", rowVersion: 1 });
 		const two = contentOf("zone", { soa: { rname: "r", mname: "m" }, name: "a.", dnssec: undefined, $action: { state: "x" }, id: "2", rowVersion: 9, deletedAt: 5 });
-		expect(two).toBe(one);
+		expect(two, "R7b: the same content").toBe(one);
 	});
 
 	it("row 12: only undefined means no revision; anything else is a whole number from the least", () => {
