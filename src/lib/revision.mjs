@@ -66,6 +66,23 @@ export function given(value, { least }) {
 }
 
 /**
+ * Refuse a name the call doesn't know: a misspelled `revision` would otherwise write without comparing, and nobody
+ * would be told.
+ * @param {unknown} options - what the caller gave
+ * @param {string[]} known - the names the call knows
+ * @returns {void}
+ * @throws an `invalid-request` answer, field the unknown name (`revision` when it is no object at all)
+ */
+export function requireKnown(options, known) {
+	if (options === null || typeof options !== "object" || Array.isArray(options)) {
+		throw answer("invalid-request", `expected an object with ${known.join(", ")}, got ${String(options)}`, { field: "revision" });
+	}
+	for (const name of Object.keys(options)) {
+		if (!known.includes(name)) throw answer("invalid-request", `"${name}" is not known here, only ${known.join(", ")}`, { field: name });
+	}
+}
+
+/**
  * How many versions of the record's history {@link stands} needs to tell.
  * @param {"zone"|"rrset"} type
  * @param {object} current - the record as it is now

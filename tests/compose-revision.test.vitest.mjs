@@ -276,6 +276,32 @@ describe("a write on the version the caller read", () => {
 		expect([h.live("zone"), h.live("rrset")]).toEqual(stored);
 	});
 
+	row("row 12b: a misspelled or misplaced revision is refused, never written unchecked", async (h) => {
+		await h.create(ALPHA);
+		await h.set(entry("www", 1));
+		const read = find(h, "www");
+		const stored = [h.live("zone"), h.live("rrset")];
+		const calls = counted(h, "get", "findByFields", "versions", "applyMutation");
+		const change = { ...entry("www", 2), id: read.id };
+		for (const [what, args, field] of [
+			["revison", [change, { revison: 1 }], "revison"],
+			["a number", [change, 1], "revision"],
+			["a text", [change, "1"], "revision"],
+			["null", [change, null], "revision"],
+			["a list", [change, [1]], "revision"],
+			["a revision inside the value", [{ ...change, revision: 1 }], "revision"]
+		]) {
+			const out = await outcome(h.act("record.set", args));
+			expect(out.error, `R12b: set with ${what}`).toMatchObject({ code: "invalid-request", field });
+		}
+		for (const name of ["revison", "rowVersion"]) {
+			const out = await drop(h, { id: read.id, type: "rrset", [name]: 1 });
+			expect(out.error, `R12b: remove with ${name}`).toMatchObject({ code: "invalid-request", field: name });
+		}
+		expect(calls.n, "R12b: nothing read, nothing written").toBe(0);
+		expect([h.live("zone"), h.live("rrset")]).toEqual(stored);
+	});
+
 	row("row 13: a version above the current one, or one the history lacks, is refused", async (h) => {
 		const read = await compiledSince(h);
 		const held = h.zone(ALPHA);

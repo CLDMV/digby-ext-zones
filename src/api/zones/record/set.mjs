@@ -32,7 +32,8 @@
  * `revision` (CLDMV/digby#125) is optional and beside the value, never part of it: the `rowVersion` the caller got with
  * the record. A number above 0 names the record by `mutation.id` and writes only if nobody has changed it since; 0 writes
  * only if there is no such record yet, by key or id. A refusal is `conflict` (field `revision`) with `current`, the
- * record as it is now or null. What counts as changed is `src/lib/revision.mjs`. Without it nothing is compared.
+ * record as it is now or null. What counts as changed is `src/lib/revision.mjs`. Without it nothing is compared. Any other
+ * second argument, and a `revision` inside the value, is refused.
  *
  * The write carries `ifRevision` and `base` from the record as it was read: a concurrent change answers `conflict`
  * instead of silently overwriting it, and after a backup restore (which marks the revisions it removed superseded) the
@@ -45,21 +46,25 @@ import { UUID } from "@cldmv/rummage/uuid";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey } from "../../../lib/compiler.mjs";
 import { COMPILE_FIELDS, rrsetKeyOf } from "../../../lib/records.mjs";
-import { changed, given, requireUnchanged } from "../../../lib/revision.mjs";
+import { changed, given, requireKnown, requireUnchanged } from "../../../lib/revision.mjs";
 
 /**
  * @param {object} mutation - the rrset or zone value to write
  * @param {{ revision?: number }} [options] - the version of the record the write is based on; 0 for "there is none yet"
  * @returns {Promise<{ status: string, record: object|null }>} the framework's apply outcome (`record` flattened)
  */
-export default async function set(mutation, options) {
+export default async function set(mutation, options = {}) {
 	if (!mutation || typeof mutation !== "object" || Array.isArray(mutation)) {
 		throw answer("invalid-request", "a record write is an object", { field: "mutation" });
 	}
 	const rrset = typeof mutation.type === "number";
 	const type = rrset ? "rrset" : "zone";
 
-	const revision = given(options?.revision, { least: 0 });
+	requireKnown(options, ["revision"]);
+	if (mutation.revision !== undefined) {
+		throw answer("invalid-request", "revision goes beside the value, in the second argument", { field: "revision" });
+	}
+	const revision = given(options.revision, { least: 0 });
 	const named = typeof mutation.id === "string" && mutation.id ? mutation.id : null;
 	if (revision > 0 && named === null) {
 		throw answer("invalid-request", "a write with a revision names the record's id", { field: "id" });

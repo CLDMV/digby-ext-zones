@@ -26,7 +26,7 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
-import { given, requireUnchanged } from "../../../lib/revision.mjs";
+import { given, requireKnown, requireUnchanged } from "../../../lib/revision.mjs";
 
 /**
  * @param {{ id: string, type?: "rrset" | "zone", revision?: number }} what - the record's id; `type` defaults to
@@ -34,7 +34,9 @@ import { given, requireUnchanged } from "../../../lib/revision.mjs";
  * @returns {Promise<{ status: string, record: object|null }>} the framework's apply outcome — `tombstoned`, or `noop`
  *   for a record that was already gone
  */
-export default async function remove({ id, type = "rrset", revision } = {}) {
+export default async function remove(what = {}) {
+	requireKnown(what, ["id", "type", "revision"]);
+	const { id, type = "rrset", revision } = what;
 	if (type !== "rrset" && type !== "zone") {
 		throw answer("invalid-request", `a record remove names its type ("rrset" or "zone"), got ${JSON.stringify(type)}`, { field: "type" });
 	}
