@@ -98,7 +98,7 @@ export function render(host, ctx, mount) {
 	const ask = () => {
 		const before = fires;
 		// Settled, not caught: a read that fails leaves the list unknown. An answer the watch has overtaken is dropped.
-		void Promise.allSettled([data.query("zone-aside", { scopeId: "" })]).then(([answer]) => {
+		return Promise.allSettled([data.query("zone-aside", { scopeId: "" })]).then(([answer]) => {
 			if (fires === before) take(answer.status === "fulfilled" ? answer.value : []);
 		});
 	};

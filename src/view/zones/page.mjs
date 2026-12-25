@@ -62,7 +62,11 @@ export function headline(state, { stale, offline }) {
 
 /** The line that names the zones the last pass couldn't check. */
 function uncheckedLine(names, t) {
-	let named = names.slice(0, NAMED).join(", ");
+	// A zone's name ends in a dot, which in a sentence reads as its end.
+	let named = names
+		.slice(0, NAMED)
+		.map((name) => (name.length > 1 ? name.replace(/\.$/, "") : name))
+		.join(", ");
 	if (names.length > NAMED) named = t("unchecked.rest", { names: named, rest: names.length - NAMED });
 	return { key: "unchecked.zones", params: { count: names.length, names: named }, tone: "warn" };
 }
