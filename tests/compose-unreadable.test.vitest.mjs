@@ -77,10 +77,11 @@ describe("stored rows that can't be read", () => {
 	}, 120_000);
 
 	it("row C2: a zone without a readable name: the others compile and the reads that go through all rows answer", async () => {
-		await zone(GOOD);
-		await save(GOOD, "t", { view: "lan" });
+		// The bad zone first, so a search by name meets it before the good one.
 		const id = await zone(BAD);
 		await save(BAD, "t", { view: "lan" });
+		await zone(GOOD);
+		await save(GOOD, "t", { view: "lan" });
 		await h.barrier();
 		rewrite("zone", id, { name: LONG });
 		const results = await h.barrier();
