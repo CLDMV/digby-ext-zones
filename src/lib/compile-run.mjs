@@ -270,7 +270,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		const numbers = taken.get(key);
 		if (numbers !== undefined && live() && typeof marks.settle === "function") marks.settle(numbers);
 	};
-	// A stored zone whose name can't be read is in no pass: it is listed, and while there is one no left-over is deleted.
+	// A stored zone whose name can't be read is in no pass: it is listed (CLDMV/digby#120).
 	const { readable: zoneRows, unreadable: unreadZones } = readZoneRows(await query("zone"));
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
@@ -499,9 +499,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	const stored = new Set(zoneRows.map((z) => foldKey(z.name)));
 	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
 	let swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
-	// While a stored zone's name can't be read, any record without a zone in the list may be that zone's (CLDMV/digby#120).
-	let orphans =
-		unreadZones.length > 0 ? [] : rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	let orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	// While a stored zone's name can't be read, any record without a zone in the list may be that zone's, so the second
+	// read below takes nothing for a left-over (CLDMV/digby#120).
 	// THE ZONE LIST IS READ AGAIN before anything is removed (CLDMV/digby#84). The first list was read before the records,
 	// so a zone saved with its records after that read has records in this pass and no zone in the list: they would be
 	// taken for left-overs of a removed zone and tombstoned. Only a read that starts AFTER the records read can know

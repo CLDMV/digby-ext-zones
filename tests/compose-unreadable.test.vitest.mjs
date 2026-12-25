@@ -52,7 +52,8 @@ const save = async (name, host, extra = {}) => (await h.set({ zone: name, name: 
 describe("stored rows that can't be read", () => {
 	it("row C1: records without a readable zone: the good zone gets a new version and every read answers", async () => {
 		await zone(GOOD);
-		const ids = [await save(GOOD, "u0"), await save(GOOD, "u1"), await save(GOOD, "u2")];
+		// The first is a name server: the page's state asks of one whether it stands at its zone's name.
+		const ids = [await save(GOOD, "u0", { type: 2, records: [{ target: "ns1.example.com." }] }), await save(GOOD, "u1"), await save(GOOD, "u2")];
 		await h.barrier();
 		rewrite("rrset", ids[0], { zone: null });
 		rewrite("rrset", ids[1], { zone: 5 });

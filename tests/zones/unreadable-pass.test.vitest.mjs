@@ -23,7 +23,7 @@ import "../helpers/real-wire.mjs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { compileAll } from "../../src/lib/compile-run.mjs";
-import { asideRows, clearAside } from "../../src/lib/aside-state.mjs";
+import { asideRows, asideStatus, clearAside } from "../../src/lib/aside-state.mjs";
 import { clearSnapshots } from "../../src/lib/state.mjs";
 import { card, headline } from "../../src/view/zones/page.mjs";
 
@@ -112,10 +112,12 @@ describe("a record whose zone can't be read", () => {
 		s.rrsets.push(bad);
 		await pass(s);
 		expect(lost().length, "U4 listed before").toBe(1);
+		const { version } = asideStatus();
 		bad.zone = GOOD;
 		const results = await pass(s, { zones: [GOOD] });
 		expect(good(results), "U4 the repaired record changes its zone").toMatchObject({ ok: true, changed: true });
 		expect(lost(), "U4 the list is empty").toEqual([]);
+		expect(asideStatus().version > version, "U4 the page is told").toBe(true);
 	});
 
 	it("row U5: among 10,000 good records, the pass reads the zones once and the records once", async () => {
