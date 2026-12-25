@@ -307,6 +307,8 @@ describe("what the page shows", () => {
 		rig.close(page);
 		await rig.bad(zone, `u.${zone}`);
 		await rig.pass();
+		// A page opened now shows the change once it has reached this device, so the closed one would have it too.
+		await shows(await rig.open(), names, [`t.${zone}`, `u.${zone}`], "N12 an open page has the change");
 		rig.r.setOnline(false);
 		rig.r.setOnline(true);
 		expect(names(page), "N12 the closed page was not written to").toEqual([`t.${zone}`]);

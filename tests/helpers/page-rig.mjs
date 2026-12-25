@@ -196,7 +196,8 @@ export async function startRig({ identity = ADMIN, held = false } = {}) {
 			await h.t.actions.idle();
 		},
 		/** The announcements of the list that the host has pushed to its devices. */
-		pushed: () => h.t.hostEvents.filter((event) => event.event === "data:changed" && event.payload?.type === "zone-aside").length,
+		pushed: () =>
+			h.t.hostEvents.filter((frame) => frame.event === "event" && frame.payload?.event === "data:changed" && frame.payload.payload?.type === "zone-aside").length,
 		async stop() {
 			rig.closeAll();
 			release();
