@@ -171,6 +171,12 @@ A switched-off zone is answered as if it weren't there, so names that only exist
 
 **Condition:** the zones page must show this message before it switches a zone off, and no other page or button may offer the switch until it does (CLDMV/digby#66). A save that does not come from the page (an import, a script) shows no warning.
 
+**Known and accepted.** The warning describes what is stored when it is asked for. If the zone above changes later (somebody adds NS records, a secondary gets its first transfer, it is switched off itself), the names may go elsewhere; `check` gives the warning as it is then.
+
+- A client outside the house for which `above` is private: `above` is skipped for it, and its question is looked up on the internet although the reason is `HOSTED`. Only a zone that such a client could see before is affected: the names of a private one were never answered for it. A question that reached Digby through a VPN goes out to the internet from there.
+- `above` is your own root zone and the zone is `home.arpa.` or the reverse zone of private addresses: the server's built-in zone answers, not the root zone the message names. Nothing leaves.
+- `LOCAL` for a zone of which `above` delegates only a part: the other names are answered from `above`, not told that they don't exist. Nothing leaves.
+
 Known limits: a zone under `.local` or `.test` gets `PRIVATE` or `PUBLIC`, although the server keeps those names inside (the list of such names is the server's). If `above` doesn't compile, or its view list leaves out the client, its names get a server failure or a refusal. A client without recursion gets a refusal. A stored address that can't be read is not counted, so a zone with no other address is `PUBLIC`, not `PRIVATE`; both say its names are looked up on the internet. A zone whose records a content rule refuses still gets its warning, but the save that switches it off is refused until they are removed.
 
 ## View resolution (CLDMV/digby#15 §11.3–§11.6)

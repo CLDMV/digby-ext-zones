@@ -22,7 +22,7 @@
 import { TYPE } from "./codec.mjs";
 import { answersItself, below, foldKey, isTtl, ttlOf } from "./compiler.mjs";
 import { visibilityNow } from "./privacy.mjs";
-import { rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { rowOwnerKey, rrsetValueOf, zoneValueOf } from "./records.mjs";
 
 /**
  * The closest enabled stored zone above a name.
@@ -40,7 +40,7 @@ function closestAbove(key, zones) {
 
 /**
  * What the zone above delegates of a zone: NS records at a name at, below or between, never at its own name, in any view.
- * (At a wildcard name the compiler refuses them.)
+ * (At a wildcard name the compiler refuses them.) A row whose name can't be read is served nowhere, so it hands nothing on.
  * @param {string} key - the zone's name, folded
  * @param {string} aboveKey - the name of the zone above, folded
  * @param {object[]} rows - the rrset rows of the zone above
@@ -50,7 +50,9 @@ function delegationOf(key, aboveKey, rows) {
 	let found = null;
 	for (const row of rows) {
 		if (row.type !== TYPE.NS) continue;
-		const owner = foldKey(row.name);
+		const stored = rowOwnerKey(row);
+		if (stored === null) continue;
+		const owner = stored.slice(aboveKey.length + 1);
 		if (!below(owner, aboveKey)) continue;
 		if (owner === key || below(key, owner)) return "all";
 		if (below(owner, key)) found = "part";

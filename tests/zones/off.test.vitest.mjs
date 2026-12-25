@@ -131,6 +131,8 @@ describe("what the zone above delegates", () => {
 
 	it("row 11: NS beside the zone, and other types below it, delegate nothing here", async () => {
 		const rows = [ns("example.com.", "xlan.example.com."), ns("example.com.", "sub.other.example.com."), rr("example.com.", "sub.lan.example.com.", A, ["10.0.10.2"])];
+		// A stored name that can't be read is served nowhere.
+		rows.push(ns("example.com.", "lan..example.com."));
 		expect((await delegatedBy("lan.example.com.", rows)).reason, "R11: beside").toBe("HOSTED");
 	});
 
@@ -199,7 +201,8 @@ describe("private or not", () => {
 	});
 
 	it("row 21: a zone the compiler refuses counts as private", async () => {
-		const rows = [rr("example.com.", "www.example.com.", A, ["203.0.113.9"]), ns("example.com.", "*.example.com.")];
+		// Its one address can't be read either, so nobody can say it is public.
+		const rows = [rr("example.com.", "www.example.com.", A, ["not-an-address"]), ns("example.com.", "*.example.com.")];
 		expect((await warn("example.com.", { rows })).reason, "R21: refused").toBe("PRIVATE");
 	});
 });

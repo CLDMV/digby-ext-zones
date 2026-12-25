@@ -139,7 +139,7 @@ describe("zones.check", () => {
 	it("row H6: a switched-off zone the compiler refuses keeps its errors and is warned about, as private", async () => {
 		const zone = "refused.example.net.";
 		await primary(zone);
-		await save(zone, `www.${zone}`, A, ["203.0.113.9"]);
+		await save(zone, `nas.${zone}`, A, ["10.0.10.1"]);
 		const bad = await save(zone, `*.${zone}`, TXT, ['"seed"']);
 		// Switched off first: the save refuses any write over records the rules refuse.
 		await switchOff(zone);
@@ -155,12 +155,13 @@ describe("zones.check", () => {
 		const zone = "unread.example.net.";
 		await primary(zone);
 		const bad = await save(zone, `www.${zone}`, A, ["203.0.113.9"]);
+		await save(zone, `mail.${zone}`, A, ["203.0.113.10"]);
 		await switchOff(zone);
 		rewrite(bad, { records: ["not-an-address"] });
 		const report = await t.api.zones.check(zone);
 		expect(report.errors.map((error) => error.code)).toEqual(["BAD_RECORD"]);
 		const [warning] = (await off(zone)).warnings;
-		// No refusal of the zone's content: the address can't be read, so it isn't counted.
+		// The other address can be read, and it is public.
 		expect(warning.reason).toBe("PUBLIC");
 		expect(report.warnings.at(-1), "H7: in check").toEqual(warning);
 	});
