@@ -205,8 +205,10 @@ describe("the page", () => {
 
 	it("row V1: a record in no zone is counted, and nothing says that nothing is missing", () => {
 		expect(headline(state([record]), online), "V1 one record").toEqual({ key: "some.held", params: { count: 1 }, tone: "warn" });
-		expect(headline(state([record, zone]), online).params, "V1 a zone is no record").toEqual({ count: 1 });
-		expect(headline(state([zone]), online), "V1 only a zone").toEqual({ key: "zones", params: { count: 1 }, tone: "warn" });
+		const unserved = { key: "zones", params: { count: 1 }, tone: "warn" };
+		expect(headline(state([record, zone]), online), "V1 a zone is said before records").toEqual(unserved);
+		expect(headline(state([shown({ id: "r2", zone: "good.example.com.", code: "BAD_TTL" }), zone]), online), "V1 also before a quiet one").toEqual(unserved);
+		expect(headline(state([zone]), online), "V1 only a zone").toEqual(unserved);
 		expect(typeof texts().zones, "V1 the text").toBe("string");
 	});
 
@@ -217,7 +219,7 @@ describe("the page", () => {
 		};
 		expect(of(record), "V2 a record").toEqual([
 			"The zone this record belongs to can't be read.",
-			{ Name: "a.example.com.", Type: "TXT", Zone: "5", For: "all devices", Note: "It isn't served. Every zone that can be read works as before.", Details: "m" }
+			{ Name: "a.example.com.", Type: "TXT", Zone: "5", For: "all devices", Note: "Digby can't tell which zone it belongs to, so no zone serves it.", Details: "m" }
 		]);
 		expect(of(zone), "V2 a zone").toEqual([
 			"The name of this zone can't be read.",

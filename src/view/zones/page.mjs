@@ -55,14 +55,14 @@ export function headline(state, { stale, offline }) {
 		const sure = state.unchecked.length === 0 && !state.failing && !stale && !offline;
 		return { key: sure ? "none.sure" : "none.known", tone: "neutral" };
 	}
-	// A stored zone whose name can't be read is no record (CLDMV/digby#120).
-	const records = state.rows.filter((row) => row.lost !== "zone");
-	if (records.length === 0) return { key: "zones", params: { count: state.rows.length }, tone: "warn" };
-	const count = records.filter(hasEffect).length;
+	// A whole zone that isn't served goes before anything a single record does (CLDMV/digby#120).
+	const zones = state.rows.filter((row) => row.lost === "zone").length;
+	if (zones > 0) return { key: "zones", params: { count: zones }, tone: "warn" };
+	const count = state.rows.filter(hasEffect).length;
 	if (count > 0) return { key: "some.broken", params: { count }, tone: "warn" };
 	// A zone held for devices outside, or a record whose zone can't be read: something is missing, though no name is closed.
-	if (state.held.length > 0 || records.some((row) => row.lost)) return { key: "some.held", params: { count: records.length }, tone: "warn" };
-	return { key: "some.quiet", params: { count: records.length }, tone: "neutral" };
+	if (state.held.length > 0 || state.rows.some((row) => row.lost)) return { key: "some.held", params: { count: state.rows.length }, tone: "warn" };
+	return { key: "some.quiet", params: { count: state.rows.length }, tone: "neutral" };
 }
 
 /** A line that names zones. */

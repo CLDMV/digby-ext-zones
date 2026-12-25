@@ -64,7 +64,7 @@
 				cname: "No question about this name is answered, except for other records stored there.",
 				ns: "Nothing at or below this name is answered.",
 				lost: {
-					record: "It isn't served. Every zone that can be read works as before.",
+					record: "Digby can't tell which zone it belongs to, so no zone serves it.",
 					zone: "This zone isn't served. Digby deletes no left-over records until this is fixed."
 				}
 			},

@@ -39,7 +39,7 @@
 
 import { TYPE, isNameParseFailure, isWireError, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
-import { compileZone, foldKey, SOURCES, validateZone } from "./compiler.mjs";
+import { compileZone, foldKey, SOURCES, validateZone, storedKey } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** This package's module identity (slothlet's caller metadata): the writer the server-written rules admit. */
@@ -464,17 +464,9 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// the record, because the change frame names only the NEW zone and the pass would never recompile the old one. To
 	// move a record: delete it and create it in the new zone.
 	if (!isDelete && current && out.zone !== undefined && typeof current.zone === "string") {
-		let storedZone = null;
-		try {
-			storedZone = foldKey(current.zone);
-		} catch (err) {
-			// Fail closed like every other catch (digby#59 part 3, the r2 review's M2): only a wire error whose code
-			// is a name-parse failure is a stored zone the codec cannot read — nothing to compare against, the other
-			// rules speak. A TypeError from a broken wire leaf PROPAGATES: swallowing it here would skip
-			// ZONE_IMMUTABLE and move the record into a zone whose old copy would keep serving.
-			if (!isNameParseFailure(err)) throw err;
-			storedZone = null; // an unreadable stored zone: nothing to compare against, the other rules speak
-		}
+		// Null is an unreadable stored zone: nothing to compare against, the other rules speak. A failure that isn't about
+		// the name propagates, so ZONE_IMMUTABLE is never skipped for one.
+		const storedZone = storedKey(current.zone);
 		if (storedZone !== null && out.zone !== storedZone) {
 			refuse(ZoneErrorCode.ZONE_IMMUTABLE, `the rrset "${merged.name}" is not moved between zones — delete it and create it in the new zone`, { zone: merged.zone, owner: merged.name, field: "zone" });
 		}

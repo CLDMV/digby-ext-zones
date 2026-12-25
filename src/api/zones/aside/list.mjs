@@ -24,7 +24,8 @@ import { asideRows } from "../../../lib/aside-state.mjs";
 /**
  * @param {{ zone?: string }} [query] - one zone by name, in any spelling
  * @returns {Promise<object[]>} `{ zone, id, owner, type, view, source, code, message, field, where, beside? }`, sorted by zone
- *   and `id`; `[]` for a zone that isn't known. A name that can't be parsed throws, as with `zones.get`
+ *   and `id`; `[]` for a zone that isn't known. A name that can't be parsed throws, as with `zones.get`. Without `zone`, the
+ *   stored zones and records whose name can't be read follow, with `zone: null`, `lost` and `stored`
  */
 export default async function list({ zone } = {}) {
 	return asideRows(zone);
