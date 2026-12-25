@@ -49,7 +49,7 @@ import { TYPE, typeToString } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
-import { parseStoredRrset } from "./records.mjs";
+import { parseStoredRrset, previewZone } from "./records.mjs";
 
 /**
  * Check one zone: errors for every refusal the compiler raises (the first per owner group), warnings for the four
@@ -143,6 +143,19 @@ export function checkZone(zone, rrsets, options = {}) {
 export function previewRefusal(zoneValue, rrsets) {
 	const found = collect({ errors: [] }, () => compileZone(zoneValue, rrsets, null, { preview: true }));
 	return found.ok ? null : found.refusal;
+}
+
+/**
+ * The preview that sets refused records aside, as a value (CLDMV/digby#77): what it gives, or the refusal of the zone
+ * itself (a bad zone value, records in a forward or stub zone). Anything else is thrown, as with {@link previewRefusal}.
+ * The save checks take it (`judge` of `records.mjs`); that module can't import this one, so their callers hand it in.
+ * @param {object} zoneValue - the zone value (see `zoneValueOf`)
+ * @param {object[]} rrsets - the rows to preview
+ * @param {{ parse?: (row: object) => boolean, complete?: boolean }} [options]
+ * @returns {{ ok: true, value: object }|{ ok: false, refusal: ZoneError }}
+ */
+export function previewAside(zoneValue, rrsets, options = {}) {
+	return collect({ errors: [] }, () => previewZone(zoneValue, rrsets, { ...options, aside: true }));
 }
 
 /**

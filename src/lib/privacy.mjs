@@ -25,20 +25,23 @@ import { visibilityDetail } from "./compiler.mjs";
 import { classifyPassError } from "./compile-run.mjs";
 
 /**
- * The zone's effective visibility from what is stored now: `"all"`, `"private"`, or null when the compiler refuses the
- * zone's content and so no one can say. A fault propagates. With `detail` it answers what `visibilityDetail` does (the
+ * The zone's effective visibility from what is stored now: `"all"`, `"private"`, or null when no one can say: the zone
+ * itself is refused, or an address of a record that is set aside can't be read and no public one is known
+ * (CLDMV/digby#77). A fault propagates. With `detail` it answers what `visibilityDetail` does (the
  * visibility and the addresses it came from), or null in the same case: the privacy switch (section 4.7) reads an
  * owner's addresses through it.
  * @param {object} zoneValue - the zone value (`zoneValueOf` of the row)
  * @param {object[]} rrsets - the zone's rrset rows
  * @param {string[]} ranges - the raw `privateRanges` setting
  * @param {boolean} [detail] - answer the visibility with its address summary
+ * @param {{ strict?: boolean }} [how] - `strict`: a refused record answers null too (see `visibilityDetail`)
  * @returns {"all"|"private"|null|{ visibility: object, addresses: object[] }}
  * @throws anything `classifyPassError` calls a fault
  */
-export function visibilityNow(zoneValue, rrsets, ranges, detail = false) {
+export function visibilityNow(zoneValue, rrsets, ranges, detail = false, how) {
 	try {
-		const found = visibilityDetail(zoneValue, rrsets, ranges);
+		const found = visibilityDetail(zoneValue, rrsets, ranges, how);
+		if (found.visibility.reason === "AUTO_UNKNOWN") return null;
 		return detail ? found : found.visibility.effective;
 		// catch-exempt: the compiler refuses the zone's content — its visibility is unknown, and the caller is told so, never a guess; anything classifyPassError calls a fault propagates
 	} catch (err) {

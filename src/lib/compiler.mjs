@@ -84,19 +84,22 @@ function glueTypes() {
  *   canonical presentation strings the store holds — on the SERVED path (never a preview, never a disabled zone) they
  *   are converted to values (digby#61, `parseStoredRrset`)
  * @param {object|null} [previous] - the previous snapshot for this zone, or null on first compile
- * @param {{ now?: Date|number, preview?: boolean }} [options] - `now` pins the clock for the `date` serial policy
+ * @param {{ now?: Date|number, preview?: boolean, aside?: boolean, parse?: (row: object) => boolean, complete?: boolean }} [options] - `now` pins the clock for the `date` serial policy
  *   (tests); default the real clock. `preview: true` (the r4 review's M8) relaxes ONLY the completeness checks — a
  *   missing apex SOA compiles against the stand-in SOA, the apex NS is required in NO variant, and a secondary whose
  *   transfer has not brought its SOA is not refused — so a WRITE can be validated against a zone that is still being
  *   built, while every content, kind and shape rule still runs in every variant. The served compile (the pass) never
- *   passes it. `aside: true` (digby#77, only the pass) sets a refused record aside instead of refusing the zone: its
- *   name is marked, and the snapshot lists it under `aside`. Faults of the zone itself are thrown all the same.
+ *   passes it. `aside: true` (digby#77) sets a refused record aside instead of refusing the zone: its name is marked,
+ *   and the snapshot lists it under `aside`. Faults of the zone itself are thrown all the same. With both `preview` and
+ *   `aside` (the save checks) nothing is served: see {@link previewSetAside}. `parse` and `complete` belong to that
+ *   mode: the rows whose values are tried too, and whether the completeness rules of the zone are looked at.
  * @returns {object} the frozen snapshot (shape in docs/snapshot.md); a preview returns the compiled variants for discard
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
 export function compileZone(zone, rrsets, previous, options = {}) {
 	const now = options.now instanceof Date ? options.now : typeof options.now === "number" ? new Date(options.now) : new Date();
 	const preview = options.preview === true;
+	const saving = preview && options.aside === true;
 	validateZone(zone);
 
 	const zoneLabels = parseOwner(zone.name, { zone: zone.name });
@@ -141,14 +144,18 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// ONLY the apex NS completeness — this rule is about the variants' shape, not a missing record) and at compile,
 	// enabled or disabled. A forward or stub zone carries no rrsets at all (KIND_HAS_NO_DATA above), so the rule is
 	// the content-bearing kinds'.
+	// A save check gets the fault back beside the list (digby#77), so a zone that has it can still be repaired.
+	let fault = null;
 	if (zone.kind === "primary" || zone.kind === "secondary") {
 		const apexNs = left.filter((rr) => rr.type === TYPE.NS && foldKey(rr.name) === zoneKey);
 		if (apexNs.length > 0 && !apexNs.some((rr) => tagOf(aside, rr) === null)) {
-			refuse(
+			const tagged = [
 				ZoneErrorCode.APEX_NS_TAGGED_ONLY,
 				`zone "${zone.name}" carries apex NS rrsets tagged to views only (${apexNs.map((rr) => JSON.stringify(rr.view)).join(", ")}) — a view-null apex NS rrset is required, because the all variant is what every view without its own data serves`,
 				{ zone: zone.name, field: "name" }
-			);
+			];
+			if (!saving) refuse(...tagged);
+			fault = new ZoneError(...tagged);
 		}
 	}
 
@@ -182,6 +189,8 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 					return parsed;
 				});
 
+	if (saving) return previewSetAside({ zone, zoneKey, variantNames, left, outside, aside, fault, options });
+
 	if (zone.disabled) {
 		// The per-variant content rules (the CNAME exclusivity per variant, on the merged data) run for a disabled zone
 		// too; only the COMPLETENESS rules — the apex SOA and the apex NS — wait for the zone to be enabled, because a
@@ -191,16 +200,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		const standInSoa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
 		const blind = {};
 		for (const view of variantNames) blind[view] = compileView(zone, zoneKey, view, left, standInSoa, { requireApexNs: false, aside });
-		const table = resolveTable(options);
-		let visibility;
-		if (zone.kind === "forward" || zone.kind === "stub") visibility = forwardVisibility(zone, table);
-		else {
-			const { addresses, unknown } = countAddresses(blind, outside);
-			// Only the pass counts what can't be said; without `aside` a disabled zone derives as it always did.
-			visibility = deriveVisibility(zone, addresses, table, aside !== null && unknown);
-			// No `held` for a disabled zone, so it stays unseen outside: "all" would tell that it exists.
-			if (visibility.reason === "AUTO_UNKNOWN") visibility = { ...visibility, effective: "private" };
-		}
+		const visibility = disabledVisibility(zone, blind, outside, resolveTable(options), aside !== null);
 		const list = aside ? asideList(aside) : [];
 		return disabledSnapshot(zone, previous, now, { privateAddresses: zone.privateAddresses ?? "local", visibility, aside: list });
 	}
@@ -227,12 +227,9 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// (the record rules admit it); the transfer brings the SOA, and from then on the zone compiles like a primary.
 	// A PREVIEW never refuses it (the r4 review's M8): the write runs every per-variant content rule against the
 	// stand-in SOA instead, so a coexistence hiding behind the transfer gate is refused at the write that creates it.
-	if (zone.kind === "secondary" && !(zone.soa && typeof zone.soa === "object") && !preview) {
-		refuse(ZoneErrorCode.NOT_TRANSFERRED, `zone "${zone.name}" is a secondary whose transfer has not brought its soa yet — nothing is served until then`, { zone: zone.name });
-	}
-
-	if (!zone.soa || typeof zone.soa !== "object") {
-		if (!preview) refuse(ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name });
+	if (!preview) {
+		const missing = missingSoa(zone);
+		if (missing) refuse(...missing);
 	}
 
 	// The synthesized apex SOA, one frozen object shared by every variant (the zone value owns the SOA; an rrset never carries
@@ -287,6 +284,93 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		// keeps its serial across boots (the r2 review's M5).
 		fingerprint: zoneFingerprint(variants)
 	});
+}
+
+/**
+ * What the serving compile refuses a zone for before its variants are built: a secondary whose transfer hasn't come, or no SOA.
+ * @param {object} zone
+ * @returns {[string, string, object]|null} the arguments of the refusal
+ */
+function missingSoa(zone) {
+	const soa = Boolean(zone.soa && typeof zone.soa === "object");
+	if (soa) return null;
+	if (zone.kind === "secondary") {
+		return [ZoneErrorCode.NOT_TRANSFERRED, `zone "${zone.name}" is a secondary whose transfer has not brought its soa yet — nothing is served until then`, { zone: zone.name }];
+	}
+	return [ZoneErrorCode.APEX_SOA_REQUIRED, `zone "${zone.name}" carries no soa rdata`, { zone: zone.name }];
+}
+
+/** Is a variant without an apex NS? One that is stored but set aside is not missing. */
+function lacksApexNs(nodes, zoneKey) {
+	return !nodes[zoneKey].rrsets[TYPE.NS] && !nodes[zoneKey].aside?.types.includes(TYPE.NS);
+}
+
+/** The arguments of the refusal for it. */
+function apexNsRequired(zone, view) {
+	return [ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS }];
+}
+
+/**
+ * The CNAME rules for one name in one variant: what is wrong with the CNAME there, or null. `rank` orders the rules.
+ * @param {string} zoneKey
+ * @param {string} name - the folded owner
+ * @param {string} view - the variant's key
+ * @param {number} count - how many CNAME records the name carries
+ * @param {boolean} others - whether it has other data too
+ * @returns {{ rank: number, code: string, message: string }|null}
+ */
+function cnameClash(zoneKey, name, view, count, others) {
+	if (name === zoneKey) return { rank: 0, code: ZoneErrorCode.CNAME_AT_APEX, message: "a CNAME at the zone apex" };
+	if (count > 1) return { rank: 1, code: ZoneErrorCode.CNAME_MULTIPLE, message: `"${name}" carries ${count} CNAME records in view "${view}"` };
+	if (others) return { rank: 2, code: ZoneErrorCode.CNAME_COEXISTENCE, message: `"${name}" has a CNAME beside other data in view "${view}"` };
+	return null;
+}
+
+/**
+ * The preview that sets refused records aside (digby#77), for the save checks: nothing is served and no zone fault of
+ * the rows is thrown. A bad zone value and records in a forward or stub zone are still thrown, before this.
+ * @param {object} args - what `compileZone` has worked out so far
+ * @returns {{ variants: object, aside: object[], outside: object[], fault: ZoneError|null, visibility?: object }}
+ *   `variants` holds per variant the marked `nodes`, the `closed` groups and `standing`, the rows that have a place
+ *   there; an `aside` entry (and each row in its `beside`) carries the `row` it was given, and an entry its `error`;
+ *   `outside` are the rows with no name in the zone; `visibility` only for a disabled zone
+ */
+function previewSetAside({ zone, zoneKey, variantNames, left, outside, aside, fault, options }) {
+	const forwards = zone.kind === "forward" || zone.kind === "stub";
+	if (typeof options.parse === "function") {
+		for (const row of left) {
+			if (aside.bad.has(row) || !options.parse(row)) continue;
+			const refusal = tryRow(() => parseStoredRrset(row));
+			if (refusal) aside.bad.set(row, refusal);
+		}
+	}
+	const variants = {};
+	const soa = { ttl: ttlOf(zone), records: [zone.soa ?? null], source: "manual", comment: null };
+	if (!forwards) {
+		for (const view of variantNames) variants[view] = compileView(zone, zoneKey, view, left, soa, { requireApexNs: false, aside, standing: true });
+	}
+	let found = fault;
+	// A forward or stub zone has neither an SOA nor an NS of its own.
+	if (found === null && options.complete === true && !forwards) {
+		const view = variantNames.find((name) => lacksApexNs(variants[name].nodes, zoneKey));
+		const missing = missingSoa(zone) ?? (view === undefined ? null : apexNsRequired(zone, view));
+		if (missing) found = new ZoneError(...missing);
+	}
+	const result = { variants, aside: asideList(aside, zone.name), outside, fault: found };
+	if (zone.disabled) result.visibility = disabledVisibility(zone, variants, outside, resolveTable(options), true);
+	return result;
+}
+
+/**
+ * The visibility of a disabled zone, from its content-blind variants.
+ * @param {boolean} counts - whether what can't be said is counted: without `aside` a disabled zone derives as it always did
+ */
+function disabledVisibility(zone, variants, outside, table, counts) {
+	if (zone.kind === "forward" || zone.kind === "stub") return forwardVisibility(zone, table);
+	const { addresses, unknown } = countAddresses(variants, outside);
+	const visibility = deriveVisibility(zone, addresses, table, counts && unknown);
+	// No `held` for a disabled zone, so it stays unseen outside: "all" would tell that it exists.
+	return visibility.reason === "AUTO_UNKNOWN" ? { ...visibility, effective: "private" } : visibility;
 }
 
 /**
@@ -367,15 +451,12 @@ function closeGroups(aside, zoneKey, view, groups) {
 		const cnames = types.get(TYPE.CNAME);
 		if (!cnames) continue;
 		const count = cnames.reduce((n, e) => n + (e.records?.length || 1), 0);
-		let found = null;
-		if (name === zoneKey) found = { rank: 0, code: ZoneErrorCode.CNAME_AT_APEX, message: "a CNAME at the zone apex" };
-		else if (count > 1) found = { rank: 1, code: ZoneErrorCode.CNAME_MULTIPLE, message: `"${name}" carries ${count} CNAME records in view "${view}"` };
-		else if (types.size > 1) found = { rank: 2, code: ZoneErrorCode.CNAME_COEXISTENCE, message: `"${name}" has a CNAME beside other data in view "${view}"` };
+		const found = cnameClash(zoneKey, name, view, count, types.size > 1);
 		if (!found) continue;
 		for (const e of cnames) {
 			clashed.add(e);
 			const held = aside.clash.get(e);
-			if (!held || found.rank < held.rank) aside.clash.set(e, found);
+			if (!held || found.rank < held.rank) aside.clash.set(e, { ...found, view, owner: name });
 		}
 	}
 
@@ -411,21 +492,31 @@ function byId(a, b) {
  * the snapshot doesn't freeze the caller's rows). A good row that isn't served because of one stands in `beside`,
  * once, under the entry with the smallest `id` among those that close it.
  * @param {{ bad: Map, clash: Map, where: Map, beside: Map }} aside
+ * @param {string} [given] - the zone's name, for a save check: each entry then also carries the rows as given and the
+ *   entry its `ZoneError`. A snapshot never has them.
  * @returns {object[]}
  */
-function asideList(aside) {
+function asideList(aside, given) {
 	const stored = (row) =>
 		structuredClone({ id: row?.id ?? null, owner: row?.name ?? null, type: row?.type ?? null, view: row?.view ?? null, source: row?.source ?? null });
+	/** The error of one set-aside row: its own, or the one a CNAME rule gives. */
+	const errorOf = (row) => {
+		if (aside.bad.has(row)) return aside.bad.get(row);
+		const clash = aside.clash.get(row);
+		return new ZoneError(clash.code, clash.message, { zone: given, view: clash.view, type: TYPE.CNAME, owner: clash.owner });
+	};
+	const asGiven = (row) => (given === undefined ? {} : { row });
 	const entries = new Map();
 	for (const row of [...new Set([...aside.bad.keys(), ...aside.clash.keys()])].sort(byId)) {
 		const fault = aside.bad.get(row) ?? aside.clash.get(row);
-		entries.set(row, { ...stored(row), code: fault.code, message: fault.message, field: fault.field ?? null, where: [...(aside.where.get(row) ?? [])] });
+		const own = given === undefined ? {} : { row, error: errorOf(row) };
+		entries.set(row, { ...stored(row), code: fault.code, message: fault.message, field: fault.field ?? null, where: [...(aside.where.get(row) ?? [])], ...own });
 	}
 	for (const [row, { views, closers }] of [...aside.beside].sort(([a], [b]) => byId(a, b))) {
 		// Set aside in another view: it has an entry of its own.
 		if (entries.has(row)) continue;
 		const entry = entries.get([...closers].sort(byId)[0]);
-		(entry.beside ??= []).push({ ...stored(row), where: [...views] });
+		(entry.beside ??= []).push({ ...stored(row), where: [...views], ...asGiven(row) });
 	}
 	return [...entries.values()];
 }
@@ -551,20 +642,28 @@ export function visibilityOf(zoneValue, rrsets, privateRanges) {
  * {@link visibilityOf} with the address summary it was derived from, for the privacy switch (CLDMV/digby#13, section 4.7):
  * the addresses every variant serves after the override, each with its owner. A forward or stub zone and a disabled zone
  * derive without one, so their list is empty.
+ *
+ * A record that is set aside counts (digby#77): the addresses are those of every row left after the override, and the
+ * reason is `AUTO_UNKNOWN` where nobody can say. A fault of the zone is thrown. `strict` refuses a refused record
+ * instead, as before digby#77: the privacy switch asks so for the name that is being written.
  * @param {object} zoneValue - the zone value (see `zoneValueOf`)
  * @param {object[]} rrsets - the zone's rrset rows (stored strings or parsed values)
  * @param {string[]} [privateRanges] - the raw `privateRanges` setting
- * @returns {{ visibility: { setting: string, effective: "all"|"private", reason: string, detail: string|null }, addresses: Array<{ owner: string, type: number, address: string, bytes: Uint8Array }> }}
+ * @param {{ strict?: boolean }} [how]
+ * @returns {{ visibility: { setting: string, effective: "all"|"private", reason: string, detail: string|null }, addresses: Array<{ owner: string, type: number, address: string, bytes: Uint8Array, outside?: true }> }}
  */
-export function visibilityDetail(zoneValue, rrsets, privateRanges) {
+export function visibilityDetail(zoneValue, rrsets, privateRanges, { strict = false } = {}) {
 	const table = parsePrivateRanges(privateRanges ?? []).table;
 	if (zoneValue.kind === "forward" || zoneValue.kind === "stub") return { visibility: forwardVisibility(zoneValue, table), addresses: [] };
-	if (zoneValue.disabled === true) {
-		return { visibility: compileZone(zoneValue, rrsets ?? [], null, { preview: true, privateRanges: privateRanges ?? [] }).visibility, addresses: [] };
+	const found = compileZone(zoneValue, rrsets ?? [], null, { preview: true, aside: !strict, privateRanges: privateRanges ?? [] });
+	if (found.fault) throw found.fault;
+	if (zoneValue.disabled === true) return { visibility: found.visibility, addresses: [] };
+	if (strict) {
+		const addresses = addressRecords(found.variants);
+		return { visibility: deriveVisibility(zoneValue, addresses, table), addresses };
 	}
-	const { variants } = compileZone(zoneValue, rrsets ?? [], null, { preview: true });
-	const addresses = addressRecords(variants);
-	return { visibility: deriveVisibility(zoneValue, addresses, table), addresses };
+	const { addresses, unknown } = countAddresses(found.variants, found.outside);
+	return { visibility: deriveVisibility(zoneValue, addresses, table, unknown), addresses };
 }
 
 /**
@@ -1100,10 +1199,10 @@ function fold(c) {
  * @param {object} soa - the synthesized apex SOA (shared frozen object, placed on the apex node of every variant)
  * @param {{ requireApexNs?: boolean, aside?: object|null }} [opts] - `requireApexNs: false` relaxes the one COMPLETENESS
  *   rule (a disabled zone's content check runs everything else; the r2 review's M4); `aside` sets refused rows aside
- *   (digby#77) and then the answer carries `closed` too
- * @returns {{ nodes: object, closed?: Array<{ owner: string, type: number|string, rows: object[] }> }}
+ *   (digby#77) and then the answer carries `closed` too; `standing` adds the rows that have a place in the variant
+ * @returns {{ nodes: object, closed?: Array<{ owner: string, type: number|string, rows: object[] }>, standing?: Set<object> }}
  */
-function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true, aside = null } = {}) {
+function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true, aside = null, standing = false } = {}) {
 	// 1. Group the rrsets VISIBLE in this variant, per owner, split into the tagged entries (tagged `view` exactly)
 	//    and the view-null ones. The `all` variant is built from the view-null rrsets ONLY — it never carries a
 	//    tagged entry, because the server serves `variants[V] ?? variants.all` and a tagged entry belongs to its own
@@ -1158,6 +1257,7 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	// A group with a set-aside row is closed: it leaves no rrset, only a mark (digby#77).
 	// Without a refused row only a CNAME can clash, so any other variant is left alone.
 	const judged = aside && (aside.bad.size > 0 || [...groups.values()].some((group) => group.type === TYPE.CNAME));
+	const placed = standing ? new Set([...groups.values()].flatMap((group) => group.entries)) : undefined;
 	const closed = judged ? closeGroups(aside, zoneKey, view, groups) : [];
 
 	// 4. Merge the surviving entries of each group into one snapshot rrset.
@@ -1192,9 +1292,8 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	for (const [key, node] of Object.entries(nodes)) {
 		const cname = node.rrsets[TYPE.CNAME];
 		if (!cname) continue;
-		if (key === zoneKey) refuse(ZoneErrorCode.CNAME_AT_APEX, "a CNAME at the zone apex", { zone: zone.name, view, type: TYPE.CNAME, owner: key });
-		if (cname.records.length > 1) refuse(ZoneErrorCode.CNAME_MULTIPLE, `"${key}" carries ${cname.records.length} CNAME records in view "${view}"`, { zone: zone.name, view, type: TYPE.CNAME, owner: key });
-		if (Object.keys(node.rrsets).length > 1) refuse(ZoneErrorCode.CNAME_COEXISTENCE, `"${key}" has a CNAME beside other data in view "${view}"`, { zone: zone.name, view, type: TYPE.CNAME, owner: key });
+		const clash = cnameClash(zoneKey, key, view, cname.records.length, Object.keys(node.rrsets).length > 1);
+		if (clash) refuse(clash.code, clash.message, { zone: zone.name, view, type: TYPE.CNAME, owner: key });
 	}
 
 	// 6. Zone cuts: a non-apex name with an NS rrset. Its A/AAAA are glue; everything strictly below a cut is glue-only.
@@ -1202,17 +1301,14 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 
 	// 7. The apex needs its NS (the SOA is already in place from the zone value) — the one completeness rule a
 	//    DISABLED zone's content check relaxes.
-	// An apex NS that is stored but set aside is not missing.
-	if (requireApexNs && !nodes[zoneKey].rrsets[TYPE.NS] && !nodes[zoneKey].aside?.types.includes(TYPE.NS)) {
-		refuse(ZoneErrorCode.APEX_NS_REQUIRED, `zone "${zone.name}" has no NS rrset at its apex`, { zone: zone.name, view, type: TYPE.NS });
-	}
+	if (requireApexNs && lacksApexNs(nodes, zoneKey)) refuse(...apexNsRequired(zone, view));
 
 	// 8. Empty non-terminals: a name with no records of its own but with descendants that have them EXISTS (the server
 	//    answers empty NOERROR there). Added for every ancestor of a record-owning name, up to but excluding the apex —
 	//    and never at or below a zone cut, where the child zone owns the name space.
 	markEmptyNonTerminals(nodes, zoneKey);
 
-	return aside ? { nodes: deepFreeze(nodes), closed } : { nodes: deepFreeze(nodes) };
+	return aside ? { nodes: deepFreeze(nodes), closed, ...(placed ? { standing: placed } : {}) } : { nodes: deepFreeze(nodes) };
 }
 
 /**

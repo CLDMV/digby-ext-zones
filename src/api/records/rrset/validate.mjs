@@ -32,7 +32,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { previewRefusal } from "../../../lib/check.mjs";
+import { previewAside, previewRefusal } from "../../../lib/check.mjs";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey } from "../../../lib/compiler.mjs";
 import { activeHolds } from "../../../lib/holds.mjs";
@@ -111,7 +111,7 @@ export async function validate(mutation, current, by) {
 	}
 	let result;
 	try {
-		result = validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, refusalOf: previewRefusal, ...(priorRowsOf ? { priorRowsOf } : {}) });
+		result = validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, refusalOf: previewRefusal, lookOf: previewAside, ...(priorRowsOf ? { priorRowsOf } : {}) });
 	} catch (err) {
 		throw toAnswer(err);
 	}

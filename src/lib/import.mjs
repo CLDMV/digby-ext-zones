@@ -51,9 +51,10 @@ import { UUID } from "@cldmv/rummage/uuid";
 import { isAnswer } from "@cldmv/rummage/answer";
 import { isNameParseFailure, typeToString } from "./codec.mjs";
 import { foldKey } from "./compiler.mjs";
-import { checkZone } from "./check.mjs";
+import { safeText, typeName } from "./aside-state.mjs";
+import { checkZone, previewAside } from "./check.mjs";
 import { parseZoneFile } from "./reader.mjs";
-import { normalizeValue, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { findings, normalizeValue, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** The rrset cap an import's merged file may carry until digby#58's indexed lookups lift it (R2). */
@@ -137,7 +138,8 @@ export async function importZoneFile(text, options = {}, deps) {
 	// THE PRE-CHECK (R1): the final merged state, checked before any write. A dryRun stops here — the plan and the
 	// check are the answer, and nothing was written.
 	const state = finalState(mode, current, diff, storedRows, zoneValue, zoneName);
-	const check = checkZone(state.zoneValue, state.rrsets);
+	const { check, earlier } = preCheck(current, storedRows, state);
+	warnings.push(...asideWarnings(earlier, diff, state));
 	if (check.errors.length > 0 && !dryRun) {
 		throw importRefused(check, zoneName, lineOf);
 	}
@@ -163,6 +165,81 @@ export async function importZoneFile(text, options = {}, deps) {
 		assertBatch(res, chunk);
 	}
 	return { zone: zoneName, mode, dryRun: false, fileSerial, plan: diff.plan, warnings };
+}
+
+/**
+ * The pre-check of the state the import would leave. The zone's own faults come from `checkZone`; so do the warnings
+ * and the visibility. The records are judged as a save is (CLDMV/digby#77, `findings`): a record the file has that
+ * would be set aside or closed refuses the import, and so does one that is newly set aside. A record that was set
+ * aside before and that the file doesn't touch refuses nothing. `checkZone` reports one refusal per name, so a bad
+ * record at the apex can hide a fault of the zone there: the compile looks for those too.
+ * @param {object|null} current - the stored zone record (replace only)
+ * @param {object[]} storedRows - the zone's stored rrset rows (replace only)
+ * @param {{ zoneValue: object, rrsets: object[], written: object[] }} state - see {@link finalState}
+ * @returns {{ check: object, earlier: object|null }} the check, and what the compile of the state before found
+ */
+function preCheck(current, storedRows, state) {
+	const found = findings({ ...state.zoneValue, disabled: false }, storedRows, state.rrsets, {
+		written: state.written,
+		was: current ? zoneValueOf(current) : state.zoneValue,
+		parse: () => true,
+		complete: true,
+		lookOf: previewAside
+	});
+	// A row with no name in the zone is the compile's to judge, and `checkZone` can't group one whose name can't be read.
+	const outside = new Set(found.after?.outside ?? []);
+	const check = checkZone(
+		state.zoneValue,
+		state.rrsets.filter((row) => !outside.has(row))
+	);
+	// An error of `checkZone` without an owner is the zone's; the others are records, judged above.
+	const errors = check.errors.filter((error) => error.owner === undefined);
+	if (found.fault && !errors.some((error) => error.code === found.fault.code)) errors.push(errorEntry(found.fault));
+	const place = new Map(state.rrsets.map((row, i) => [row, i]));
+	for (const { row, error } of [...found.refused].sort((a, b) => place.get(a.row) - place.get(b.row))) {
+		errors.push({ ...errorEntry(error), owner: outside.has(row) ? row.name : foldKey(row.name), type: row.type });
+	}
+	return { check: { ...check, ok: errors.length === 0, errors }, earlier: current ? found.before() : null };
+}
+
+/** A refusal as the check reports one. */
+function errorEntry(error) {
+	const view = error.view === undefined || error.view === null ? {} : { view: error.view };
+	return { code: error.code, message: error.message, ...view };
+}
+
+/**
+ * The warnings about records that are set aside (CLDMV/digby#77): one for each that stays set aside and that the file
+ * doesn't touch, and one for each record the replace removes that is set aside, or closed by one.
+ * @param {object|null} earlier - what the compile of the stored state found, null where there is none
+ * @param {{ removes: object[] }} diff
+ * @param {{ written: object[] }} state
+ * @returns {Array<{ code: string, owner: string, type: number, view: string|null, source: string, message: string }>}
+ */
+function asideWarnings(earlier, diff, state) {
+	const warnings = [];
+	const removed = new Set(diff.removes.map((row) => row.id));
+	const stated = new Set(state.written.map((row) => row.id).filter((id) => id !== undefined));
+	const warn = (code, row, message) =>
+		warnings.push({ code, owner: row.name, type: row.type, view: row.view ?? null, source: row.source ?? "manual", message });
+	const named = (row) => `"${safeText(row.name)}" ${typeName(row.type)}`;
+	for (const entry of earlier?.aside ?? []) {
+		const { row } = entry;
+		if (removed.has(row.id)) {
+			warn(ZoneErrorCode.REMOVES_SET_ASIDE, row, `the import removes ${named(row)}, which is set aside (${entry.code})`);
+		} else if (!stated.has(row.id)) {
+			warn(ZoneErrorCode.SET_ASIDE, row, `${named(row)} is set aside (${entry.code}) and the file doesn't change it`);
+		}
+		for (const { row: closed } of entry.beside ?? []) {
+			if (!removed.has(closed.id)) continue;
+			warn(
+				ZoneErrorCode.REMOVES_SET_ASIDE,
+				closed,
+				`the import removes ${named(closed)}, which is not served because ${named(row)} is set aside (${entry.code})`
+			);
+		}
+	}
+	return warnings;
 }
 
 /**
@@ -213,7 +290,8 @@ function mergeRrsets(rrsets, lines) {
  * @param {object[]} storedRows - the zone's stored rrset rows
  * @param {object[]} merged - the file's merged rrsets
  * @param {object} zoneValue - the parsed zone value (the soa as parsed, serial included)
- * @returns {{ plan: object, removes: object[], updates: Array<{ row: object, rrset: object }>, creates: object[], zoneFields: object }}
+ * @returns {{ plan: object, removes: object[], updates: Array<{ row: object, rrset: object }>, creates: object[], zoneFields: object, stated: Set<string> }}
+ *   `stated` are the ids of the stored rows the file has: changed, unchanged, and those it repeats from another source
  */
 function diffReplace(current, storedRows, merged, zoneValue) {
 	const plan = { zone: "noop", create: 0, update: 0, remove: 0, unchanged: 0, sourced: 0 };
@@ -226,6 +304,7 @@ function diffReplace(current, storedRows, merged, zoneValue) {
 		if (key !== null) byKey.set(key, row);
 	}
 	const touched = new Set();
+	const stated = new Set();
 	for (const rrset of merged) {
 		const key = rrsetKeyOf({ zone: rrset.zone, name: rrset.name, type: rrset.type, view: null, source: "manual" });
 		touched.add(key);
@@ -237,18 +316,21 @@ function diffReplace(current, storedRows, merged, zoneValue) {
 				(other) =>
 					(other.source ?? "manual") !== "manual" &&
 					(other.view ?? null) === null &&
+					keyOfRow(other) !== null &&
 					foldKey(other.name) === foldKey(rrset.name) &&
 					other.type === rrset.type &&
 					rowEqual(other, rrset)
 			);
 			if (sourced !== undefined) {
 				plan.sourced++;
+				stated.add(sourced.id);
 				continue;
 			}
 			creates.push(rrset);
 			plan.create++;
 			continue;
 		}
+		stated.add(row.id);
 		if (rowEqual(row, rrset)) {
 			plan.unchanged++;
 			continue;
@@ -270,36 +352,43 @@ function diffReplace(current, storedRows, merged, zoneValue) {
 	if (!soaEqual(current.soa, zoneValue.soa)) zoneFields.soa = zoneValue.soa;
 	if ((current.defaultTtl ?? null) !== (zoneValue.defaultTtl ?? null)) zoneFields.defaultTtl = zoneValue.defaultTtl;
 	plan.zone = Object.keys(zoneFields).length > 0 ? "update" : "noop";
-	return { plan, removes, updates, creates, zoneFields };
+	return { plan, removes, updates, creates, zoneFields, stated };
 }
 
 /**
  * The final merged state the pre-check runs over (R1): the zone value with the diff's zone fields applied, every
- * surviving stored row as a value with its update applied, and the creates.
+ * surviving stored row as a value with its update applied, and the creates. A stored row keeps its `id` (by it the row
+ * is the same one before and after); a new one has none. `written` are the rows the file has.
  * @param {string} mode - "create" or "replace"
  * @param {object|null} current - the stored zone record (replace only)
  * @param {{ removes: object[], updates: Array<{ row: object, rrset: object }>, creates: object[], zoneFields: object }} diff
  * @param {object[]} storedRows - the zone's stored rrset rows (replace only)
  * @param {object} zoneValue - the parsed zone value (create)
  * @param {string} zoneName - the zone's name as the file states it
- * @returns {{ zoneValue: object, rrsets: object[] }}
+ * @returns {{ zoneValue: object, rrsets: object[], written: object[] }}
  */
 function finalState(mode, current, diff, storedRows, zoneValue, zoneName) {
 	if (mode !== "replace") {
-		return { zoneValue, rrsets: diff.creates.map((rrset) => ({ ...rrset, zone: zoneName })) };
+		const rrsets = diff.creates.map((rrset) => ({ ...rrset, zone: zoneName }));
+		return { zoneValue, rrsets, written: rrsets };
 	}
 	const updatedById = new Map(diff.updates.map(({ row, rrset }) => [row.id, rrset]));
 	const removedIds = new Set(diff.removes.map((row) => row.id));
 	const rrsets = [];
+	const written = [];
 	for (const row of storedRows) {
 		if (removedIds.has(row.id)) continue;
 		const update = updatedById.get(row.id);
-		rrsets.push(update ? { ...rrsetValueOf(row), ttl: update.ttl, records: update.records, comment: update.comment ?? null } : rrsetValueOf(row));
+		const value = { ...rrsetValueOf(row), id: row.id, ...(update ? { ttl: update.ttl, records: update.records, comment: update.comment ?? null } : {}) };
+		rrsets.push(value);
+		if (diff.stated.has(row.id)) written.push(value);
 	}
 	for (const rrset of diff.creates) {
-		rrsets.push({ zone: zoneName, name: rrset.name, type: rrset.type, view: null, ttl: rrset.ttl, records: rrset.records, comment: rrset.comment ?? null, source: "manual" });
+		const value = { zone: zoneName, name: rrset.name, type: rrset.type, view: null, ttl: rrset.ttl, records: rrset.records, comment: rrset.comment ?? null, source: "manual" };
+		rrsets.push(value);
+		written.push(value);
 	}
-	return { zoneValue: { ...zoneValueOf(current), ...diff.zoneFields }, rrsets };
+	return { zoneValue: { ...zoneValueOf(current), ...diff.zoneFields }, rrsets, written };
 }
 
 /**
