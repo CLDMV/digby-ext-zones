@@ -171,7 +171,7 @@ A switched-off zone is answered as if it weren't there, so names that only exist
 
 **Condition:** the zones page must show this message before it switches a zone off, and no other page or button may offer the switch until it does (CLDMV/digby#66). A save that does not come from the page (an import, a script) shows no warning.
 
-Known limits: a zone under `.local` or `.test` gets `PRIVATE` or `PUBLIC`, although the server keeps those names inside (the list of such names is the server's). If `above` doesn't compile, or its view list leaves out the client, its names get a server failure or a refusal. A client without recursion gets a refusal. A zone whose records a content rule refuses still gets its warning, but the save that switches it off is refused until they are removed.
+Known limits: a zone under `.local` or `.test` gets `PRIVATE` or `PUBLIC`, although the server keeps those names inside (the list of such names is the server's). If `above` doesn't compile, or its view list leaves out the client, its names get a server failure or a refusal. A client without recursion gets a refusal. A stored address that can't be read is not counted, so a zone with no other address is `PUBLIC`, not `PRIVATE`; both say its names are looked up on the internet. A zone whose records a content rule refuses still gets its warning, but the save that switches it off is refused until they are removed.
 
 ## View resolution (CLDMV/digby#15 §11.3–§11.6)
 

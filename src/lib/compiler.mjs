@@ -37,6 +37,11 @@ export const SOURCES = Object.freeze(["manual", "machines", "transfer", "acme"])
 /** The zone kinds (#14). */
 export const ZONE_KINDS = Object.freeze(["primary", "secondary", "forward", "stub"]);
 
+/** Is a zone of this kind answered from its own records, not one that sends questions on? */
+export function answersItself(kind) {
+	return kind === "primary" || kind === "secondary";
+}
+
 /** The serial policies. */
 export const SERIAL_POLICIES = Object.freeze(["date", "increment"]);
 
@@ -120,7 +125,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// ONLY the apex NS completeness — this rule is about the variants' shape, not a missing record) and at compile,
 	// enabled or disabled. A forward or stub zone carries no rrsets at all (KIND_HAS_NO_DATA above), so the rule is
 	// the content-bearing kinds'.
-	if (zone.kind === "primary" || zone.kind === "secondary") {
+	if (answersItself(zone.kind)) {
 		const apexNs = rrsetList.filter((rr) => rr.type === TYPE.NS && foldKey(rr.name) === zoneKey);
 		if (apexNs.length > 0 && !apexNs.some((rr) => rr.view === null || rr.view === undefined)) {
 			refuse(

@@ -160,6 +160,8 @@ describe("zones.check", () => {
 		const report = await t.api.zones.check(zone);
 		expect(report.errors.map((error) => error.code)).toEqual(["BAD_RECORD"]);
 		const [warning] = (await off(zone)).warnings;
+		// No refusal of the zone's content: the address can't be read, so it isn't counted.
+		expect(warning.reason).toBe("PUBLIC");
 		expect(report.warnings.at(-1), "H7: in check").toEqual(warning);
 	});
 });

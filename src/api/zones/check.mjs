@@ -24,7 +24,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey } from "../../lib/compiler.mjs";
 import { checkZone } from "../../lib/check.mjs";
-import { offWarningOf } from "../../lib/off.mjs";
+import { offWarningOf, storeOf } from "../../lib/off.mjs";
 import { rrsetValueOf, zoneValueOf } from "../../lib/records.mjs";
 
 /**
@@ -42,9 +42,6 @@ export default async function check(name) {
 	const privateRanges = await self.host.settings.get("privateRanges");
 	const result = checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)), { privateRanges });
 	if (zone.disabled !== true) return result;
-	const warning = await offWarningOf(zone, rows, privateRanges, {
-		zones: () => self.host.records.query("zone"),
-		rrsetsOf: (of) => self.host.records.find("rrset", { zone: of })
-	});
+	const warning = await offWarningOf(zone, rows, privateRanges, storeOf(self.host.records));
 	return { ...result, warnings: [...result.warnings, warning] };
 }

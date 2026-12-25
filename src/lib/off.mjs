@@ -20,12 +20,9 @@
  */
 
 import { TYPE } from "./codec.mjs";
-import { below, foldKey, isTtl, ttlOf } from "./compiler.mjs";
+import { answersItself, below, foldKey, isTtl, ttlOf } from "./compiler.mjs";
 import { visibilityNow } from "./privacy.mjs";
 import { rrsetValueOf, zoneValueOf } from "./records.mjs";
-
-/** Is this zone one Digby answers from its own records, not one that sends questions on? */
-const answersItself = (row) => row.kind === "primary" || row.kind === "secondary";
 
 /**
  * The closest enabled stored zone above a name.
@@ -63,7 +60,7 @@ function delegationOf(key, aboveKey, rows) {
 
 /** The longest time a device may keep what it has of this zone, in seconds, or null when the times aren't ours. */
 function longestKept(zone, rows) {
-	if (!answersItself(zone)) return null;
+	if (!answersItself(zone.kind)) return null;
 	const times = [ttlOf(zone), ...rows.map((row) => row.ttl)].filter((ttl) => typeof ttl === "number" && isTtl(ttl));
 	return times.length > 0 ? times.reduce((longest, ttl) => Math.max(longest, ttl)) : null;
 }
@@ -87,7 +84,7 @@ const shown = (name) => (name === "." ? name : name.slice(0, -1));
 /** The first line that fits. */
 function reasonOf(key, above, delegation, isPrivate) {
 	if (key === ".") return "ROOT";
-	if (above !== null && answersItself(above) && delegation === null) return "HOSTED";
+	if (above !== null && answersItself(above.kind) && delegation === null) return "HOSTED";
 	if (key === "arpa." || below(key, "arpa.")) return "LOCAL";
 	if (delegation !== null) return "DELEGATED";
 	if (above !== null) return "FORWARD";
@@ -126,7 +123,7 @@ const TEXT = {
  */
 function offWarning({ zone, records, above, aboveRecords, isPrivate }) {
 	const key = foldKey(zone.name);
-	const delegation = above !== null && answersItself(above) ? delegationOf(key, above.key, aboveRecords) : null;
+	const delegation = above !== null && answersItself(above.kind) ? delegationOf(key, above.key, aboveRecords) : null;
 	const reason = reasonOf(key, above, delegation, isPrivate);
 	const from = above === null ? null : above.name === "." ? "your root zone" : `your zone ${shown(above.name)}`;
 	const seconds = longestKept(zone, records);
@@ -136,17 +133,26 @@ function offWarning({ zone, records, above, aboveRecords, isPrivate }) {
 }
 
 /**
+ * The two reads the warning needs, over a leaf's own records.
+ * @param {object} records - `self.host.records`
+ * @returns {{ zones: () => Promise<object[]>, rrsetsOf: (key: string) => Promise<object[]> }} every stored zone row, and one zone's rrset rows
+ */
+export function storeOf(records) {
+	return { zones: () => records.query("zone"), rrsetsOf: (key) => records.find("rrset", { zone: key }) };
+}
+
+/**
  * The warning for a stored zone: what `zones.off.preview` and the check of a switched-off zone answer.
  * @param {object} row - the zone record
  * @param {object[]} rows - its rrset rows
  * @param {string[]} ranges - the raw `privateRanges` setting
- * @param {{ zones: () => Promise<object[]>, rrsetsOf: (key: string) => Promise<object[]> }} store - every stored zone row, and one zone's rrset rows
+ * @param {ReturnType<typeof storeOf>} store
  * @returns {Promise<ReturnType<typeof offWarning>>}
  */
 export async function offWarningOf(row, rows, ranges, store) {
 	const zone = zoneValueOf(row);
 	const above = closestAbove(foldKey(row.name), await store.zones());
-	const aboveRecords = above !== null && answersItself(above) ? await store.rrsetsOf(above.key) : [];
+	const aboveRecords = above !== null && answersItself(above.kind) ? await store.rrsetsOf(above.key) : [];
 	// Null, a zone the compiler refuses, counts as private: nobody can say it isn't.
 	const isPrivate = visibilityNow(zone, rows.map((record) => rrsetValueOf(record)), ranges) !== "all";
 	return offWarning({ zone, records: rows, above, aboveRecords, isPrivate });
