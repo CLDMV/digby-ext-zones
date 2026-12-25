@@ -240,9 +240,9 @@ const lookDirectly = (zoneValue, rrsets, options) => ({ ok: true, value: preview
  * In this order: a fault of the zone in the state after; a written row that is set aside there; a written row that
  * isn't served because of another one (it stands in that entry's `beside`, or `below` is set at its own name, in a
  * variant where it has a place); a row that is set aside after and wasn't before, or closes its name in a view where
- * it didn't. The state before is compiled only
- * when something after is set aside, or a zone fault is to be compared with it. Where the state before can't be
- * compiled at all (records in a forward or stub zone, a bad zone value) there is nothing to compare with.
+ * it didn't. The state before is compiled only when something after is set aside, or a zone fault is to be
+ * compared with it. Where it can't be compiled at all (records in a forward or stub zone, a bad zone value) there is
+ * nothing to compare with.
  *
  * @param {object} zoneValue - the zone value after (see {@link zoneValueOf})
  * @param {object[]} before - the rows before

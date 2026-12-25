@@ -18,16 +18,16 @@
  * §10.6). The rrset preview is owner-local and content-blind, so it cannot see a zone-wide change: this leaf loads
  * the zone's stored rrsets, applies the draft, and derives visibility before and after — the address summary and
  * the §10.5 derivation, nothing served, nothing written. A zone that is not stored answers null. A draft whose
- * names do not parse faults (fail closed, digby#59 part 3 — the editor's drafts are its own rows). A draft of a `set`
- * is judged as its save would be; records that are set aside already don't stop the answer (CLDMV/digby#77).
+ * names do not parse faults (fail closed, digby#59 part 3 — the editor's drafts are its own rows). A draft is
+ * judged as its save would be; records that are set aside already don't stop the answer (CLDMV/digby#77).
  */
 
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
-import { previewAside } from "../../lib/check.mjs";
+import { previewAside, previewRefusal } from "../../lib/check.mjs";
 import { foldKey, unknownEffective } from "../../lib/compiler.mjs";
 import { visibilityNow } from "../../lib/privacy.mjs";
-import { judgeSave, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
+import { judgeSave, previewRemaining, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
 /**
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
@@ -54,7 +54,7 @@ export default async function visibility(what) {
 		const privateRanges = await self.host.settings.get("privateRanges");
 		const value = zoneValueOf(zoneRow);
 		const applied = applyDraft(rows, change, key);
-		if (change.op === "set") judgeDraft(value, rows, applied, change.rrset, key);
+		judgeDraft(value, rows, applied, change, key);
 		return { zone: zoneRow.name, before: report(value, rows, privateRanges), after: report(value, applied, privateRanges) };
 	} catch (err) {
 		// The read command's answer boundary: a ZoneError refusal becomes an answer (the draft broke a rule the
@@ -64,13 +64,18 @@ export default async function visibility(what) {
 }
 
 /**
- * The draft of a `set`, judged as its save: by the rows of its name. A name that can't be read has none, and the draft
- * is then refused by itself.
+ * The draft, judged as its save: a `set` by the rows of its name, and the name a stored record leaves (a delete, the old
+ * name of a rename) by what stays behind there. A name that can't be read has no rows: a draft with one is refused by itself.
  */
-function judgeDraft(value, rows, applied, draft, zoneKey) {
-	const name = rowOwnerKey({ zone: zoneKey, name: draft.name });
-	const atName = (list) => list.filter((row) => row === draft || (name !== null && rowOwnerKey(row) === name));
-	judgeSave(value, atName(rows), atName(applied), draft, { lookOf: previewAside });
+function judgeDraft(value, rows, applied, { op, rrset: draft }, zoneKey) {
+	const at = (list, name) => list.filter((row) => row !== draft && name !== null && rowOwnerKey(row) === name);
+	const name = op === "set" ? rowOwnerKey({ zone: zoneKey, name: draft.name }) : null;
+	if (op === "set") judgeSave(value, at(rows, name), [...at(applied, name), draft], draft, { lookOf: previewAside });
+	const kept = new Set(applied);
+	const gone = rows.find((row) => !kept.has(row));
+	const left = gone ? rowOwnerKey(gone) : null;
+	if (left === null || left === name) return;
+	previewRemaining(value, at(rows, left), at(applied, left), previewRefusal);
 }
 
 /** The report the answer carries: the effective value and its reason, not the detail the operator does not need here. */

@@ -229,6 +229,28 @@ describe("the editor's visibility warning beside a record that is set aside", ()
 		});
 	}, 120_000);
 
+	/** A good CNAME that hides a refused one with two targets, written by another extension. */
+	const covered = async (zone) => {
+		await primary(zone);
+		const under = await save(zone, at("c", zone), TXT, ['"seed"']);
+		rewrite(under, { type: CNAME, source: "machines", records: ["one.example.com.", "two.example.com."] });
+		return save(zone, at("c", zone), CNAME, ["other.example.com."]);
+	};
+
+	it("row 77: a draft that renames a record is refused for what stays at the old name", async () => {
+		const zone = "leave.example.com.";
+		const id = await covered(zone);
+		await expect(ask(zone, "set", { id, name: at("d", zone), type: CNAME, records: ["other.example.com."] })).rejects.toMatchObject({
+			code: "CNAME_MULTIPLE"
+		});
+	}, 120_000);
+
+	it("row 78: a delete is refused for what stays behind", async () => {
+		const zone = "gone.example.com.";
+		const id = await covered(zone);
+		await expect(ask(zone, "delete", { id, name: at("c", zone), type: CNAME })).rejects.toMatchObject({ code: "CNAME_MULTIPLE" });
+	}, 120_000);
+
 	it("row 76: a disabled zone where nobody can say is answered private", async () => {
 		const zone = "off.example.com.";
 		await primary(zone);
