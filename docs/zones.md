@@ -79,7 +79,7 @@ self.zones.record.set(mutation); // nothing is compared
 
 A zone's `rowVersion` can rise without a change anybody made: the compile writes `serial` and `fingerprint` onto the zone record. An older `revision` of a zone therefore still stands when everything else is as it was at that version, read from the record's history, up to 500 versions back. An entry stands at its own number only.
 
-The comparison and the write are one step where the call runs in an action with transactions on, which every entry rummage opens does. A limit: a caller that read a record before a backup was restored and saves afterwards is not caught when the record has the same number again with other content.
+The comparison and the write are one step when the call runs in an action with transactions on: rummage's entries open one, and Digby's configuration turns transactions on. A limit: a caller that read a record before a backup was restored and saves afterwards is not caught when the record has the same number again with other content.
 
 ## Import and export (digby#14)
 

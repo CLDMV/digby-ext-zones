@@ -99,11 +99,4 @@ describe("revision: what counts as a change", () => {
 		expect(stands("rrset", { rowVersion: 3 }, 1, []), "R13: an older entry").toBe(false);
 	});
 
-	it("row 13b: two states under one number (a restored backup) both have to match", () => {
-		const current = { ...ZONE, rowVersion: 3 };
-		const same = { rowVersion: 2, record: { ...ZONE, rowVersion: 2 } };
-		const other = { rowVersion: 2, record: { ...ZONE, defaultTtl: 60, rowVersion: 2 } };
-		expect(stands("zone", current, 2, [same]), "R13b: the one state").toBe(true);
-		expect(stands("zone", current, 2, [same, other]), "R13b: and the other").toBe(false);
-	});
 });

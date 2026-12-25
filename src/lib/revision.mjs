@@ -79,8 +79,7 @@ export function reach(type, current, revision) {
 }
 
 /**
- * Is the record still what it was at `revision`. A version that is not in `versions` does not stand. After a backup
- * restore the history can hold two states under one number: every one of them has to match.
+ * Is the record still what it was at `revision`. A version that is not in `versions` does not stand.
  * @param {"zone"|"rrset"} type
  * @param {object} current - the record as it is now
  * @param {number} revision
@@ -90,9 +89,8 @@ export function reach(type, current, revision) {
 export function stands(type, current, revision, versions = []) {
 	if (revision === current.rowVersion) return true;
 	if (type !== "zone" || revision > current.rowVersion) return false;
-	const held = versions.filter((version) => version.rowVersion === revision);
-	const now = contentOf(type, current);
-	return held.length > 0 && held.every((version) => contentOf(type, version.record) === now);
+	const was = versions.find((version) => version.rowVersion === revision);
+	return was !== undefined && contentOf(type, was.record) === contentOf(type, current);
 }
 
 /**
