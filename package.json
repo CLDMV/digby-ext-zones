@@ -53,6 +53,7 @@
 		"src/",
 		"sql/",
 		"docs/",
+		"i18n/",
 		"rummage.manifest.mjs",
 		"LICENSE",
 		"README.md"

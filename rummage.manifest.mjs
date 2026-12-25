@@ -64,6 +64,10 @@ export default {
 	// package's bus posture is stated with its framework-bus listeners; the listener itself marks the changed rows'
 	// zone keys dirty (the r3 review's M7.6).
 	subscribes: ["data:changed"],
+	// The live state the page reads (CLDMV/digby#77): the records that are set aside. A change is announced without content.
+	state: {
+		"zone-aside": { scope: "org", read: "zones.aside.state" }
+	},
 	// The peer-callable surface (rummage composes default-deny — without an entry a peer's
 	// self.<mount>.<leaf> call is refused with PERMISSION_DENIED): the four leaves another
 	// extension may call, the same four the compose suite exercises as a peer through t.run.

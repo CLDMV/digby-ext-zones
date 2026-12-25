@@ -48,7 +48,7 @@ export function activate(context) {
 	// CAPTURE-AT-ENTRY: the view factory fires from a shell tab/tile click,
 	// outside any api-call extent — capture the render leaf now, off ctx.own.
 	const render = context.own.main.render;
-	context.views?.register?.("zones.main", (host) => render(host, context));
+	context.views?.register?.("zones.main", (host, mount) => render(host, context, mount));
 }
 
 export function deactivate() {}

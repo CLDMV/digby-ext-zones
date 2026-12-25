@@ -1,0 +1,81 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-zones
+ *	@Filename: i18n/en-us.jsonv
+ *	@Date: 2026-12-24T00:00:00-08:00 (1798099200)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-24T00:00:00-08:00 (1798099200)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+{
+	zones: {
+		displayName: "Zones",
+		description: "The DNS zones Digby answers for, and the records it has set aside.",
+		aside: {
+			loading: "Loading…",
+			unread: "The list can't be read right now.",
+			notready: {
+				failing: "Digby couldn't check the zones. It keeps trying. The log says why.",
+				checking: "Digby is still checking the zones."
+			},
+			none: {
+				sure: "No record is set aside.",
+				known: "No record is known to be set aside."
+			},
+			some: {
+				broken: "{count, plural, one {Digby has set 1 record aside because something in it is wrong. Devices that ask for it get an error until it is repaired.} other {Digby has set # records aside because something in them is wrong. Devices that ask for them get an error until they are repaired.}}",
+				quiet: "{count, plural, one {Digby has set 1 record aside. Nothing is missing because of it right now.} other {Digby has set # records aside. Nothing is missing because of them right now.}}"
+			},
+			stale: {
+				offline: "No connection to Digby. This is the last known list.",
+				online: "This list may be out of date. Checking for changes…"
+			},
+			failing: "Digby couldn't check the zones the last time. It keeps trying. The log says why.",
+			unchecked: {
+				zones: "{count, plural, one {This zone couldn't be checked, so the list may be incomplete: {names}.} other {# zones couldn't be checked, so the list may be incomplete: {names}.}}",
+				rest: "{names} and {rest} more"
+			},
+			later: "Editing zones on this page comes later.",
+			field: {
+				name: "Name",
+				type: "Type",
+				zone: "Zone",
+				for: "For",
+				added: "Added by",
+				note: "Note",
+				details: "Details"
+			},
+			value: {
+				all: "all devices",
+				only: "only: {view}",
+				added: "{source}. Repair it there, or it comes back."
+			},
+			note: {
+				nothing: "Nothing else is affected by it.",
+				instead: "Another record is used instead of this one.",
+				off: "This zone is switched off.",
+				cname: "No question about this name is answered, except for other records stored there.",
+				ns: "Nothing at or below this name is answered."
+			},
+			reason: {
+				BAD_TTL: "The time it may be kept (TTL) is not valid.",
+				BAD_RECORD: "This record has no value, or its value or type can't be read.",
+				BAD_OWNER: "The name of this record can't be read, or it isn't part of this zone.",
+				BAD_WILDCARD: "The * is in the wrong place. It can only stand alone at the start of a name.",
+				BAD_WILDCARD_NS: "A name with * can't be handed to other name servers. Name the subdomain itself.",
+				BAD_VIEW: "It is meant for a group of devices, but the name of that group is not valid.",
+				BAD_SOURCE: "Digby can't tell where this record came from.",
+				CNAME_AT_APEX: "The zone's own name can't be an alias (CNAME).",
+				CNAME_COEXISTENCE: "This name is an alias (CNAME) and has other records too. Only one of the two is possible.",
+				CNAME_MULTIPLE: "This name is an alias (CNAME) for more than one name. Only one is possible.",
+				other: "This record breaks a rule: {code}"
+			}
+		}
+	}
+}

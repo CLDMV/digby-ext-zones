@@ -14,3 +14,10 @@
  */
 
 /* @cldmv/digby-ext-zones view styles — loaded by the registry via contributes.styles. */
+
+/* The list of set-aside records: one card under the other. */
+.zones-aside__list:not([hidden]) {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+}

@@ -40,6 +40,7 @@ import { CHANGED_JOB, createRequests, setRequests, stopRequests } from "../../li
 import { buildContainer, createPush } from "../../lib/push.mjs";
 import { clearSnapshots, epoch, pendingHold } from "../../lib/state.mjs";
 import { setFailing } from "../../lib/aside-state.mjs";
+import { createAsideAnnounce } from "../../lib/aside-announce.mjs";
 
 /** The compile cadence (the r4 review's M11): the tick is a real DEBOUNCE with a maximum wait — a dirty zone compiles
  * once the writes have been quiet for `QUIET_MS`, and no later than `MAX_WAIT_MS` after the first unserved mark, even
@@ -363,21 +364,25 @@ export function compileTick({
  * A `recompile` that waits gets its full pass here INSTEAD of the tick, and the tick's lists and back-off stay as they are. Not in the
  * attempt after two conflicts, which holds the database (`writing`): the pass's own small actions would join it, so the tick runs and
  * the request waits for the next run.
- * @param {{ holds: { expire(): void }, tick: { tick(): Promise<unknown> }, push: { run(): unknown }, requests?: { waiting(): boolean, run(): Promise<unknown> }, writing?: () => boolean }} parts
+ *
+ * `announce` tells the devices that the list of set-aside records changed (src/lib/aside-announce.mjs); like the push it returns at once.
+ * @param {{ holds: { expire(): void }, tick: { tick(): Promise<unknown> }, push: { run(): unknown }, announce?: { run(): unknown }, requests?: { waiting(): boolean, run(): Promise<unknown> }, writing?: () => boolean }} parts
  * @returns {Promise<unknown>}
  */
-export function changedJob({ holds, tick, push, requests, writing = () => false }) {
+export function changedJob({ holds, tick, push, announce, requests, writing = () => false }) {
 	holds.expire();
 	const pass = requests?.waiting() && !writing() ? requests.run() : tick.tick();
 	push.run();
+	announce?.run();
 	return pass;
 }
 
-/** This activation's teardown: the data:changed subscription, its two scheduler jobs and its push. */
+/** This activation's teardown: the data:changed subscription, its two scheduler jobs, its push and its announcements. */
 const _offs = [];
 let _bootJob = null;
 let _changedJob = null;
 let _push = null;
+let _announce = null;
 
 export function activate(context) {
 	// Wire this extension's settings declaration to its storage scope so the
@@ -526,6 +531,11 @@ export function activate(context) {
 	_push?.stop();
 	const push = createPush({ push: serverSet, container: () => buildContainer({ activation, version: ++version }), enqueue });
 	_push = push;
+	// THE ANNOUNCEMENT (digby#77): devices are told, without any content, that the list of set-aside records changed, and read it again.
+	const stateChanged = self.host.state.changed;
+	_announce?.stop();
+	const announce = createAsideAnnounce({ announce: () => stateChanged("zone-aside", { scopeId: "" }), afterCommit });
+	_announce = announce;
 	// The privacy switch: the validate leaves ask for their holds through it, and the commit of a save makes its zone due now.
 	const holds = createHolds({
 		activation,
@@ -544,7 +554,7 @@ export function activate(context) {
 	setRequests(requests);
 	// The 250 ms job runs the tick and returns ITS promise (the scheduler never overlaps a job with itself, and the composed
 	// suites await the pass through it); `push.run()` returns at once and never adds a second job.
-	_changedJob = schedulerEvery(QUIET_MS, () => changedJob({ holds, tick: tickState, push, requests, writing }), { name: CHANGED_JOB });
+	_changedJob = schedulerEvery(QUIET_MS, () => changedJob({ holds, tick: tickState, push, announce, requests, writing }), { name: CHANGED_JOB });
 	_bootJob = schedulerOnce(0, tickState.tick, { name: BOOT_JOB });
 	// The subscription is on the EXT-HOST BUS — `context.events.on` — because that is the bus the record apply's
 	// `data:changed` goes out on (emitHost: the ext-host's own listeners hear every emit whatever its addressee).
@@ -559,9 +569,8 @@ export function activate(context) {
 	// Reading own custom tables:
 	// const rows = await context.storage.db.select().from(someTable).all();
 
-	// Register node-side commands here (the renderer reaches them via
-	// context.ext.invoke("zones.<cmd>", …)). Track disposables on context.
-	// context.commands.register("zones.hello", () => ({ ok: true }));
+	// The page's live state (manifest `state`): the renderer reads it through ctx.data.
+	context.commands.register("zones.aside.state", self.zones.aside.state);
 }
 
 export function deactivate() {
@@ -578,6 +587,8 @@ export function deactivate() {
 	// A push that is queued when zones is switched off must not go out afterwards.
 	_push?.stop();
 	_push = null;
+	_announce?.stop();
+	_announce = null;
 	// Once zones is off the leaves refuse every save that needs a hold (`NOT_READY`) until the next activation: a privacy save in the
 	// time between this and the unmount (or between the mount and the next activate) would otherwise go through with no hold. The holds that are open stay on the server on purpose: releasing them would send the old
 	// version back out for the names a privacy save held. Until zones is switched on again, clients outside the LAN get SERVFAIL for those

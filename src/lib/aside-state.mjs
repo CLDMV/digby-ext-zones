@@ -69,10 +69,11 @@ export function safeText(value, limit = SHOWN) {
 /**
  * A stored type, for a reader: its mnemonic when it is a type number, else the value itself, made safe.
  * @param {unknown} type
+ * @param {number} [limit] - as in {@link safeText}
  * @returns {string}
  */
-export function typeName(type) {
-	return Number.isInteger(type) && type >= 0 && type <= 0xffff ? typeToString(type) : safeText(type);
+export function typeName(type, limit = SHOWN) {
+	return Number.isInteger(type) && type >= 0 && type <= 0xffff ? typeToString(type) : safeText(type, limit);
 }
 
 /** What a page shows of the whole state. */
@@ -171,6 +172,21 @@ export function clearAside() {
  */
 export function asideStatus() {
 	return { ready, failing, version, unchecked: [...zones].filter(([, zone]) => !zone.checked).map(([key]) => key) };
+}
+
+/**
+ * All that a page shows, as stored: the flags, the names of the zones that couldn't be checked, and the rows of all
+ * zones, each with its `zone` and whether that zone is switched off.
+ * @returns {{ ready: boolean, failing: boolean, unchecked: string[], rows: object[] }}
+ */
+export function asideAll() {
+	const list = [...zones].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, zone]) => zone);
+	return {
+		ready,
+		failing,
+		unchecked: list.filter((zone) => !zone.checked).map((zone) => zone.name),
+		rows: list.flatMap((zone) => zone.rows.map((row) => ({ ...row, zone: zone.name, disabled: zone.disabled })))
+	};
 }
 
 /**
