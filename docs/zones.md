@@ -57,6 +57,7 @@ Known gap, not hit by the app today (CLDMV/rummage#1204, referenced only — the
 | `view.references()` | the read-only in-use report (CLDMV/digby#15 §11.1): one entry per distinct view name that any rrset tag or zone view-list entry (`forward.views`, or a stub's `secondary.views` — the M6 amendment) carries — `{ view, zones: [name…], forwards: [name…] }`, `zones` listing the stored zones whose rrsets carry the tag (the records of a deleted zone, which stay until the next compile pass tombstones them, are not a use) and `forwards` the forward or stub zones whose list names it (a view referenced only by a zone's list is in use, §3.4), both lists sorted by `foldKey`; built from the stored zone and rrset rows, nothing written; the literal `*` is not a view name. Granted to `@cldmv/digby-ext-views` alone through the manifest's slug-relative `callers` entry and not in `public` — every other caller is refused PERMISSION_DENIED |
 | `view.resolve({ view, resolutions, conflicts = [], strict = false, dryRun = false })` | resolve a view's removal across every zone that references it (CLDMV/digby#15 §11.3–§11.6; granted to `@cldmv/digby-ext-views` alone through the manifest's slug-relative `callers` entry, not in `public` — see "View resolution" below) |
 | `visibility({ zone, change })` | the editor's flip warning (CLDMV/digby#64 §10.6): the zone's stored rrsets with the draft applied, visibility derived before and after — `{ before: { effective, reason }, after: { effective, reason } }`; the draft is matched by `id` when it carries one, else by its derived key, so a draft that omits `source` for a sourced row is APPENDED, not replaced; nothing compiled to a snapshot, nothing written; null only when a well-formed zone is not stored |
+| `off.preview({ zone })` | what the editor says before it switches a zone off (CLDMV/digby#66) — `{ zone, warnings: [{ code: "ZONE_SWITCHED_OFF", reason, above, seconds, message }] }`; nothing written; null when the zone is not stored (see "Switching a zone off" below) |
 | `compile(zone, rrsets, previous, options)` | compile into the frozen per-variant snapshot — a primary or transferred secondary into the authoritative per-variant snapshot, a forward/stub zone into its forwarding shape (`{ kind, forward: { to } | stub: { primaries }, views, visibility }` — `views` the string `"*"` when the stored list is `["*"]`, otherwise the names array, `[]` staying `[]` (the M6 amendment); no serial), an untransferred secondary refused `NOT_TRANSFERRED` |
 | `export.zone(zone, rrsets)` / `export.snapshot(snapshot)` | render a master file / a snapshot |
 
@@ -149,6 +150,28 @@ Forward and stub zones derive `auto` from where they send queries (`forward.to` 
 **The `privateRanges` setting** (type `json`, default `[]`, `access: "readable"`): the app pins the one table — the digby app's `private-ranges.json` — as this setting's default with `userControllable: false`, and zones reads it at the start of every compile pass and every check through the captured own-settings read (the jobs are not wrapped in `lockCaller`, so `self.host.settings.get` must not be used there); `recompile` runs in the tick's job and reads the table the same way. A change to the setting marks every zone dirty on the compile tick (`markAll`), so a new table re-derives visibility and the stripped copies without a record write. An entry that does not parse is skipped with `BAD_PRIVATE_RANGE`; an empty table is `NO_PRIVATE_RANGES` — no address counts as private, and the matcher compares wire-encoded bytes (the wire codec's own A/AAAA presentation parse, `src/lib/private.mjs`).
 
 The serial and the content fingerprint cover `variants` only: the stripped copies and a `privateRanges` change alter what non-LAN clients receive **without a serial bump** — the stripped copy is a per-client presentation of unchanged zone content, and slice 1 has no transfers (the transfer extension's design must revisit this before it serves a zone to a non-LAN peer).
+
+## Switching a zone off (CLDMV/digby#13, digby#66)
+
+A switched-off zone is answered as if it weren't there, so names that only exist at home may then be asked on the internet. Whoever switches it off is told so first: `off.preview` gives the warning, and `check` carries the same one, last in `warnings`, while the zone is off. It is worked out from what is stored; no DNS question is asked, which would send the name.
+
+`above` is the closest enabled stored zone above. It is given for `HOSTED`, `DELEGATED` and `FORWARD`, else null. The first line that fits counts:
+
+| reason | when |
+|---|---|
+| `ROOT` | the zone is `.` |
+| `HOSTED` | `above` is a primary or secondary zone with no NS records at a name at, below or between (never at its own name), in any view |
+| `LOCAL` | the zone is at or below `arpa.` |
+| `DELEGATED` | `above` is a primary or secondary zone with such NS records; when they are only below the zone's name, the message adds that all other names are answered from `above` |
+| `FORWARD` | `above` is a forward or stub zone |
+| `PRIVATE` | the zone's visibility is private, or the compiler refuses its content so that nobody can say |
+| `PUBLIC` | everything else |
+
+`seconds` is the longest time a device may keep what it has: the highest of `defaultTtl` (3600 without one) and the records' TTLs, null for a forward or stub zone.
+
+**Condition:** the zones page must show this message before it switches a zone off, and no other page or button may offer the switch until it does (CLDMV/digby#66). A save that does not come from the page (an import, a script) shows no warning.
+
+Known limits: a zone under `.local` or `.test` gets `PRIVATE` or `PUBLIC`, although the server keeps those names inside (the list of such names is the server's). If `above` doesn't compile, or its view list leaves out the client, its names get a server failure or a refusal. A client without recursion gets a refusal. A zone whose records a content rule refuses still gets its warning, but the save that switches it off is refused until they are removed.
 
 ## View resolution (CLDMV/digby#15 §11.3–§11.6)
 

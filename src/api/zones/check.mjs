@@ -15,7 +15,8 @@
 
 /**
  * Slothlet leaf — exposed at `self.zones.check(name)`: check one stored zone — every compiler refusal reported per
- * owner group, the four warnings beside them (`src/lib/check.mjs` is the lib; the rules are the compiler's). A zone
+ * owner group, the four warnings beside them (`src/lib/check.mjs` is the lib; the rules are the compiler's). A
+ * switched-off zone also carries the warning `zones.off.preview` gives, last (`src/lib/off.mjs`). A zone
  * that is not stored answers `null` (a getter, not a command). Not published: the host's surface, like the record
  * leaves (digby#14).
  */
@@ -23,6 +24,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey } from "../../lib/compiler.mjs";
 import { checkZone } from "../../lib/check.mjs";
+import { offWarningOf } from "../../lib/off.mjs";
 import { rrsetValueOf, zoneValueOf } from "../../lib/records.mjs";
 
 /**
@@ -38,5 +40,11 @@ export default async function check(name) {
 	// The raw `privateRanges` setting — the leaf runs as this extension (an identity-scoped read), the table the
 	// check's warnings and the visibility report derive from.
 	const privateRanges = await self.host.settings.get("privateRanges");
-	return checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)), { privateRanges });
+	const result = checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)), { privateRanges });
+	if (zone.disabled !== true) return result;
+	const warning = await offWarningOf(zone, rows, privateRanges, {
+		zones: () => self.host.records.query("zone"),
+		rrsetsOf: (of) => self.host.records.find("rrset", { zone: of })
+	});
+	return { ...result, warnings: [...result.warnings, warning] };
 }

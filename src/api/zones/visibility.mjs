@@ -24,7 +24,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { foldKey, visibilityOf } from "../../lib/compiler.mjs";
-import { rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
+import { requireZoneName, rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
 
 /**
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
@@ -37,9 +37,7 @@ import { rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
  */
 export default async function visibility(what) {
 	const { zone, change } = what ?? {};
-	if (typeof zone !== "string" || zone.length === 0) {
-		throw answer("invalid-request", `zone is the zone's name, got ${JSON.stringify(zone)}`, { field: "zone" });
-	}
+	requireZoneName(zone);
 	if (!change || (change.op !== "set" && change.op !== "delete") || !change.rrset || typeof change.rrset !== "object") {
 		throw answer("invalid-request", `change is { op: "set" | "delete", rrset }, got ${JSON.stringify(change)}`, { field: "change" });
 	}

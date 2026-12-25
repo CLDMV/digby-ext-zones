@@ -457,7 +457,7 @@ function stripHints(record, table) {
 }
 
 /** @param {object} zone @returns {number} */
-function ttlOf(zone) {
+export function ttlOf(zone) {
 	return zone.defaultTtl ?? DEFAULT_TTL;
 }
 
@@ -787,7 +787,7 @@ function parseOwner(name, ctx) {
 }
 
 /** @param {unknown} ttl @returns {boolean} */
-function isTtl(ttl) {
+export function isTtl(ttl) {
 	return ttl === undefined || ttl === null || (typeof ttl === "number" && Number.isInteger(ttl) && ttl >= 0);
 }
 
