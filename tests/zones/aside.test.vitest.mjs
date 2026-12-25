@@ -608,7 +608,7 @@ describe("the list and the mark", () => {
 		expect(safeText(10n)).toBe("");
 		expect(safeText("a\u202eb\n")).toBe("a\\u{202e}b\\u{a}");
 		expect(safeText("\\u{41}")).toBe("\\\\u{41}");
-		expect(safeText("é".repeat(5000), 300)).toBe(`${"\\u{e9}".repeat(300)}\\u{2026} (cut)`);
+		expect(safeText("é".repeat(5000), 300)).toBe(`${"\\u{e9}".repeat(300)}... (cut)`);
 	});
 
 	it("row 48: a name with a line break writes no record into the export", () => {

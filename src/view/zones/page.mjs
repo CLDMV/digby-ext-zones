@@ -34,7 +34,7 @@ const REASONS = new Set([
 	"CNAME_MULTIPLE"
 ]);
 
-/** The most zones the line about unchecked zones names. */
+/** The most zones a line names. */
 const NAMED = 3;
 
 /** Is something not answered because of this record now? */
@@ -52,28 +52,30 @@ export function headline(state, { stale, offline }) {
 	if (!state.ready) return state.failing ? { key: "notready.failing", tone: "warn" } : { key: "notready.checking", tone: "neutral" };
 	if (state.rows.length === 0) {
 		// "No record is set aside" is only said when nothing leaves room for one.
-		const sure = state.unchecked.length === 0 && !state.failing && !(stale && offline);
+		const sure = state.unchecked.length === 0 && !state.failing && !stale && !offline;
 		return { key: sure ? "none.sure" : "none.known", tone: "neutral" };
 	}
 	const count = state.rows.filter(hasEffect).length;
 	if (count > 0) return { key: "some.broken", params: { count }, tone: "warn" };
+	// A zone held for devices outside: something is missing, though no name is closed.
+	if (state.held.length > 0) return { key: "some.held", params: { count: state.rows.length }, tone: "warn" };
 	return { key: "some.quiet", params: { count: state.rows.length }, tone: "neutral" };
 }
 
-/** The line that names the zones the last pass couldn't check. */
-function uncheckedLine(names, t) {
+/** A line that names zones. */
+function zonesLine(key, names, t) {
 	// A zone's name ends in a dot, which in a sentence reads as its end.
 	let named = names
 		.slice(0, NAMED)
 		.map((name) => (name.length > 1 ? name.replace(/\.$/, "") : name))
 		.join(", ");
-	if (names.length > NAMED) named = t("unchecked.rest", { names: named, rest: names.length - NAMED });
-	return { key: "unchecked.zones", params: { count: names.length, names: named }, tone: "warn" };
+	if (names.length > NAMED) named = t("rest", { names: named, rest: names.length - NAMED });
+	return { key, params: { count: names.length, names: named }, tone: "warn" };
 }
 
 /**
  * The lines under the text on top; `null` where there is nothing to say.
- * @returns {{ stale: object|null, failing: object|null, unchecked: object|null }}
+ * @returns {{ stale: object|null, held: object|null, failing: object|null, unchecked: object|null }}
  */
 export function also(state, { stale, offline }, t) {
 	const ready = Boolean(state?.ready);
@@ -82,8 +84,9 @@ export function also(state, { stale, offline }, t) {
 	else if (ready && stale) old = { key: "stale.online", tone: "neutral" };
 	return {
 		stale: old,
+		held: ready && state.held.length > 0 ? zonesLine("held", state.held, t) : null,
 		failing: ready && state.failing ? { key: "failing", tone: "warn" } : null,
-		unchecked: ready && state.unchecked.length > 0 ? uncheckedLine(state.unchecked, t) : null
+		unchecked: ready && state.unchecked.length > 0 ? zonesLine("unchecked", state.unchecked, t) : null
 	};
 }
 
@@ -97,8 +100,10 @@ function reason(row, t) {
 /** What happens to the name, as far as the record's row says. */
 function notes(row, t) {
 	const said = [];
-	// A record whose name can't be used, and a stored SOA (the zone's own stands beside it), take no other's place.
-	if (row.where.length === 0) said.push(t(row.code === "BAD_OWNER" || row.type === "SOA" ? "note.nothing" : "note.instead"));
+	// A record whose name can't be used, and a stored SOA (the zone's own stands beside it), take no other's place. In a
+	// zone held for devices outside such a record may be the reason, so "nothing else" isn't said there.
+	const alone = row.code === "BAD_OWNER" || row.type === "SOA";
+	if (row.where.length === 0 && !(alone && row.held)) said.push(t(alone ? "note.nothing" : "note.instead"));
 	if (row.disabled) said.push(t("note.off"));
 	if (hasEffect(row) && row.type === "CNAME") said.push(t("note.cname"));
 	if (hasEffect(row) && row.type === "NS" && !row.apex) said.push(t("note.ns"));

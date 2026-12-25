@@ -30,18 +30,18 @@
 			},
 			some: {
 				broken: "{count, plural, one {Digby has set 1 record aside because something in it is wrong. Devices that ask for it get an error until it is repaired.} other {Digby has set # records aside because something in them is wrong. Devices that ask for them get an error until they are repaired.}}",
-				quiet: "{count, plural, one {Digby has set 1 record aside. Nothing is missing because of it right now.} other {Digby has set # records aside. Nothing is missing because of them right now.}}"
+				quiet: "{count, plural, one {Digby has set 1 record aside. Nothing is missing because of it right now.} other {Digby has set # records aside. Nothing is missing because of them right now.}}",
+				held: "{count, plural, one {Digby has set 1 record aside because something in it is wrong.} other {Digby has set # records aside because something in them is wrong.}}"
 			},
 			stale: {
 				offline: "No connection to Digby. This is the last known list.",
 				online: "This list may be out of date. Checking for changes…"
 			},
 			failing: "Digby couldn't check the zones the last time. It keeps trying. The log says why.",
-			unchecked: {
-				zones: "{count, plural, one {This zone couldn't be checked, so the list may be incomplete: {names}.} other {# zones couldn't be checked, so the list may be incomplete: {names}.}}",
-				rest: "{names} and {rest} more"
-			},
-			later: "Editing zones on this page comes later.",
+			held: "{count, plural, one {Devices outside your network get an error for every name in {names}, because Digby can't use an address in a record it has set aside there. Devices inside your network are not affected by this. Repair or delete that record.} other {Devices outside your network get an error for every name in these # zones: {names}. In each of them Digby can't use an address in a record it has set aside. Devices inside your network are not affected by this. Repair or delete those records.}}",
+			unchecked: "{count, plural, one {This zone couldn't be checked, so the list may be incomplete: {names}.} other {# zones couldn't be checked, so the list may be incomplete: {names}.}}",
+			rest: "{names} and {rest} more",
+			later: "You can't repair or delete a record on this page yet. That comes later.",
 			field: {
 				name: "Name",
 				type: "Type",

@@ -48,9 +48,12 @@ export const TEXT = {
 		count === 1
 			? "Digby has set 1 record aside. Nothing is missing because of it right now."
 			: `Digby has set ${count} records aside. Nothing is missing because of them right now.`,
+	held: (count) => (count === 1 ? "Digby has set 1 record aside because something in it is wrong." : `Digby has set ${count} records aside because something in them is wrong.`),
+	heldZone: (name) =>
+		`Devices outside your network get an error for every name in ${name}, because Digby can't use an address in a record it has set aside there. Devices inside your network are not affected by this. Repair or delete that record.`,
 	offline: "No connection to Digby. This is the last known list.",
 	unchecked: (name) => `This zone couldn't be checked, so the list may be incomplete: ${name}.`,
-	later: "Editing zones on this page comes later."
+	later: "You can't repair or delete a record on this page yet. That comes later."
 };
 
 export const NOTE = {

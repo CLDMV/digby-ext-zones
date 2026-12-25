@@ -29,6 +29,8 @@ beforeAll(async () => {
 	await rig.zone(zone);
 	await rig.bad(zone);
 	await rig.pass();
+	// Nothing may be on its way to the device any more: an announcement would have the state read again by itself.
+	await rig.announced();
 	await rig.h.quiet();
 }, 300_000);
 afterAll(() => rig?.stop());

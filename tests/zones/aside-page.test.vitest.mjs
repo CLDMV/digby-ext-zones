@@ -24,7 +24,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { compileAll } from "../../src/lib/compile-run.mjs";
 import { createAsideAnnounce } from "../../src/lib/aside-announce.mjs";
-import { asideStatus, clearAside } from "../../src/lib/aside-state.mjs";
+import { asideStatus, clearAside, setFailing, writeAside } from "../../src/lib/aside-state.mjs";
 import { clearSnapshots } from "../../src/lib/state.mjs";
 import { ZoneErrorCode } from "../../src/lib/errors.mjs";
 import { changedJob } from "../../src/api/zones/zones.mjs";
@@ -36,8 +36,8 @@ const texts = () => new Function(`return (${read("i18n/en-us.jsonv")}\n)`)().zon
 /** The translator the page gets, without the plural rules: the key's text, or `undefined` when there is none. */
 const lookup = (key) => key.split(".").reduce((at, part) => at?.[part], texts());
 
-const row = (over) => ({ id: "r1", zone: "example.com.", disabled: false, owner: "www.example.com.", type: "A", view: null, source: "manual", code: "BAD_TTL", field: null, message: "m", where: ["all"], apex: false, ...over });
-const state = (over) => ({ id: "aside", ready: true, failing: false, unchecked: [], rows: [], ...over });
+const row = (over) => ({ id: "r1", zone: "example.com.", disabled: false, held: false, owner: "www.example.com.", type: "A", view: null, source: "manual", code: "BAD_TTL", field: null, message: "m", where: ["all"], apex: false, ...over });
+const state = (over) => ({ id: "aside", ready: true, failing: false, unchecked: [], held: [], rows: [], ...over });
 const online = { stale: false, offline: false };
 
 describe("the texts", () => {
@@ -63,32 +63,61 @@ describe("the texts", () => {
 			[state({ ready: false, failing: true }), online, "notready.failing"],
 			[state({ ready: false }), online, "notready.checking"],
 			[state(), online, "none.sure"],
-			[state(), { stale: true, offline: false }, "none.sure"],
+			[state(), { stale: true, offline: false }, "none.known"],
+			[state(), { stale: false, offline: true }, "none.known"],
 			[state(), offline, "none.known"],
 			[state({ failing: true }), online, "none.known"],
 			[state({ unchecked: ["example.com."] }), online, "none.known"],
 			[state({ rows: [row()] }), online, "some.broken"],
-			[state({ rows: [row({ where: [] }), row({ disabled: true })] }), online, "some.quiet"]
+			[state({ rows: [row({ where: [] }), row({ disabled: true })] }), online, "some.quiet"],
+			[state({ held: ["example.com."], rows: [row({ where: [], held: true })] }), online, "some.held"],
+			[state({ held: ["example.com."], rows: [row({ held: true })] }), online, "some.broken"]
 		];
-		expect(cases.map(([value, link]) => headline(value, link).key)).toEqual(cases.map(([, , key]) => key));
+		expect(cases.map(([value, link]) => headline(value, link).key), "T1 the text on top").toEqual(cases.map(([, , key]) => key));
 		expect(headline(state({ rows: [row(), row({ where: [] })] }), online).params).toEqual({ count: 1 });
 		expect(headline(state({ rows: [row({ where: [] }), row({ where: [] })] }), online).params).toEqual({ count: 2 });
 	});
 
 	it("row T2: the lines under it, in their order", () => {
 		const keys = (value, link) => Object.values(also(value, link, (key) => key)).map((line) => line?.key ?? null);
-		const trouble = { failing: true, unchecked: ["a.example.com.", "b.example.com.", "c.example.com.", "d.example.com.", "e.example.com."] };
-		expect(keys(state(trouble), { stale: true, offline: true })).toEqual(["stale.offline", "failing", "unchecked.zones"]);
-		expect(keys(state(), { stale: true, offline: false })).toEqual(["stale.online", null, null]);
-		expect(keys(state({ ready: false, ...trouble }), { stale: true, offline: true })).toEqual(["stale.offline", null, null]);
-		expect(keys(state({ ready: false }), { stale: true, offline: false })).toEqual([null, null, null]);
-		expect(keys(null, { stale: false, offline: true })).toEqual([null, null, null]);
+		const trouble = { held: ["h.example.com."], failing: true, unchecked: ["a.example.com.", "b.example.com.", "c.example.com.", "d.example.com.", "e.example.com."] };
+		expect(keys(state(trouble), { stale: true, offline: true })).toEqual(["stale.offline", "held", "failing", "unchecked"]);
+		expect(keys(state(), { stale: true, offline: false })).toEqual(["stale.online", null, null, null]);
+		expect(keys(state({ ready: false, ...trouble }), { stale: true, offline: true })).toEqual(["stale.offline", null, null, null]);
+		expect(keys(state({ ready: false }), { stale: true, offline: false })).toEqual([null, null, null, null]);
+		expect(keys(null, { stale: false, offline: true })).toEqual([null, null, null, null]);
 		const named = also(state(trouble), online, (key, params) => `${params.names} +${params.rest}`).unchecked.params;
 		expect(named).toEqual({ count: 5, names: "a.example.com, b.example.com, c.example.com +2" });
 	});
 
 	it("row N10: the texts are published with the package", () => {
 		expect(JSON.parse(read("package.json")).files, "N10 files").toContain("i18n/");
+	});
+});
+
+describe("the version", () => {
+	it("row V1: it goes up once for each thing the page shows, when only that changes, and not when nothing does", () => {
+		clearAside();
+		const zone = (over) => ({ name: "v1.example.com.", id: "z1", disabled: false, held: false, rows: [{ id: "r1", owner: "t.v1.example.com.", type: 16, view: null, source: "manual", code: "BAD_TTL", field: null, message: "m", where: ["all"] }], ...over });
+		const write = (zones) => writeAside({ zones, gone: { only: new Set(), stored: new Set() }, ready: true, served: true }, () => {});
+		const up = (change) => {
+			const before = asideStatus().version;
+			change();
+			return asideStatus().version - before;
+		};
+		const counted = {
+			ready: up(() => write([])),
+			failing: up(() => setFailing()),
+			"no longer failing": up(() => write([])),
+			rows: up(() => write([zone()])),
+			nothing: up(() => write([zone()])),
+			"switched off": up(() => write([zone({ disabled: true })])),
+			"switched on": up(() => write([zone()])),
+			held: up(() => write([zone({ held: true })])),
+			unchecked: up(() => write([zone({ rows: null })]))
+		};
+		clearAside();
+		expect(counted, "V1 what the version counts").toEqual({ ready: 1, failing: 1, "no longer failing": 1, rows: 1, nothing: 0, "switched off": 1, "switched on": 1, held: 1, unchecked: 1 });
 	});
 });
 

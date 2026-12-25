@@ -24,7 +24,7 @@
 import { foldKey } from "./compiler.mjs";
 import { typeToString } from "./codec.mjs";
 
-/** folded zone name → `{ id, name, checked, disabled, rows }` */
+/** folded zone name → `{ id, name, checked, disabled, held, rows }` */
 const zones = new Map();
 let ready = false;
 let failing = false;
@@ -53,17 +53,20 @@ function writable(value, above = new Set()) {
 
 /**
  * A stored value made safe to show. A string stays, anything else is written as JSON (`""` when JSON can't write it);
- * it is cut at `limit` code points with "… (cut)", and then `\` becomes `\\` and everything outside printable ASCII
- * `\u{…}`. So a value can't turn the text around, start a line, or pass for an escaped one, and no escape is cut in half.
+ * it is cut at `limit` code points, and then `\` becomes `\\` and everything outside printable ASCII `\u{…}`. A value
+ * that was cut ends in "... (cut)". So a value can't turn the text around, start a line, or pass for an escaped one, and
+ * no escape is cut in half.
  * @param {unknown} value
  * @param {number} [limit]
  * @returns {string}
  */
 export function safeText(value, limit = SHOWN) {
-	let text = typeof value === "string" ? value : writable(value) ? (JSON.stringify(value) ?? "") : "";
+	const text = typeof value === "string" ? value : writable(value) ? (JSON.stringify(value) ?? "") : "";
 	const points = Array.from(text);
-	if (points.length > limit) text = `${points.slice(0, limit).join("")}… (cut)`;
-	return text.replaceAll("\\", "\\\\").replace(/[^\x20-\x7e]/gu, (character) => `\\u{${character.codePointAt(0).toString(16)}}`);
+	const cut = points.length > limit;
+	const kept = cut ? points.slice(0, limit).join("") : text;
+	const safe = kept.replaceAll("\\", "\\\\").replace(/[^\x20-\x7e]/gu, (character) => `\\u{${character.codePointAt(0).toString(16)}}`);
+	return cut ? `${safe}... (cut)` : safe;
 }
 
 /**
@@ -87,6 +90,7 @@ function shown() {
 			.filter(([, zone]) => zone.rows.length > 0)
 			.map(([key, zone]) => [
 				key,
+				zone.held,
 				zone.disabled,
 				zone.rows.map((row) => [row.id, row.owner, row.type, row.view, row.source, row.code, row.message, row.where])
 			])
@@ -117,8 +121,9 @@ function line(name, rows) {
 /**
  * Write what one pass found. What is compared (the version, a changed list) is compared here, when it is written.
  * @param {object} record
- * @param {Array<{ name: string, id: string, disabled: boolean, rows: object[]|null }>} record.zones - the zones the pass
- *   had a turn for; `rows` null when it could not check the zone, whose rows from before then stay
+ * @param {Array<{ name: string, id: string, disabled: boolean, held: boolean, rows: object[]|null }>} record.zones - the
+ *   zones the pass had a turn for; `held` when devices outside get an error for the whole zone because of a set-aside
+ *   record; `rows` null when it could not check the zone, whose rows and `held` from before then stay
  * @param {{ only: Set<string>|null, stored: Set<string> }} record.gone - folded names: the zones the pass covered
  *   (null: all) and those still stored; a covered one that isn't stored goes
  * @param {boolean} record.ready - a full pass
@@ -129,13 +134,15 @@ function line(name, rows) {
 export function writeAside(record, log) {
 	const lines = [];
 	counted(() => {
-		for (const { name, id, disabled, rows } of record.zones) {
+		for (const { name, id, disabled, held, rows } of record.zones) {
 			const key = foldKey(name);
 			let kept = zones.get(key);
 			// Another id under the same name is another zone.
-			if (!kept || kept.id !== id) kept = { id, name, checked: false, disabled, rows: [] };
+			if (!kept || kept.id !== id) kept = { id, name, checked: false, disabled, held: false, rows: [] };
 			if (rows && signature(rows) !== signature(kept.rows)) lines.push(line(name, rows));
-			zones.set(key, Object.freeze({ id, name, checked: rows !== null, disabled, rows: rows ?? kept.rows }));
+			// A switched-off zone is held for nobody.
+			const still = rows ? held : kept.held && !disabled;
+			zones.set(key, Object.freeze({ id, name, checked: rows !== null, disabled, held: still, rows: rows ?? kept.rows }));
 		}
 		const { only, stored } = record.gone;
 		for (const key of zones.keys()) if ((!only || only.has(key)) && !stored.has(key)) zones.delete(key);
@@ -175,9 +182,9 @@ export function asideStatus() {
 }
 
 /**
- * All that a page shows, as stored: the flags, the names of the zones that couldn't be checked, and the rows of all
- * zones, each with its `zone` and whether that zone is switched off.
- * @returns {{ ready: boolean, failing: boolean, unchecked: string[], rows: object[] }}
+ * All that a page shows, as stored: the flags, the names of the zones that couldn't be checked and of those held for
+ * devices outside, and the rows of all zones, each with its `zone` and whether that zone is switched off or held.
+ * @returns {{ ready: boolean, failing: boolean, unchecked: string[], held: string[], rows: object[] }}
  */
 export function asideAll() {
 	const list = [...zones].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, zone]) => zone);
@@ -185,7 +192,8 @@ export function asideAll() {
 		ready,
 		failing,
 		unchecked: list.filter((zone) => !zone.checked).map((zone) => zone.name),
-		rows: list.flatMap((zone) => zone.rows.map((row) => ({ ...row, zone: zone.name, disabled: zone.disabled })))
+		held: list.filter((zone) => zone.held).map((zone) => zone.name),
+		rows: list.flatMap((zone) => zone.rows.map((row) => ({ ...row, zone: zone.name, disabled: zone.disabled, held: zone.held })))
 	};
 }
 

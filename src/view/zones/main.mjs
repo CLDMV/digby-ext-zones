@@ -29,7 +29,12 @@ export function render(host, ctx, mount) {
 	const root = document.createElement("div");
 	root.className = "hui-page zones-aside";
 	const top = ui.notice({ tone: "neutral" });
-	const under = { stale: ui.notice({ tone: "neutral" }), failing: ui.notice({ tone: "neutral" }), unchecked: ui.notice({ tone: "neutral" }) };
+	const under = {
+		stale: ui.notice({ tone: "neutral" }),
+		held: ui.notice({ tone: "neutral" }),
+		failing: ui.notice({ tone: "neutral" }),
+		unchecked: ui.notice({ tone: "neutral" })
+	};
 	const list = document.createElement("div");
 	list.className = "zones-aside__list";
 	list.setAttribute("role", "list");
@@ -37,7 +42,7 @@ export function render(host, ctx, mount) {
 	const later = document.createElement("p");
 	later.className = "zones-aside__later";
 	later.textContent = t("later");
-	root.append(ui.pageHeader({ title }), top, under.stale, under.failing, under.unchecked, list, later);
+	root.append(ui.pageHeader({ title }), top, under.stale, under.held, under.failing, under.unchecked, list, later);
 	host.replaceChildren(root);
 
 	/** Notice → the text it was last given: a text is set only when it changes, so it isn't read out again. */
@@ -95,6 +100,7 @@ export function render(host, ctx, mount) {
 		paint();
 	};
 	let fires = 0;
+	/** The page's one read. A later one is rummage's: after a failure, a change or a reconnect it reads a watched state. */
 	const ask = () => {
 		const before = fires;
 		// Settled, not caught: a read that fails leaves the list unknown. An answer the watch has overtaken is dropped.
@@ -110,10 +116,7 @@ export function render(host, ctx, mount) {
 			fires += 1;
 			take(rows);
 		}),
-		net.onChange(() => {
-			paint();
-			if (net.isOnline() && !state) ask();
-		})
+		net.onChange(() => paint())
 	);
 	ask();
 }

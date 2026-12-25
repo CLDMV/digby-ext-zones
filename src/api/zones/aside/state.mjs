@@ -35,6 +35,7 @@ function shownRow(row) {
 		id: text(row.id),
 		zone: text(row.zone),
 		disabled: row.disabled,
+		held: row.held,
 		owner: text(row.owner),
 		type: typeName(row.type, SHOWN),
 		view: row.view === null ? null : text(row.view),
@@ -49,10 +50,11 @@ function shownRow(row) {
 }
 
 /**
- * @returns {Promise<{ id: "aside", ready: boolean, failing: boolean, unchecked: string[], rows: object[] }>} `unchecked`
- *   holds the names of the zones the last pass could not check
+ * @returns {Promise<{ id: "aside", ready: boolean, failing: boolean, unchecked: string[], held: string[], rows: object[] }>}
+ *   `unchecked` holds the names of the zones the last pass could not check, `held` those of the zones that devices
+ *   outside get an error for because of a set-aside record
  */
 export default async function state() {
-	const { ready, failing, unchecked, rows } = asideAll();
-	return { id: "aside", ready, failing, unchecked: unchecked.map(text), rows: rows.map(shownRow) };
+	const { ready, failing, unchecked, held, rows } = asideAll();
+	return { id: "aside", ready, failing, unchecked: unchecked.map(text), held: held.map(text), rows: rows.map(shownRow) };
 }

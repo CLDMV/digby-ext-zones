@@ -73,7 +73,7 @@ describe("what the page shows", () => {
 			],
 			"P1 cards"
 		);
-		await shows(page, notices, [TEXT.broken(2)], "P1 text on top");
+		await shows(page, notices, [TEXT.broken(2), TEXT.heldZone("p1.example.com")], "P1 text on top");
 		expect(page.querySelector('[role="list"]').getAttribute("aria-label"), "P1 the list's label").toBe(page.querySelector("h1").textContent);
 		expect(page.querySelector(".zones-aside__later").textContent).toBe(TEXT.later);
 	}, 120_000);
@@ -133,8 +133,8 @@ describe("what the page shows", () => {
 		await waitFor(() => cards(page).length === 3);
 		const sources = cards(page).map((card) => (card.fields["Added by"] ?? "").replace(". Repair it there, or it comes back.", ""));
 		expect(sources.slice(0, 2), "P8 escaped and told apart").toEqual(["a\\u{202e}b", "a\\\\u{202e}b"]);
-		// The cut mark is a stored-text function's own, and is escaped with the rest.
-		expect(sources[2], "P8 cut between two escapes").toBe(`x${"\\u{202e}".repeat(1999)}\\u{2026} (cut)`);
+		// The cut mark is Digby's own and stays readable.
+		expect(sources[2], "P8 cut between two escapes").toBe(`x${"\\u{202e}".repeat(1999)}... (cut)`);
 	}, 120_000);
 
 	it("row P9: an administrator sees the cards and no button", async () => {
@@ -254,7 +254,7 @@ describe("what the page shows", () => {
 	it("row N9: the manifest declares the live state, and what reads it is a registered command", async () => {
 		expect(manifest.state, "N9 the manifest's state").toEqual({ "zone-aside": { scope: "org", read: COMMAND } });
 		const answer = await rig.h.t.as(ADMIN).invoke(manifest.state["zone-aside"].read);
-		expect(answer, "N9 the command answers the state").toEqual({ id: "aside", ready: true, failing: false, unchecked: [], rows: [] });
+		expect(answer, "N9 the command answers the state").toEqual({ id: "aside", ready: true, failing: false, unchecked: [], held: [], rows: [] });
 	}, 120_000);
 
 	it("row N3: the connection is lost with cards on the page: they stay, a line says so until it is back", async () => {
@@ -284,6 +284,16 @@ describe("what the page shows", () => {
 			"N15 notes"
 		);
 		await shows(page, notices, [TEXT.quiet(2)], "N15 neither is counted");
+	}, 120_000);
+
+	it("row P16: a public address outside the zone holds the zone for devices outside: the page says so, not that nothing is missing", async () => {
+		const zone = "p16.example.com.";
+		await rig.zone(zone);
+		await rig.bad(zone, `o.${zone}`, { name: "host.example.net.", type: A, records: ["203.0.113.9"] });
+		await rig.pass();
+		const page = await rig.open();
+		await shows(page, notices, [TEXT.held(1), TEXT.heldZone("p16.example.com")], "P16 text on top");
+		expect(cards(page).map((card) => [card.fields.Name, card.fields.Note ?? ""]), "P16 the card doesn't say that nothing else is affected").toEqual([["host.example.net.", ""]]);
 	}, 120_000);
 
 	it("row Q1: the announcement names the state and no scope, nothing else", async () => {

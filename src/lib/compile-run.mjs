@@ -345,6 +345,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		let entry = null;
 		// The zone's set-aside rows, once its compile is saved; null while it could not be checked.
 		let checked = null;
+		// Do devices outside get an error for the whole zone because of one of them?
+		let heldOutside = false;
 		const situation = {
 			zone,
 			value,
@@ -415,6 +417,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				// land must not leave a snapshot ahead of the record.
 				if (mayWrite()) snapshots.set(zone.name, snap, compiledUnder(zone, value, ranges));
 				checked = snap.aside ?? [];
+				heldOutside = snap.held === "outside";
 				// A zone that compiled has neither mark, and nothing is older than it (section 4.6).
 				if (live()) {
 					marks.setFailed(zone.name, null);
@@ -476,7 +479,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 			}
 		}
 		// A conflict restart is no turn: the repeated pass says what the zone's state is.
-		if (record && entry?.conflict !== true) record.zones.push({ name: zone.name, id: zone.id, disabled: value.disabled === true, rows: checked });
+		if (record && entry?.conflict !== true) record.zones.push({ name: zone.name, id: zone.id, disabled: value.disabled === true, held: heldOutside, rows: checked });
 	}
 	// A zone that is no longer stored (its record was tombstoned) loses its snapshot, and its orphaned rrsets are
 	// TOMBSTONED as this package's own server write (the r3 review's S-new-3): a zone remove does not cascade at the
