@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview Where the joined zones branches meet: the zone save, the switched-off warning and the import pre-check read
- * damaged rows (CLDMV/digby#120) as every other reader does.
+ * damaged rows (CLDMV/digby#120) as every other reader does, and a write is judged beside them as the next pass will (CLDMV/digby#77).
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -103,5 +103,62 @@ describe("the joined zones branches", () => {
 		};
 		expect(await codes(whole), "J4 the file has it").toEqual(["SET_ASIDE"]);
 		expect(await codes(without), "J4 the file lacks it").toEqual(["REMOVES_SET_ASIDE"]);
+	}, 120_000);
+
+	/** What a call says: "accepted", or the code it is refused with. */
+	const said = (call) =>
+		call.then(
+			() => "accepted",
+			(err) => err?.code ?? String(err)
+		);
+	const draft = (op, rrset) => said(h.t.api.zones.visibility({ zone: GOOD, change: { op, rrset: { zone: GOOD, ...rrset } } }));
+
+	it("row J6: a record that a damaged one would keep from being served is refused, and the damaged one can be repaired", async () => {
+		await zone(GOOD);
+		const ns = await save(GOOD, "sub", { type: 2, records: [{ target: "ns1.example.net." }] });
+		const text = await save(GOOD, "u1");
+		await h.barrier();
+		rewrite("rrset", ns, { zone: 5 });
+		// Its key is damaged too, so a save of the same name and type doesn't find it and makes a second record.
+		rewrite("rrset", text, { zone: 5, key: "x" });
+		await h.barrier();
+		expect(await said(save(GOOD, "u1")), "J6 same name and type").toBe("BAD_ZONE");
+		expect(await said(save(GOOD, "sub")), "J6 beside the NS").toBe("BAD_ZONE");
+		expect(await draft("set", { name: CHILD, type: 16, records: ['"text"'] }), "J6 the draft").toBe("BAD_ZONE");
+		expect(await said(h.set({ id: text, zone: GOOD, name: `u1.${GOOD}`, type: 16, records: ['"text"'] })), "J6 the repair").toBe("accepted");
+		await h.barrier();
+		expect((await h.t.api.zones.aside.list({ zone: GOOD })).map((row) => row.id), "J6 only the NS is left").toEqual([ns]);
+	}, 120_000);
+
+	it("row J7: a damaged CNAME stops neither another type at its name nor its own removal", async () => {
+		await zone(GOOD);
+		// A CNAME with two targets from another extension, under a good one that hides it.
+		const under = await save(GOOD, "c");
+		const { owner } = stored("rrset", under);
+		rewrite("rrset", under, { type: 5, source: "machines", records: ["one.example.net.", "two.example.net."], key: `${owner}|5|null|machines` });
+		const alias = await save(GOOD, "c", { type: 5, records: ["other.example.net."] });
+		const alone = await save(GOOD, "d", { type: 5, records: ["other.example.net."] });
+		await h.barrier();
+		rewrite("rrset", alias, { zone: 5 });
+		rewrite("rrset", alone, { zone: 5 });
+		await h.barrier();
+		expect(await said(save(GOOD, "d")), "J7 another type").toBe("accepted");
+		const repair = h.set({ id: alone, zone: GOOD, name: `d.${GOOD}`, type: 5, records: ["other.example.net."] });
+		expect(await said(repair), "J7 the repair is judged like any save").toBe("CNAME_COEXISTENCE");
+		expect(await draft("delete", { id: alias, name: `c.${GOOD}`, type: 5 }), "J7 the draft").toBe("accepted");
+		expect(await said(h.t.actions.act("zones.record.remove", [{ id: alias, type: "rrset" }], ADMIN)), "J7 the removal").toBe("accepted");
+	}, 120_000);
+
+	it("row J8: a view removal doesn't move a record to where a damaged one keeps it from being served", async () => {
+		await zone(GOOD);
+		const moved = await save(GOOD, "sub", { type: 1, records: ["203.0.113.9"], view: "office" });
+		const ns = await save(GOOD, "sub", { type: 2, records: [{ target: "ns1.example.net." }] });
+		await h.barrier();
+		rewrite("rrset", ns, { zone: 5 });
+		const input = { view: "office", resolutions: { [GOOD]: { replace: "guest" } } };
+		const plan = await h.t.api.zones.view.resolve({ ...input, dryRun: true });
+		expect(plan.zones.find((entry) => entry.zone === GOOD).refusals.map((refusal) => refusal.code), "J8 the dry run").toEqual(["BAD_ZONE"]);
+		expect(await said(h.t.actions.act("zones.view.resolve", [input], ADMIN)), "J8 the real run").toBe("BAD_ZONE");
+		expect(stored("rrset", moved).view, "J8 it stays").toBe("office");
 	}, 120_000);
 });

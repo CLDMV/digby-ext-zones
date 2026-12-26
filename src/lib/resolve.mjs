@@ -136,10 +136,11 @@ export function listAfter(list, view, action, to) {
  * throws on the real run — in RS TABLE order across all zones (RS-1's missing first, then RS-2/RS-3's
  * BAD_RESOLUTION, then RS-5, then RS-6's previews). RS-2's malformed entries become the zone's refusals with
  * `action: null`; the RS-5 cap and a malformed choice are PLAN refusals (no zone slot carries them).
- * @param {{ view: string, resolutions: object, conflicts: object[], zones: object[], rrsets: object[] }} input
+ * @param {{ view: string, resolutions: object, conflicts: object[], zones: object[], rrsets: object[], unread?: Map<string, unknown> }} input -
+ *   `unread` are the damaged ones among the rrsets, by `id`
  * @returns {{ zones: object[], missing: string[], skipped: string[], ignored: object[], refusals: object[] }}
  */
-export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrsets }) {
+export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrsets, unread }) {
 	const zoneRows = Array.isArray(zones) ? zones : [];
 	const rrsetRows = Array.isArray(rrsets) ? rrsets : [];
 	if (resolutions === null || typeof resolutions !== "object" || Array.isArray(resolutions)) {
@@ -365,13 +366,14 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			const stored = rrsetRows.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name))).map(valueOf);
 			// A drop only takes away, so it is judged as what stays behind the touched names (CLDMV/digby#77); a replace is
 			// judged as a save, by what it makes worse. It writes the rows it moves and the ones a choice changes.
-			if (action === "drop") previewRemaining(zoneValue, stored, post, previewRefusal);
+			if (action === "drop") previewRemaining(zoneValue, stored, post, previewRefusal, unread);
 			else {
 				const changed = new Set(moving.map((row) => row.id));
 				for (const { choice, existingRow } of applied.values()) if (choice !== "keep") changed.add(existingRow.id);
 				const written = post.filter((row) => changed.has(row.id));
-				// Nothing here is newly typed: every value is a stored one, and each is tried.
-				judge(zoneValue, stored, post, { written, was: zoneValueOf(zoneRow), parse: () => true, lookOf: previewAside });
+				// Nothing here is newly typed: every value is a stored one, and each is tried. No write here names a record's zone,
+				// so a damaged record stays set aside where it is moved to.
+				judge(zoneValue, stored, post, { written, was: zoneValueOf(zoneRow), parse: () => true, unread, lookOf: previewAside });
 			}
 		// catch-exempt: the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates
 		} catch (err) {

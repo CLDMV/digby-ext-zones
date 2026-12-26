@@ -224,18 +224,19 @@ export function previewZone(zoneValue, rrsets, options) {
  * @param {object} zoneValue - the zone value (see {@link zoneValueOf})
  * @param {object[]} before - the name's rows with the leaving records in place
  * @param {object[]} after - the name's rows without them
- * @param {(zoneValue: object, rrsets: object[]) => import("./errors.mjs").ZoneError|null} [refusalOf] - `previewRefusal` of
+ * @param {(zoneValue: object, rrsets: object[], unread?: Map<string, unknown>) => import("./errors.mjs").ZoneError|null} [refusalOf] - `previewRefusal` of
  *   `check.mjs`, handed in by the caller because that module imports this one; absent, what stays is checked in full
+ * @param {Map<string, unknown>} [unread] - the damaged ones among the rows, by `id` (see {@link findings})
  * @throws {import("./errors.mjs").ZoneError}
  */
-export function previewRemaining(zoneValue, before, after, refusalOf) {
+export function previewRemaining(zoneValue, before, after, refusalOf, unread) {
 	if (typeof refusalOf !== "function") {
 		previewZone(zoneValue, after);
 		return;
 	}
 	validateZone(zoneValue);
-	const refusal = refusalOf(zoneValue, after);
-	if (refusal !== null && refusalOf(zoneValue, before) === null) throw refusal;
+	const refusal = refusalOf(zoneValue, after, unread);
+	if (refusal !== null && refusalOf(zoneValue, before, unread) === null) throw refusal;
 }
 
 /** The zone faults the rows make: a zone that has one may still be saved while it keeps the same one (digby#77). */
@@ -261,16 +262,20 @@ const lookDirectly = (zoneValue, rrsets, options) => ({ ok: true, value: preview
  * @param {object} zoneValue - the zone value after (see {@link zoneValueOf})
  * @param {object[]} before - the rows before
  * @param {object[]} after - the rows after
- * @param {{ written?: object[], was?: object, parse?: (row: object) => boolean, complete?: boolean, keeps?: boolean, unread?: Map<string, unknown>, lookOf?: Function }} [how] -
+ * @param {{ written?: object[], was?: object, parse?: (row: object) => boolean, complete?: boolean, keeps?: boolean, unread?: Map<string, unknown>, repairs?: boolean, lookOf?: Function }} [how] -
  *   `written` are the rows of `after` this write writes; `was` the zone value before; `parse` picks the rows whose
  *   values are tried too; `complete` looks at the zone's completeness after (the import); `keeps` lets a zone save
- *   keep a fault its rows already make; `unread` are the stored rows that are in the zone by their `owner` alone, which the
- *   state before sets aside as the pass does (CLDMV/digby#120); `lookOf` is `previewAside` of `check.mjs`
+ *   keep a fault its rows already make; `unread` are the stored rows that are in the zone by their `owner` alone, by `id`:
+ *   both states set them aside as the pass does (CLDMV/digby#120); `repairs` says that the write names the `zone` of the rows
+ *   it writes, so these aren't damaged afterwards. Without it a damaged row it writes stays set aside, which isn't this write's
+ *   doing and refuses nothing by itself; `lookOf` is `previewAside` of `check.mjs`
  * @returns {{ fault: ZoneError|null, refused: Array<{ row: object, error: ZoneError }>, after: object|null, before: () => object|null }}
  *   `refused` in the order above; `before` compiles the state before on first use, null where it can't be compiled
  */
-export function findings(zoneValue, before, after, { written = [], was = zoneValue, parse, complete = false, keeps = false, unread, lookOf = lookDirectly } = {}) {
-	const post = lookOf(zoneValue, after, { parse, complete });
+export function findings(zoneValue, before, after, { written = [], was = zoneValue, parse, complete = false, keeps = false, unread, repairs = false, lookOf = lookDirectly } = {}) {
+	const still = new Map(unread);
+	if (repairs) for (const row of written) still.delete(row.id);
+	const post = lookOf(zoneValue, after, { parse, complete, unread: still });
 	let pre = null;
 	const earlier = () => (pre ??= lookOf(was, before, { parse, unread }));
 	let fault = post.ok ? post.value.fault : post.refusal;
@@ -287,7 +292,7 @@ export function findings(zoneValue, before, after, { written = [], was = zoneVal
 		if (!refused.has(row)) refused.set(row, error);
 	};
 	const entries = new Map(aside.map((entry) => [entry.row, entry]));
-	for (const row of written) if (entries.has(row)) refuseRow(row, entries.get(row).error);
+	for (const row of written) if (entries.has(row) && !still.has(row.id)) refuseRow(row, entries.get(row).error);
 	for (const row of written) {
 		const closer = closedBy(aside, variants, row);
 		if (closer) refuseRow(row, closer.error);
@@ -354,12 +359,12 @@ export function judge(zoneValue, before, after, how) {
  * @param {object[]} before - the rows of the name before
  * @param {object[]} after - and after
  * @param {object} row - the saved row, as it stands in `after`
- * @param {{ kept?: boolean, lookOf?: Function }} [how]
+ * @param {{ kept?: boolean, unread?: Map<string, unknown>, repairs?: boolean, lookOf?: Function }} [how] - see {@link findings}
  * @returns {ReturnType<typeof findings>}
  * @throws {import("./errors.mjs").ZoneError}
  */
-export function judgeSave(zoneValue, before, after, row, { kept = false, lookOf } = {}) {
-	return judge(zoneValue, before, after, { written: [row], parse: (other) => kept || other !== row, lookOf });
+export function judgeSave(zoneValue, before, after, row, { kept = false, unread, repairs, lookOf } = {}) {
+	return judge(zoneValue, before, after, { written: [row], parse: (other) => kept || other !== row, unread, repairs, lookOf });
 }
 
 /**
@@ -519,13 +524,13 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
  * @param {object} mutation - the record mutation
  * @param {object|null} current - the record as it stands (flattened), null on a create
  * @param {{ caller: object|null, module: string|null }} by - who writes
- * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[], refusalOf?: Function, lookOf?: Function }} [deps] - store
+ * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[], refusalOf?: Function, lookOf?: Function, unread?: Map<string, unknown> }} [deps] - store
  *   accessors; `zoneOf`/`rrsetsOf` turn on their checks (zone existence, the compile preview) and `priorRowsOf` — the
  *   departing owner's rows, the leaf's second keyed read — turns on the rename's departing-group preview (the r4
  *   review's M9; a delete needs no second read, the write's own owner read IS the departing group); without it the
  *   zone read stands in, filtered to the departing owner (the r4 review's nit 1); `refusalOf` is `previewRefusal` of
  *   `check.mjs` and lets a record leave a name that is already refused (see {@link previewRemaining}); `lookOf` is
- *   `previewAside` of the same module, for {@link judge}
+ *   `previewAside` of the same module, for {@link judge}; `unread` are the damaged ones among the rows handed in, by `id`
  * @returns {{ fields: object }|undefined} the normalized fields, or `undefined` for a delete
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -674,10 +679,10 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 			if (!isDelete && !group.some((r) => r === previewRow)) group.push(previewRow);
 			// A delete only takes away, so it is judged as what stays behind (CLDMV/digby#77); every other write by what it
 			// makes worse (see `judgeSave`). A change of view, name or TTL alone keeps the stored values.
-			if (isDelete) previewRemaining(zoneValueOf(zone), owned, group, deps.refusalOf);
+			if (isDelete) previewRemaining(zoneValueOf(zone), owned, group, deps.refusalOf, deps.unread);
 			else {
 				const kept = out.records === undefined && (out.type === undefined || out.type === current?.type);
-				judgeSave(zoneValueOf(zone), owned, group, previewRow, { kept, lookOf: deps.lookOf });
+				judgeSave(zoneValueOf(zone), owned, group, previewRow, { kept, unread: deps.unread, repairs: out.zone !== undefined, lookOf: deps.lookOf });
 			}
 		}
 	}
@@ -696,7 +701,7 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		if (priorKey !== null) {
 			const priorRows = typeof deps.priorRowsOf === "function" ? deps.priorRowsOf(priorKey) : deps.rrsetsOf(merged.zone);
 			const departing = (Array.isArray(priorRows) ? priorRows : []).filter((r) => rowOwnerKey(r) === priorKey);
-			previewRemaining(zoneValueOf(zone), departing, departing.filter((r) => r.id !== current.id), deps.refusalOf);
+			previewRemaining(zoneValueOf(zone), departing, departing.filter((r) => r.id !== current.id), deps.refusalOf, deps.unread);
 		}
 	}
 

@@ -49,11 +49,11 @@ export default async function visibility(what) {
 		const key = foldKey(zone);
 		const zoneRow = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 		if (!zoneRow) return null;
-		const rows = (await recordsOfZone(key, self.host.records)).readable;
+		const { readable: rows, damaged } = await recordsOfZone(key, self.host.records);
 		const privateRanges = await self.host.settings.get("privateRanges");
 		const value = zoneValueOf(zoneRow);
 		const applied = applyDraft(rows, change, key);
-		judgeDraft(value, rows, applied, change, key);
+		judgeDraft(value, rows, applied, change, key, damaged);
 		return { zone: zoneRow.name, before: report(value, rows, privateRanges), after: report(value, applied, privateRanges) };
 	} catch (err) {
 		// The read command's answer boundary: a ZoneError refusal becomes an answer (the draft broke a rule the
@@ -64,17 +64,18 @@ export default async function visibility(what) {
 
 /**
  * The draft, judged as its save: a `set` by the rows of its name, and the name a stored record leaves (a delete, the old
- * name of a rename) by what stays behind there. A name that can't be read has no rows: a draft with one is refused by itself.
+ * name of a rename) by what stays behind there. `unread` are the damaged ones among the rows.
+ * A name that can't be read has no rows: a draft with one is refused by itself.
  */
-function judgeDraft(value, rows, applied, { op, rrset: draft }, zoneKey) {
+function judgeDraft(value, rows, applied, { op, rrset: draft }, zoneKey, unread) {
 	const at = (list, name) => list.filter((row) => row !== draft && name !== null && rowOwnerKey(row) === name);
 	const name = op === "set" ? rowOwnerKey({ zone: zoneKey, name: draft.name }) : null;
-	if (op === "set") judgeSave(value, at(rows, name), [...at(applied, name), draft], draft, { lookOf: previewAside });
+	if (op === "set") judgeSave(value, at(rows, name), [...at(applied, name), draft], draft, { unread, repairs: true, lookOf: previewAside });
 	const kept = new Set(applied);
 	const gone = rows.find((row) => !kept.has(row));
 	const left = gone ? rowOwnerKey(gone) : null;
 	if (left === null || left === name) return;
-	previewRemaining(value, at(rows, left), at(applied, left), previewRefusal);
+	previewRemaining(value, at(rows, left), at(applied, left), previewRefusal, unread);
 }
 
 /** The report the answer carries: the effective value and its reason, not the detail the operator does not need here. */
