@@ -20,8 +20,8 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey, readZoneRows, storedKey } from "../../lib/compiler.mjs";
-import { asideCount } from "../../lib/aside-state.mjs";
+import { foldKey, readRecordRows, readZoneRows } from "../../lib/compiler.mjs";
+import { asideCount, safeText } from "../../lib/aside-state.mjs";
 
 /**
  * @param {string} name - the zone's name
@@ -31,9 +31,12 @@ import { asideCount } from "../../lib/aside-state.mjs";
 export default async function get(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
 	const key = foldKey(name);
-	const zone = readZoneRows(await self.host.records.query("zone")).readable.find((z) => foldKey(z.name) === key) ?? null;
+	const found = readZoneRows(await self.host.records.query("zone"));
+	const zone = found.readable.find((z) => foldKey(z.name) === key) ?? null;
 	if (!zone) return null;
-	const rrsets = (await self.host.records.query("rrset")).filter((r) => storedKey(r.zone) === key);
+	const rrsets = readRecordRows(await self.host.records.query("rrset")).readable.filter((r) => r.zone === key);
 	const aside = asideCount(zone.name, zone.id);
-	return { ...zone, rrsets, ...(aside > 0 ? { aside } : {}) };
+	// A damaged zone stands under its key; `damaged` is the name as it is stored, made safe to show (CLDMV/digby#120).
+	const hurt = found.damaged.get(zone.id);
+	return { ...zone, rrsets, ...(aside > 0 ? { aside } : {}), ...(hurt ? { damaged: safeText(hurt.name) } : {}) };
 }

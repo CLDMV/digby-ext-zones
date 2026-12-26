@@ -38,7 +38,7 @@ function shownRow(row) {
 		held: row.held,
 		// In no zone (CLDMV/digby#120): `zone` is then the stored value that can't be read, and a zone has no owner or type.
 		...(row.lost ? { lost: row.lost } : {}),
-		...(row.state ? { state: row.state, under: row.under === null ? null : text(row.under) } : {}),
+		...(row.state ? { state: row.state, under: row.under === null ? null : text(row.under), differs: row.differs } : {}),
 		owner: row.lost === "zone" ? "" : text(row.owner),
 		type: row.lost === "zone" ? "" : typeName(row.type, SHOWN),
 		view: row.view === null ? null : text(row.view),

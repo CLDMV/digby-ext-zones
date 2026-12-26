@@ -32,7 +32,7 @@ import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 // import { eq } from "@cldmv/rummage/storage";
 // import { someTable } from "../../../sql/schema.mjs";
 import { setWire } from "../../lib/codec.mjs";
-import { foldKey } from "../../lib/compiler.mjs";
+import { foldKey, zoneKeyOfRecord, zoneKeyOfRow } from "../../lib/compiler.mjs";
 import { randomUUID } from "node:crypto";
 import { compileAll, enqueue, isConflict } from "../../lib/compile-run.mjs";
 import { createHolds, setHolds, stopHolds } from "../../lib/holds.mjs";
@@ -330,8 +330,8 @@ export function compileTick({
 					.then((row) => {
 						// An rrset's zone key is its `zone` field; a zone row names itself. A tombstone row carries both
 						// as they were (the removed zone's own frame must still mark its key, for the sweep).
-						const name = frame.type === "rrset" ? row?.zone : row?.name;
-						if (typeof name === "string" && name) dirty.zones.add(foldKey(name));
+						const key = frame.type === "rrset" ? zoneKeyOfRecord(row) : zoneKeyOfRow(row);
+						if (key !== null) dirty.zones.add(key);
 						else dirty.all = true;
 					})
 					// The chain's own rejection is handled HERE, terminally: a row that cannot be read, or a zone key

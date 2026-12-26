@@ -128,7 +128,13 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	for (let i = 0; i < rrsetList.length; i++) {
 		const rr = rrsetList[i];
 		// A row with no name is named by its id there, not its place: the list may not depend on the order of the rows.
-		const refusal = judge(() => validateRrset(zone, zoneLabels, zoneKey, rr, aside ? String(rr?.id ?? "?") : i));
+		const refusal = judge(() => {
+			// A record of this zone only by its `owner` (CLDMV/digby#120): its name is closed like that of any refused record.
+			if (options.unread?.has(rr?.id)) {
+				refuse(ZoneErrorCode.BAD_ZONE, `the zone "${rr.name}" names can't be read: ${JSON.stringify(options.unread.get(rr.id))}`, { zone: zone.name, owner: rr.name, type: rr.type, view: rr.view ?? null, field: "zone" });
+			}
+			validateRrset(zone, zoneLabels, zoneKey, rr, aside ? String(rr?.id ?? "?") : i);
+		});
 		if (refusal) aside.bad.set(rr, refusal);
 		if (refusal && (!rr || typeof rr !== "object" || refusal.code === ZoneErrorCode.BAD_OWNER)) outside.push(rr);
 		else left.push(rr);
@@ -1288,51 +1294,111 @@ export function storedKey(name) {
 }
 
 /**
- * The key a stored zone record stands under: its name, and when that can't be read its `key`, which the record write
- * derived from the name. Null when neither can be read.
+ * WHICH ZONE A STORED ROW IS (CLDMV/digby#120). Nothing else reads a stored zone record's `name` or `key`, or a stored
+ * rrset record's `zone`, to say so: everything goes through {@link readZoneRows}, {@link zoneByKey} and
+ * {@link readRecordRows}.
+ *
+ * A zone record stands under its `key`, which the record write derived from the name, and under the name when there is
+ * no readable key. Null when neither can be read.
  * @param {object} row
  * @returns {string|null}
  */
 export function zoneKeyOfRow(row) {
-	return storedKey(row?.name) ?? storedKey(row?.key);
+	return storedKey(row?.key) ?? storedKey(row?.name);
 }
 
 /**
- * Stored zone records as everything that goes through all of them takes them (CLDMV/digby#120). A record whose name
- * can't be read but whose key can is still that zone: it is in `readable` with the key as its `name`, so it is found,
- * keeps its records and is never compiled from a guess (the pass refuses it). A record with a readable name wins its
- * key over such a one, and among several such ones the lowest `id` does.
+ * Stored zone records as they are to be read. A record whose name can't be read, or says another zone than its key, is
+ * `damaged`: it stands in `readable` with the key as its `name`, so it is found and keeps what is its own, and it is never
+ * compiled. `key` is handed out folded. A record that isn't damaged wins its key over a damaged one, and among damaged
+ * ones the lowest `id` does.
  * @param {object[]} rows
- * @returns {{ readable: object[], damaged: Map<string, object>, spare: object[], unreadable: object[] }} `damaged` holds,
- *   by `id`, the stored records that are in `readable` under their key; `spare` the ones whose key another record has;
- *   `unreadable` the ones with neither a readable name nor key
+ * @returns {{ readable: object[], stored: Map<string, object>, damaged: Map<string, object>, spare: object[], unreadable: object[] }}
+ *   `stored` holds by `id` the record behind each entry of `readable`, which is what a write's `base` is; `damaged` the
+ *   damaged ones among them; `spare` the damaged ones whose key another record has; `unreadable` the ones with no key at all
  */
 export function readZoneRows(rows) {
 	const readable = [];
-	const nameless = [];
+	const stored = new Map();
+	const hurt = [];
 	const unreadable = [];
 	const taken = new Set();
 	for (const row of rows) {
-		const key = storedKey(row?.name);
-		if (key === null) nameless.push(row);
+		const key = zoneKeyOfRow(row);
+		if (key === null) unreadable.push(row);
+		else if (storedKey(row.name) !== key) hurt.push({ row, key });
 		else {
 			taken.add(key);
-			readable.push(row);
+			stored.set(row.id, row);
+			readable.push(row.key === undefined || row.key === key ? row : { ...row, key });
 		}
 	}
 	const damaged = new Map();
 	const spare = [];
-	for (const row of nameless.sort((a, b) => (String(a?.id) < String(b?.id) ? -1 : 1))) {
-		const key = zoneKeyOfRow(row);
-		if (key === null) unreadable.push(row);
-		else if (taken.has(key)) spare.push(row);
+	for (const { row, key } of hurt.sort((a, b) => (String(a.row.id) < String(b.row.id) ? -1 : 1))) {
+		if (taken.has(key)) spare.push(row);
 		else {
 			taken.add(key);
+			stored.set(row.id, row);
 			damaged.set(row.id, row);
-			readable.push({ ...row, name: key });
+			readable.push({ ...row, name: key, key });
 		}
 	}
-	return { readable, damaged, spare, unreadable };
+	return { readable, stored, damaged, spare, unreadable };
+}
+
+/**
+ * The one zone among the records a read by `key` gave.
+ * @param {object[]} rows
+ * @returns {{ zone: object, stored: object, damaged: boolean }|null} `zone` to read, `stored` to write against
+ */
+export function zoneByKey(rows) {
+	const { readable, stored, damaged } = readZoneRows(rows);
+	const zone = readable[0];
+	return zone ? { zone, stored: stored.get(zone.id), damaged: damaged.has(zone.id) } : null;
+}
+
+/** The zone a record's `owner` (`<zone>|<name>`) names, or null. The name may hold a `|`, so it is cut off the end. */
+function zoneKeyOfOwner(row) {
+	const name = storedKey(row?.name);
+	if (name === null || typeof row.owner !== "string" || !row.owner.endsWith(`|${name}`)) return null;
+	return storedKey(row.owner.slice(0, -(name.length + 1)));
+}
+
+/**
+ * The zone a stored rrset record belongs to, or null.
+ * @param {object} row
+ * @returns {string|null}
+ */
+export function zoneKeyOfRecord(row) {
+	return storedKey(row?.zone) ?? zoneKeyOfOwner(row);
+}
+
+/**
+ * Stored rrset records as they are to be read: `zone` is the folded key of the zone each belongs to. A record whose
+ * `zone` can't be read is `damaged` and belongs to the zone its `owner` names.
+ * @param {object[]} rows
+ * @returns {{ readable: object[], stored: Map<string, object>, damaged: Map<string, unknown>, unreadable: object[] }}
+ *   `stored` as in {@link readZoneRows}; `damaged` holds by `id` the `zone` value that can't be read; `unreadable` the
+ *   records that name no zone either way
+ */
+export function readRecordRows(rows) {
+	const readable = [];
+	const stored = new Map();
+	const damaged = new Map();
+	const unreadable = [];
+	for (const row of rows) {
+		const own = storedKey(row?.zone);
+		const key = own ?? zoneKeyOfRecord(row);
+		if (key === null) {
+			unreadable.push(row);
+			continue;
+		}
+		if (own === null) damaged.set(row.id, row.zone);
+		stored.set(row.id, row);
+		readable.push(row.zone === key ? row : { ...row, zone: key });
+	}
+	return { readable, stored, damaged, unreadable };
 }
 
 /**

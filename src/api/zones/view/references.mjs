@@ -25,7 +25,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey, readZoneRows } from "../../../lib/compiler.mjs";
+import { foldKey, readZoneRows, readRecordRows } from "../../../lib/compiler.mjs";
 
 /** Is this stored value a view name the report lists? `null` (view-null rrsets) and the literal `*` (if it ever
  * appears) are not view names. */
@@ -40,7 +40,7 @@ function isViewName(tag) {
  */
 export default async function references() {
 	const { readable: zoneRows } = readZoneRows(await self.host.records.query("zone"));
-	const rrsetRows = await self.host.records.query("rrset");
+	const rrsetRows = readRecordRows(await self.host.records.query("rrset")).readable;
 
 	// The rrset row's `zone` is the folded key; the report answers zone NAMES, of the zones that are stored.
 	const nameOf = new Map();

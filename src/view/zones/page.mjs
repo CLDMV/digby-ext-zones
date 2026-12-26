@@ -26,6 +26,7 @@ const REASONS = new Set([
 	"BAD_TTL",
 	"BAD_RECORD",
 	"BAD_OWNER",
+	"BAD_ZONE",
 	"BAD_WILDCARD",
 	"BAD_VIEW",
 	"BAD_SOURCE",
@@ -127,11 +128,11 @@ function notes(row, t) {
 export function card(row, t) {
 	if (row.lost === "zone")
 		return {
-			title: t("reason.lost.zone"),
+			title: t(row.differs ? "reason.lost.differs" : "reason.lost.zone"),
 			items: [
 				...(row.under ? [{ label: t("field.name"), value: row.under, wide: true }] : []),
 				{ label: t("field.zone"), value: row.zone, wide: true },
-				{ label: t("field.note"), value: t(`note.lost.${row.state}`), wide: true },
+				{ label: t("field.note"), value: t(row.state === "kept" && row.disabled ? "note.lost.off" : `note.lost.${row.state}`), wide: true },
 				{ label: t("field.details"), value: row.message, wide: true }
 			]
 		};

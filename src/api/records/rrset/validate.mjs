@@ -34,7 +34,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { previewRefusal } from "../../../lib/check.mjs";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
-import { foldKey } from "../../../lib/compiler.mjs";
+import { foldKey, zoneByKey, readRecordRows, zoneKeyOfRecord } from "../../../lib/compiler.mjs";
 import { activeHolds } from "../../../lib/holds.mjs";
 import { refuseRemovedViews, viewsAddedByRecord } from "../../../lib/removed-views.mjs";
 import { rrsetOwnerOf, toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
@@ -47,7 +47,7 @@ import { rrsetOwnerOf, toAnswer, validateRrsetWrite } from "../../../lib/records
  */
 export async function validate(mutation, current, by) {
 	// The rrset's zone and owner: the fields' (a create, or what a rename attempt names) or the record's.
-	const zoneName = mutation?.fields?.zone ?? current?.zone;
+	const zoneName = mutation?.fields?.zone ?? (current ? (zoneKeyOfRecord(current) ?? current.zone) : undefined);
 	const ownerName = mutation?.fields?.name ?? current?.name;
 	let zoneOf;
 	let rrsetsOf;
@@ -86,9 +86,10 @@ export async function validate(mutation, current, by) {
 			// failure (the `isNameParseFailure` allowlist) is an unreadable record — no departing read, the lib rules
 			// decide with what they have. A TypeError from a broken wire leaf PROPAGATES: swallowing it here would
 			// skip the departing preview and let the write through unpreviewed.
-			if (current && mutation?.op !== "delete" && typeof current.zone === "string" && typeof current.name === "string") {
+			const currentZone = current ? zoneKeyOfRecord(current) : null;
+			if (current && mutation?.op !== "delete" && currentZone !== null && typeof current.name === "string") {
 				try {
-					const key = rrsetOwnerOf({ zone: current.zone, name: current.name });
+					const key = rrsetOwnerOf({ zone: currentZone, name: current.name });
 					if (key !== ownerKey) priorKey = key;
 				} catch (err) {
 					if (!isNameParseFailure(err)) throw err;
@@ -99,10 +100,10 @@ export async function validate(mutation, current, by) {
 			const reads = [find("zone", { key: zoneKey }), find("rrset", { owner: ownerKey })];
 			if (priorKey !== null) reads.push(find("rrset", { owner: priorKey }));
 			const [zoneRows, ownerRead, priorRead] = await Promise.all(reads);
-			zoneOf = () => zoneRows[0] ?? null;
-			zoneRow = zoneRows[0] ?? null;
-			ownerRows = ownerRead;
-			priorRows = priorRead ?? [];
+			zoneRow = zoneByKey(zoneRows)?.zone ?? null;
+			zoneOf = () => zoneRow;
+			ownerRows = readRecordRows(ownerRead).readable;
+			priorRows = readRecordRows(priorRead ?? []).readable;
 			// The owner read returns the owner's stored rows; the lib's owner-group filter is a no-op over them (and
 			// keeps the preview honest for the unit stores, which hand it the whole zone).
 			rrsetsOf = () => ownerRows;

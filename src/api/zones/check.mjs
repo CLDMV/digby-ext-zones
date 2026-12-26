@@ -21,7 +21,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey } from "../../lib/compiler.mjs";
+import { foldKey, zoneByKey } from "../../lib/compiler.mjs";
 import { checkZone } from "../../lib/check.mjs";
 import { rrsetValueOf, zoneValueOf } from "../../lib/records.mjs";
 
@@ -32,7 +32,7 @@ import { rrsetValueOf, zoneValueOf } from "../../lib/records.mjs";
 export default async function check(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
 	const key = foldKey(name);
-	const zone = (await self.host.records.find("zone", { key }))[0] ?? null;
+	const zone = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 	if (!zone) return null;
 	const rows = await self.host.records.find("rrset", { zone: key });
 	// The raw `privateRanges` setting — the leaf runs as this extension (an identity-scoped read), the table the

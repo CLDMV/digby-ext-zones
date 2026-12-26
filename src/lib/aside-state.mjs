@@ -21,7 +21,7 @@
  * record and writes it here when its saves are (src/lib/compile-run.mjs).
  */
 
-import { foldKey, zoneKeyOfRow } from "./compiler.mjs";
+import { foldKey, zoneKeyOfRow, storedKey } from "./compiler.mjs";
 import { typeToString } from "./codec.mjs";
 import { ZoneErrorCode } from "./errors.mjs";
 
@@ -33,6 +33,8 @@ const zones = new Map();
  * `state`: `kept` (it stands under its key), `spare` (another stored zone has its key) or `out` (no readable key either).
  */
 let lost = { zones: [], records: [] };
+/** Is a record kept that is in its zone by its `owner` alone? */
+let placed = false;
 let ready = false;
 let failing = false;
 let version = 0;
@@ -110,6 +112,11 @@ export function sweepStopped() {
 	return lost.zones.some((entry) => entry.state === "out");
 }
 
+/** As the last pass that read all records found: is one in its zone by its `owner` alone? */
+export function placedRecords() {
+	return placed;
+}
+
 /** Everything that is in no zone, sorted by `id`. */
 function lostEntries() {
 	return [...lost.zones, ...lost.records].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
@@ -124,6 +131,9 @@ function lostEntry(what, row, stored, state = null) {
 		state,
 		// The name a kept zone stands under.
 		under: state === "kept" ? zoneKeyOfRow(row) : null,
+		// A zone's name can be readable and still say another zone than its key.
+		differs: !record && storedKey(stored) !== null,
+		disabled: !record && row.disabled === true,
 		stored,
 		owner: record ? row.name : null,
 		type: record ? row.type : null,
@@ -133,19 +143,21 @@ function lostEntry(what, row, stored, state = null) {
 }
 
 /** An entry in the shape of a set-aside row, without its `zone`. */
-function lostRow({ id, what, state, under, owner, type, view, source }) {
+function lostRow({ id, what, state, under, differs, disabled, owner, type, view, source }) {
 	const zone = what === "zone";
 	return {
 		id,
 		lost: what,
-		...(state === null ? {} : { state, under }),
+		...(state === null ? {} : { state, under, differs }),
+		disabled,
+		held: false,
 		owner,
 		type,
 		view,
 		source,
 		code: ZoneErrorCode.BAD_ZONE,
 		field: zone ? "name" : "zone",
-		message: zone ? "the zone's name can't be read as a name" : "the zone this record names can't be read as a name",
+		message: zone ? (differs ? "the zone's name says another zone than its key" : "the zone's name can't be read as a name") : "the zone this record names can't be read as a name",
 		where: []
 	};
 }
@@ -155,7 +167,8 @@ function lostRow({ id, what, state, under, owner, type, view, source }) {
  * reads them all, so a pass by zone only drops those it has seen in a zone again.
  * @returns {string[]} the lines to log
  */
-function writeLost({ zones: zoneRows, records, seen }) {
+function writeLost({ zones: zoneRows, records, seen, placed: found = 0 }) {
+	if (records !== null) placed = found > 0;
 	const before = new Set(lostEntries().map((entry) => entry.id));
 	const blind = sweepStopped();
 	lost = {
@@ -165,9 +178,10 @@ function writeLost({ zones: zoneRows, records, seen }) {
 	const added = lostEntries().filter((entry) => !before.has(entry.id));
 	const lines = added.slice(0, LOGGED).map((entry) => {
 		const value = `"${safeText(entry.stored)}"`;
+		const wrong = entry.differs ? "says another zone than its key" : "can't be read";
 		if (entry.what === "record") return `record "${safeText(entry.owner)}" ${typeName(entry.type)} is set aside: its zone ${value} can't be read`;
-		if (entry.state === "kept") return `the stored name ${value} of zone "${entry.under}" can't be read: the zone isn't compiled until it is repaired`;
-		if (entry.state === "spare") return `a stored zone is left out: its name ${value} can't be read, and another stored zone has its key`;
+		if (entry.state === "kept") return `the stored name ${value} of zone "${entry.under}" ${wrong}: the zone isn't compiled until it is repaired`;
+		if (entry.state === "spare") return `a stored zone is left out: its name ${value} ${wrong}, and another stored zone has its key`;
 		return `a stored zone is left out: its name ${value} can't be read`;
 	});
 	if (added.length > LOGGED) lines.push(`and ${added.length - LOGGED} more are left out because a name can't be read`);
@@ -252,6 +266,7 @@ export function clearAside() {
 	counted(() => {
 		zones.clear();
 		lost = { zones: [], records: [] };
+		placed = false;
 		ready = false;
 		failing = false;
 	});
@@ -279,7 +294,7 @@ export function asideAll() {
 		held: list.filter((zone) => zone.held).map((zone) => zone.name),
 		rows: [
 			...list.flatMap((zone) => zone.rows.map((row) => ({ ...row, zone: zone.name, disabled: zone.disabled, held: zone.held }))),
-			...lostEntries().map((entry) => ({ ...lostRow(entry), zone: entry.stored, disabled: false, held: false }))
+			...lostEntries().map((entry) => ({ ...lostRow(entry), zone: entry.stored }))
 		]
 	};
 }

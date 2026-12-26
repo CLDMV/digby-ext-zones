@@ -22,7 +22,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey } from "../../../lib/compiler.mjs";
+import { foldKey, zoneByKey } from "../../../lib/compiler.mjs";
 import { exportSnapshot } from "../../../lib/export.mjs";
 import { snapshotOf } from "../../../lib/state.mjs";
 import { ZoneErrorCode, refuse } from "../../../lib/errors.mjs";
@@ -53,7 +53,7 @@ export default async function file(name, options = {}) {
  */
 async function exportFile(name, view) {
 	const key = foldKey(name);
-	const zone = (await self.host.records.find("zone", { key }))[0] ?? null;
+	const zone = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 	if (!zone) return null;
 	if (zone.kind === "forward" || zone.kind === "stub") {
 		refuse(ZoneErrorCode.KIND_HAS_NO_DATA, `a ${zone.kind} zone carries no record content to export — its forwarding shape lives on the zone value`, { zone: zone.name, field: "kind" });

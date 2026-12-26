@@ -28,8 +28,8 @@
 				sure: "No record is set aside.",
 				known: "No record is known to be set aside."
 			},
-			zones: "{count, plural, one {Digby can't read the name of 1 zone, so it isn't served.} other {Digby can't read the names of # zones, so they aren't served.}}",
-			kept: "{count, plural, one {Digby can't read the name of 1 zone. It answers with the last version Digby made of it, or with an error if there is none. Changes to it aren't taken over.} other {Digby can't read the names of # zones. They answer with the last version Digby made of them, or with an error if there is none. Changes to them aren't taken over.}}",
+			zones: "{count, plural, one {Digby can't read the name of 1 zone. After a restart that zone isn't served.} other {Digby can't read the names of # zones. After a restart those zones aren't served.}}",
+			kept: "{count, plural, one {Digby can't use the stored name of 1 zone, so changes to it aren't taken over.} other {Digby can't use the stored names of # zones, so changes to them aren't taken over.}}",
 			spare: "{count, plural, one {Digby can't read the name in 1 extra zone entry. The zone is answered as before, but it can't be saved until the extra entry is deleted.} other {Digby can't read the names in # extra zone entries. The zones are answered as before, but they can't be saved until the extra entries are deleted.}}",
 			some: {
 				broken: "{count, plural, one {Digby has set 1 record aside because something in it is wrong. Devices that ask for it get an error until it is repaired.} other {Digby has set # records aside because something in them is wrong. Devices that ask for them get an error until they are repaired.}}",
@@ -67,9 +67,10 @@
 				ns: "Nothing at or below this name is answered.",
 				lost: {
 					record: "Digby can't tell which zone it belongs to, so no zone serves it.",
-					out: "This zone isn't served. Digby deletes no left-over records until this is fixed.",
+					out: "Digby keeps the last version it made of this zone until it restarts. After that the zone isn't served. Digby deletes no left-over records until this is fixed.",
 					kept: "Digby keeps answering with the last version it made of this zone, or with an error if it has none. Saving the zone again under its name repairs it.",
-					spare: "Another entry for this zone is used instead. The zone can't be saved until this one is deleted."
+					spare: "Another entry for this zone is used instead. The zone can't be saved until this one is deleted.",
+					off: "This zone is switched off. Saving the zone again under its name repairs it."
 				}
 			},
 			reason: {
@@ -83,10 +84,12 @@
 				CNAME_AT_APEX: "The zone's own name can't be an alias (CNAME).",
 				CNAME_COEXISTENCE: "This name is an alias (CNAME) and has other records too. Only one of the two is possible.",
 				CNAME_MULTIPLE: "This name is an alias (CNAME) for more than one name. Only one is possible.",
+				BAD_ZONE: "The zone this record belongs to can't be read in it.",
 				other: "This record breaks a rule: {code}",
 				lost: {
 					record: "The zone this record belongs to can't be read.",
-					zone: "The name of this zone can't be read."
+					zone: "The name of this zone can't be read.",
+					differs: "The stored name of this zone doesn't fit its key."
 				}
 			}
 		}

@@ -38,7 +38,7 @@ import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { UUID } from "@cldmv/rummage/uuid";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
-import { foldKey, zoneKeyOfRow } from "../../../lib/compiler.mjs";
+import { foldKey, zoneKeyOfRow, zoneByKey } from "../../../lib/compiler.mjs";
 import { rrsetKeyOf } from "../../../lib/records.mjs";
 
 /**
@@ -86,7 +86,7 @@ export default async function set(mutation) {
 			if (!isNameParseFailure(err)) throw err;
 			key = null; // an unparseable zone name — the validate leaf refuses it
 		}
-		if (key !== null) current = (await self.host.records.find("zone", { key }))[0] ?? null;
+		if (key !== null) current = zoneByKey(await self.host.records.find("zone", { key }))?.stored ?? null;
 		// A stored zone with neither a readable name nor key is found by its id alone (CLDMV/digby#120), so it can be repaired.
 		if (current === null && typeof mutation.id === "string" && mutation.id) {
 			const row = await self.host.records.get("zone", mutation.id);

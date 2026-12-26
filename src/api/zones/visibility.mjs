@@ -23,7 +23,7 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
-import { foldKey, visibilityOf } from "../../lib/compiler.mjs";
+import { foldKey, visibilityOf, zoneByKey } from "../../lib/compiler.mjs";
 import { rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
 
 /**
@@ -45,7 +45,7 @@ export default async function visibility(what) {
 	}
 	try {
 		const key = foldKey(zone);
-		const zoneRow = (await self.host.records.find("zone", { key }))[0] ?? null;
+		const zoneRow = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 		if (!zoneRow) return null;
 		const rows = await self.host.records.find("rrset", { zone: key });
 		const privateRanges = await self.host.settings.get("privateRanges");

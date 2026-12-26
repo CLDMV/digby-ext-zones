@@ -150,7 +150,7 @@ export async function importZoneFile(text, options = {}, deps) {
 	if (mode === "create") {
 		await write(deps, { recordType: "zone", op: "create", id: UUID.TB().toString(), fields: { name: zoneName, kind: "primary", soa: zoneValue.soa, defaultTtl: zoneValue.defaultTtl } }, { owner: zoneName });
 	} else if (diff.plan.zone === "update") {
-		await write(deps, { recordType: "zone", op: "update", id: current.id, fields: diff.zoneFields, ifRevision: current.rowVersion, base: { ...current } }, { owner: zoneName });
+		await write(deps, { recordType: "zone", op: "update", id: current.id, fields: diff.zoneFields, ifRevision: current.rowVersion, base: { ...(deps.storedOf?.() ?? current) } }, { owner: zoneName });
 	}
 	const items = [
 		...diff.removes.map((row) => ({ op: "delete", id: row.id, owner: row.name, type: row.type })),

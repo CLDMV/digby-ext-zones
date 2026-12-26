@@ -12,7 +12,7 @@
  * refusal and fault propagates and ends the action.
  */
 
-import { readZoneRows } from "../../../lib/compiler.mjs";
+import { readZoneRows, readRecordRows } from "../../../lib/compiler.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { ZoneErrorCode } from "../../../lib/errors.mjs";
@@ -41,8 +41,10 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 	// A failure partway through the writes can only be undone by the action's rollback: outside one transactional
 	// action a real run is refused before it reads anything. `afterCommit` answers false when there is none.
 	if (!dryRun && !self.host.actions.afterCommit(() => {})) throw answer(ZoneErrorCode.NEEDS_TRANSACTION, "a view is removed from its zones only inside one transaction, so a failure leaves nothing half changed — nothing was written");
-	const { readable: zoneRows } = readZoneRows(await self.host.records.query("zone"));
-	const rrsetRows = await self.host.records.query("rrset");
+	const zones = readZoneRows(await self.host.records.query("zone"));
+	const records = readRecordRows(await self.host.records.query("rrset"));
+	const zoneRows = zones.readable;
+	const rrsetRows = records.readable;
 
 	const plan = buildPlan({ view, resolutions, conflicts, zones: zoneRows, rrsets: rrsetRows });
 
@@ -96,7 +98,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 	}
 
 	// Every write also sends the row as this run read it, so a record a backup restore has rewound is still written.
-	const rowOf = new Map([...zoneRows, ...rrsetRows].map((row) => [row.id, { ...row }]));
+	const rowOf = new Map([...zones.stored, ...records.stored].map(([id, row]) => [id, { ...row }]));
 	const withBase = (write) => ({ ...write, base: rowOf.get(write.id) });
 	// The writes (§11.5): per zone in plan order — each choice's head as a SINGLE apply first, then the rrset
 	// batch(es) (the choice tails, then the moves or the tagged deletes), then the zone update. Batches hold at most

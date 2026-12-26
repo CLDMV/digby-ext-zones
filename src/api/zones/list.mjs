@@ -22,15 +22,16 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey, readZoneRows } from "../../lib/compiler.mjs";
-import { asideCount } from "../../lib/aside-state.mjs";
+import { asideCount, safeText } from "../../lib/aside-state.mjs";
 
 export default async function list() {
-	// A zone whose stored name can't be read is listed under its key; with no readable key only `zones.aside` has it (CLDMV/digby#120).
-	const { readable } = readZoneRows(await self.host.records.query("zone"));
+	// A zone whose stored name can't be read is listed under its key, with that name in `damaged`; with no readable key only `zones.aside` has it (CLDMV/digby#120).
+	const { readable, damaged } = readZoneRows(await self.host.records.query("zone"));
 	return readable
 		.sort((a, b) => foldKey(a.name).localeCompare(foldKey(b.name)))
 		.map((row) => {
 			const aside = asideCount(row.name, row.id);
-			return aside > 0 ? { ...row, aside } : row;
+			const hurt = damaged.get(row.id);
+			return aside > 0 || hurt ? { ...row, ...(aside > 0 ? { aside } : {}), ...(hurt ? { damaged: safeText(hurt.name) } : {}) } : row;
 		});
 }

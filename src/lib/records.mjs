@@ -39,7 +39,7 @@
 
 import { TYPE, isNameParseFailure, isWireError, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
-import { compileZone, foldKey, SOURCES, validateZone, storedKey, zoneKeyOfRow } from "./compiler.mjs";
+import { compileZone, foldKey, SOURCES, validateZone, storedKey, zoneKeyOfRow, readZoneRows, readRecordRows, zoneKeyOfRecord } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** This package's module identity (slothlet's caller metadata): the writer the server-written rules admit. */
@@ -235,6 +235,8 @@ export function previewRemaining(zoneValue, before, after, refusalOf) {
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
 export function validateZoneWrite(mutation, current, by, deps = {}) {
+	// The checks read the stored record as {@link readZoneRows} does (CLDMV/digby#120); only what the write names is written.
+	if (current) current = readZoneRows([current]).readable[0] ?? current;
 	if (mutation?.op === "delete") return undefined;
 	const fields = mutation?.fields && typeof mutation.fields === "object" ? mutation.fields : {};
 	const out = {};
@@ -379,6 +381,8 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
 export function validateRrsetWrite(mutation, current, by, deps = {}) {
+	// The checks read the stored record as {@link readRecordRows} does (CLDMV/digby#120); only what the write names is written.
+	if (current) current = readRecordRows([current]).readable[0] ?? current;
 	const isDelete = mutation?.op === "delete";
 	const fields = !isDelete && mutation?.fields && typeof mutation.fields === "object" ? mutation.fields : {};
 	const merged = { ...(stripRow(current)), ...fields };
@@ -465,10 +469,10 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// (after folding) is refused ZONE_IMMUTABLE, the same way a zone is not renamed — the old zone would keep serving
 	// the record, because the change frame names only the NEW zone and the pass would never recompile the old one. To
 	// move a record: delete it and create it in the new zone.
-	if (!isDelete && current && out.zone !== undefined && typeof current.zone === "string") {
+	if (!isDelete && current && out.zone !== undefined) {
 		// Null is an unreadable stored zone: nothing to compare against, the other rules speak. A failure that isn't about
 		// the name propagates, so ZONE_IMMUTABLE is never skipped for one.
-		const storedZone = storedKey(current.zone);
+		const storedZone = zoneKeyOfRecord(current);
 		if (storedZone !== null && out.zone !== storedZone) {
 			refuse(ZoneErrorCode.ZONE_IMMUTABLE, `the rrset "${merged.name}" is not moved between zones — delete it and create it in the new zone`, { zone: merged.zone, owner: merged.name, field: "zone" });
 		}

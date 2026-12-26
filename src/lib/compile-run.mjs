@@ -31,7 +31,7 @@
  * S-new-3) — the record rules refuse a re-create of the zone's name until the sweep has run.
  */
 
-import { compileZone, foldKey, readZoneRows, storedKey } from "./compiler.mjs";
+import { compileZone, foldKey, readZoneRows, storedKey, readRecordRows } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { zoneValueOf } from "./records.mjs";
@@ -49,10 +49,12 @@ import {
 	older,
 	setOlder,
 	heldNow,
-	settleHolds
+	settleHolds,
+	stand,
+	stoodAs
 } from "./state.mjs";
 import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
-import { sweepStopped, writeAside } from "./aside-state.mjs";
+import { placedRecords, sweepStopped, writeAside } from "./aside-state.mjs";
 
 /**
  * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
@@ -117,7 +119,7 @@ export function isConflict(err) {
 const libSnapshots = { get: snapshotOf, set: setSnapshot, names: snapshotNames, forget: dropSnapshot };
 
 /** The lib state's marks, as {@link compileAll}'s `marks` shape: the epoch, the failed and older marks (section 4.6) and the holds (4.7). */
-const libMarks = { epoch, finish, metaOf, failures, setFailed, keepFailed, older, setOlder, heldNow, settle: settleHolds };
+const libMarks = { epoch, finish, metaOf, failures, setFailed, keepFailed, older, setOlder, heldNow, settle: settleHolds, stand, stoodAs };
 
 /**
  * The default sink for the pass's operational lines (an `ok:false` write, orphaned rrsets): the host's console, best
@@ -272,7 +274,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	};
 	// A zone whose stored name can't be read is in the pass under its key and fails its turn; with no readable key it is in
 	// no pass (CLDMV/digby#120).
-	const { readable: zoneRows, damaged, spare, unreadable: unreadZones } = readZoneRows(await query("zone"));
+	const found = readZoneRows(await query("zone"));
+	const { readable: zoneRows, stored: storedZones, damaged, spare, unreadable: unreadZones } = found;
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
 	// The first pass after the last unreadable zone is gone is a full one: the left-overs kept back meanwhile are in zones no
@@ -285,6 +288,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	let rrsetRows;
 	// The records whose zone can't be read, in no zone; null when the pass read by zone and so saw none of them.
 	let zoneless = null;
+	// The records that are in a zone by their `owner` alone, and the stored records behind the ones read.
+	let unread = new Map();
+	let storedRecords = new Map();
 	// The reads after the zone list: a failure in one of them rejects the whole pass, so the stored zones it covers are
 	// marked first (section 4.6), or a zone created since the last push would be in no list.
 	try {
@@ -306,7 +312,8 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		// each dirty zone's rows come from `find("rrset", { zone })` — the stored zone field IS the folded form (the r2
 		// review's S5) — never a full read of the rrset table with a `foldKey` per row, which cost O(total rows) per pass
 		// in zones' own code however few zones were dirty.
-		if (only && typeof find === "function") {
+		// A read by zone misses a record that is in its zone by `owner` alone, so while there is one the pass reads them all.
+		if (only && typeof find === "function" && !(marks !== null && placedRecords())) {
 			const keyed = await Promise.all([...only].map(async (key) => [key, await find("rrset", { zone: key })]));
 			rrsetRows = [];
 			for (const [key, rows] of keyed) {
@@ -315,17 +322,14 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				rrsetRows.push(...list);
 			}
 		} else {
-			rrsetRows = [];
-			zoneless = [];
-			for (const rr of await query("rrset")) {
-				const key = storedKey(rr.zone);
-				if (key === null) {
-					zoneless.push(rr);
-					continue;
-				}
-				rrsetRows.push(rr);
-				let list = byZone.get(key);
-				if (!list) byZone.set(key, (list = []));
+			const records = readRecordRows(await query("rrset"));
+			rrsetRows = records.readable;
+			zoneless = records.unreadable;
+			unread = records.damaged;
+			storedRecords = records.stored;
+			for (const rr of rrsetRows) {
+				let list = byZone.get(rr.zone);
+				if (!list) byZone.set(rr.zone, (list = []));
 				list.push(rr);
 			}
 		}
@@ -334,6 +338,17 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		throw err;
 	}
 	const results = [];
+	if (live()) for (const zone of zoneRows) marks.stand?.(zone.id, foldKey(zone.name));
+	// A damaged record whose name says another zone than its key keeps that zone too: it is stored, and with no version of
+	// it in memory it is answered with an error.
+	if (live()) {
+		for (const row of [...damaged.values(), ...spare]) {
+			const name = storedKey(row.name);
+			if (name !== null && !zoneRows.some((zone) => foldKey(zone.name) === name)) {
+				markUnread({ zoneRows: [{ ...row, name }], only: null, ranges, snapshots, marks, live, now: options.now });
+			}
+		}
+	}
 	for (const zone of zoneRows) {
 		if (only && !only.has(foldKey(zone.name))) continue;
 		const mine = byZone.get(foldKey(zone.name)) ?? [];
@@ -385,7 +400,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				if (damaged.has(zone.id)) {
 					throw new ZoneError(ZoneErrorCode.BAD_ZONE, `the stored name of zone "${zone.name}" can't be read`, { zone: zone.name, field: "name" });
 				}
-				const snap = compileZone(value, mine, previous, { ...options, privateTable, aside: true });
+				const snap = compileZone(value, mine, previous, { ...options, privateTable, aside: true, unread });
 				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
 				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
 				// (the in-memory previous is gone; the persisted stub carries none).
@@ -413,7 +428,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 						// later pass would conflict forever (the r4 review's M1, the reviewer's F6: 720 conflicts an
 						// hour). With the base the write lands; a genuine race still answers conflict and retries with
 						// a FRESH base (the next pass re-reads the row).
-						base: { ...zone }
+						base: { ...(storedZones.get(zone.id) ?? zone) }
 					});
 					const res = await (item ? item(write) : write());
 					// The write must LAND: a refused, held or reviewed serial write is the r2 review's M1 shape — the
@@ -504,7 +519,14 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// records and serve them (the record rules refuse the re-create until this sweep has run, ZONE_HAS_ORPHANS). The
 	// rrsets are named in the log as they go. Under the dirty-zones filter the sweep covers only the zones this pass
 	// was asked for; the full pass (boot, `recompile`) sweeps everything.
-	const stored = new Set(zoneRows.map((z) => foldKey(z.name)));
+	// The keys a damaged record still speaks for beside the zones that are read: the name it says, and the key it last stood
+	// under when it has neither now. Nothing of those is dropped.
+	const spokenFor = (zones) =>
+		[
+			...[...zones.damaged.values(), ...zones.spare].map((row) => storedKey(row.name)),
+			...zones.unreadable.map((row) => marks?.stoodAs?.(row.id) ?? null)
+		].filter((key) => key !== null);
+	const stored = new Set([...zoneRows.map((z) => foldKey(z.name)), ...spokenFor(found)]);
 	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
 	let swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
 	let orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
@@ -529,18 +551,18 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// above does. The store's delete does not refuse on them: it applies, files a review item for a record that moved
 	// on, and answers `tombstoned`. What stops a delete after a change since the read is the write gate of the action
 	// the delete runs in (the scheduler's tick, or the clean-up's own action): it fails with `action-conflict`.
-	const remove = (rr) => apply({ recordType: "rrset", op: "delete", id: rr.id, ifRevision: rr.rowVersion, base: { ...rr } });
+	const remove = (rr) =>
+		apply({ recordType: "rrset", op: "delete", id: rr.id, ifRevision: rr.rowVersion, base: { ...(storedRecords.get(rr.id) ?? rr) } });
 	// THE CLEAN-UP OF A REQUESTED PASS (`item`, CLDMV/digby#85) is one small action: it reads the zones and the records again,
 	// so a zone that was brought back since the first reads keeps its records, and a change that lands before its first delete
 	// restarts it. Only zones that were already up for it are touched. The deletes run one after another, each outcome settled
 	// on its own and classified below, after the action has saved; a conflict is thrown on, so the action starts again.
 	const cleanUp = async () => {
 		const zonesNow = readZoneRows(await query("zone"));
-		const storedNow = new Set(zonesNow.readable.map((z) => foldKey(z.name)));
-		const left = (await query("rrset")).filter((rr) => {
-			const key = storedKey(rr.zone);
-			return zonesNow.unreadable.length === 0 && suspects.has(key) && !storedNow.has(key);
-		});
+		const storedNow = new Set([...zonesNow.readable.map((z) => foldKey(z.name)), ...spokenFor(zonesNow)]);
+		const records = readRecordRows(await query("rrset"));
+		storedRecords = records.stored;
+		const left = records.readable.filter((rr) => zonesNow.unreadable.length === 0 && suspects.has(rr.zone) && !storedNow.has(rr.zone));
 		const sent = new Map();
 		for (const rr of left) {
 			const outcome = (async () => remove(rr))();
@@ -565,7 +587,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				sent = again.value.sent;
 			} else {
 				const zonesNow = readZoneRows(again.value);
-				for (const z of zonesNow.readable) stored.add(foldKey(z.name));
+				for (const key of [...zonesNow.readable.map((z) => foldKey(z.name)), ...spokenFor(zonesNow)]) stored.add(key);
 				orphans = zonesNow.unreadable.length > 0 ? [] : orphans.filter((rr) => !stored.has(foldKey(rr.zone)));
 			}
 			swept = swept.filter((key) => !stored.has(key));
@@ -675,7 +697,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		...spare.map((row) => ({ row, state: "spare" })),
 		...unreadZones.map((row) => ({ row, state: "out" }))
 	];
-	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []) };
+	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []), placed: unread.size };
 	record?.end({ gone: { only, stored }, ready: !only, served: !due && !item, lost });
 	return results;
 }

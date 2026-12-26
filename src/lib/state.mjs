@@ -31,6 +31,8 @@ const snapshots = new Map();
 const metas = new Map();
 /** zone name (folded) → `{ hidden, disabled }`: stored zones that have no usable snapshot (CLDMV/digby#13, section 4.6). */
 const failedMarks = new Map();
+/** A zone record's id → the key it last stood under. */
+const stood = new Map();
 /** zone name (folded) → `{ since, code, message, lan }`: zones that serve an older version than the store holds. */
 const olderMarks = new Map();
 /** The counter the push reads: it goes up with every change to a snapshot or a mark. */
@@ -137,6 +139,7 @@ export function clearSnapshots() {
 	snapshots.clear();
 	metas.clear();
 	failedMarks.clear();
+	stood.clear();
 	olderMarks.clear();
 	holds.clear();
 	// What is known about set-aside records goes with the snapshots it came from.
@@ -160,6 +163,21 @@ export function changes() {
  */
 export function failures() {
 	return new Map(failedMarks);
+}
+
+/**
+ * Keep the key a zone record stands under, for the day neither its name nor its key can be read (CLDMV/digby#120).
+ * @param {string} id
+ * @param {string} key
+ * @returns {void}
+ */
+export function stand(id, key) {
+	stood.set(id, key);
+}
+
+/** The key the zone record `id` last stood under, or null. */
+export function stoodAs(id) {
+	return stood.get(id) ?? null;
 }
 
 /**

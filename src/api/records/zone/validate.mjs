@@ -25,7 +25,7 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
-import { foldKey } from "../../../lib/compiler.mjs";
+import { foldKey, zoneByKey, zoneKeyOfRow } from "../../../lib/compiler.mjs";
 import { activeHolds } from "../../../lib/holds.mjs";
 import { refuseRemovedViews, viewsAddedByZone } from "../../../lib/removed-views.mjs";
 import { toAnswer, validateZoneWrite } from "../../../lib/records.mjs";
@@ -41,7 +41,7 @@ export async function validate(mutation, current, by) {
 	// it) or the record's. The zone's OWN rrsets are read by the zone's folded name (the r2 review's S5 — the read is
 	// the zone's, not the table's); a name that does not parse reads nothing, and the lib rules refuse it with their
 	// own answer.
-	const name = mutation?.fields?.name ?? current?.name;
+	const name = mutation?.fields?.name ?? (current ? (zoneKeyOfRow(current) ?? current.name) : undefined);
 	let zoneOf;
 	let rrsetsOf;
 	if (typeof name === "string" && name.length > 0) {
@@ -63,7 +63,7 @@ export async function validate(mutation, current, by) {
 		}
 		if (key !== null) {
 			const [zoneRows, rows] = await Promise.all([self.host.records.find("zone", { key }), self.host.records.find("rrset", { zone: key })]);
-			zoneOf = () => zoneRows[0] ?? null;
+			zoneOf = () => zoneByKey(zoneRows)?.zone ?? null;
 			rrsetsOf = () => rows;
 		}
 	}

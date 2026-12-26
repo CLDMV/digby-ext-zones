@@ -24,7 +24,7 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
-import { foldKey } from "../../../lib/compiler.mjs";
+import { foldKey, zoneByKey } from "../../../lib/compiler.mjs";
 import { importZoneFile } from "../../../lib/import.mjs";
 import { toIoAnswer } from "../../../lib/records.mjs";
 
@@ -52,9 +52,12 @@ export default async function file(text, options = {}) {
 		// The option is gone (CLDMV/digby#64): a stale caller is refused, not silently ignored.
 		throw answer("invalid-request", "views is gone — every zone exists in every view", { field: "views" });
 	}
+	// The stored record behind the zone the import reads, for the write's `base` (CLDMV/digby#120).
+	let found = null;
 	try {
 		return await importZoneFile(text, opts, {
-			zoneOf: async (name) => (await self.host.records.find("zone", { key: foldKey(name) }))[0] ?? null,
+			zoneOf: async (name) => (found = zoneByKey(await self.host.records.find("zone", { key: foldKey(name) })))?.zone ?? null,
+			storedOf: () => found?.stored ?? null,
 			rrsetsOf: async (name) => self.host.records.find("rrset", { zone: foldKey(name) }),
 			apply: (mutation) => self.host.records.apply(mutation)
 		});
