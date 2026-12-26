@@ -261,17 +261,18 @@ const lookDirectly = (zoneValue, rrsets, options) => ({ ok: true, value: preview
  * @param {object} zoneValue - the zone value after (see {@link zoneValueOf})
  * @param {object[]} before - the rows before
  * @param {object[]} after - the rows after
- * @param {{ written?: object[], was?: object, parse?: (row: object) => boolean, complete?: boolean, keeps?: boolean, lookOf?: Function }} [how] -
+ * @param {{ written?: object[], was?: object, parse?: (row: object) => boolean, complete?: boolean, keeps?: boolean, unread?: Map<string, unknown>, lookOf?: Function }} [how] -
  *   `written` are the rows of `after` this write writes; `was` the zone value before; `parse` picks the rows whose
  *   values are tried too; `complete` looks at the zone's completeness after (the import); `keeps` lets a zone save
- *   keep a fault its rows already make; `lookOf` is `previewAside` of `check.mjs`
+ *   keep a fault its rows already make; `unread` are the stored rows that are in the zone by their `owner` alone, which the
+ *   state before sets aside as the pass does (CLDMV/digby#120); `lookOf` is `previewAside` of `check.mjs`
  * @returns {{ fault: ZoneError|null, refused: Array<{ row: object, error: ZoneError }>, after: object|null, before: () => object|null }}
  *   `refused` in the order above; `before` compiles the state before on first use, null where it can't be compiled
  */
-export function findings(zoneValue, before, after, { written = [], was = zoneValue, parse, complete = false, keeps = false, lookOf = lookDirectly } = {}) {
+export function findings(zoneValue, before, after, { written = [], was = zoneValue, parse, complete = false, keeps = false, unread, lookOf = lookDirectly } = {}) {
 	const post = lookOf(zoneValue, after, { parse, complete });
 	let pre = null;
-	const earlier = () => (pre ??= lookOf(was, before, { parse }));
+	const earlier = () => (pre ??= lookOf(was, before, { parse, unread }));
 	let fault = post.ok ? post.value.fault : post.refusal;
 	if (fault && keeps && ROW_MADE_FAULTS.has(fault.code)) {
 		const stored = earlier();

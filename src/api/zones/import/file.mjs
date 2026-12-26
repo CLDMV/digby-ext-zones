@@ -65,6 +65,7 @@ export default async function file(text, options = {}) {
 				return records.readable;
 			},
 			storedRow: (id) => records?.stored.get(id) ?? null,
+			unreadOf: () => records?.damaged,
 			apply: (mutation) => self.host.records.apply(mutation)
 		});
 	} catch (err) {

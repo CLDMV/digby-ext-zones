@@ -138,8 +138,10 @@ export async function importZoneFile(text, options = {}, deps) {
 	// THE PRE-CHECK (R1): the final merged state, checked before any write. A dryRun stops here — the plan and the
 	// check are the answer, and nothing was written.
 	const state = finalState(mode, current, diff, storedRows, zoneValue, zoneName);
-	const { check, earlier } = preCheck(current, storedRows, state);
-	warnings.push(...asideWarnings(earlier, diff, state));
+	// The records that are in the zone by their `owner` alone: set aside now, though their values are fine (CLDMV/digby#120).
+	const unread = deps.unreadOf?.() ?? new Map();
+	const { check, earlier } = preCheck(current, storedRows, state, unread);
+	warnings.push(...asideWarnings(earlier, diff, state, unread));
 	if (check.errors.length > 0 && !dryRun) {
 		throw importRefused(check, zoneName, lineOf);
 	}
@@ -176,14 +178,16 @@ export async function importZoneFile(text, options = {}, deps) {
  * @param {object|null} current - the stored zone record (replace only)
  * @param {object[]} storedRows - the zone's stored rrset rows (replace only)
  * @param {{ zoneValue: object, rrsets: object[], written: object[] }} state - see {@link finalState}
+ * @param {Map<string, unknown>} unread - the stored rows that are damaged, by `id`
  * @returns {{ check: object, earlier: object|null }} the check, and what the compile of the state before found
  */
-function preCheck(current, storedRows, state) {
+function preCheck(current, storedRows, state, unread) {
 	const found = findings({ ...state.zoneValue, disabled: false }, storedRows, state.rrsets, {
 		written: state.written,
 		was: current ? zoneValueOf(current) : state.zoneValue,
 		parse: () => true,
 		complete: true,
+		unread,
 		lookOf: previewAside
 	});
 	// A row with no name in the zone is the compile's to judge, and `checkZone` can't group one whose name can't be read.
@@ -208,9 +212,10 @@ function preCheck(current, storedRows, state) {
  * @param {object|null} earlier - what the compile of the stored state found, null where there is none
  * @param {{ removes: object[] }} diff
  * @param {{ written: object[] }} state
+ * @param {Map<string, unknown>} unread - a damaged record the file has stays damaged: the import never writes its `zone`
  * @returns {Array<{ code: string, owner: string, type: number, view: string|null, source: string, message: string }>}
  */
-function asideWarnings(earlier, diff, state) {
+function asideWarnings(earlier, diff, state, unread) {
 	const warnings = [];
 	const removed = new Set(diff.removes.map((row) => row.id));
 	const stated = new Set(state.written.map((row) => row.id).filter((id) => id !== undefined));
@@ -221,7 +226,7 @@ function asideWarnings(earlier, diff, state) {
 		const { row } = entry;
 		if (removed.has(row.id)) {
 			warn(ZoneErrorCode.REMOVES_SET_ASIDE, row, `the import removes ${named(row)}, which is set aside (${entry.code})`);
-		} else if (!stated.has(row.id)) {
+		} else if (!stated.has(row.id) || unread.has(row.id)) {
 			warn(ZoneErrorCode.SET_ASIDE, row, `${named(row)} is set aside (${entry.code}) and the file doesn't change it`);
 		}
 		for (const { row: closed } of entry.beside ?? []) {
