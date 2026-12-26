@@ -208,4 +208,16 @@ describe("a stored record with a name that can't be read", () => {
 		expect(await resolve(replaceBoth), "U11 the real run").toBe("BAD_ZONE");
 		expect([stored(good).view, stored(other).view], "U11 nothing written").toEqual(["office", "office"]);
 	}, 120_000);
+
+	it("row U12: a drop deletes a record that has no name at all", async () => {
+		await twoZones();
+		const bad = await unreadable({ view: "office" }, undefined);
+		// `undefined` takes the default name above, so the name is taken out here.
+		rewrite(bad, { name: undefined });
+		await h.barrier();
+		const first = await resolveDry({ view: "office", resolutions: { [GOOD]: { drop: true }, [OTHER]: { drop: true } } });
+		const resolutions = Object.fromEntries(first.zones.map((entry) => [entry.zone, { drop: true, rows: entry.rows, forward: entry.forward }]));
+		expect(await resolve({ view: "office", resolutions }), "U12 the real run").toBe("accepted");
+		expect(stored(bad), "U12 deleted").toBeUndefined();
+	}, 120_000);
 });

@@ -93,7 +93,7 @@ const shownIn = (rows) => rows.map((row) => ({ owner: row.name, type: row.type, 
 const ownerOf = (row) => (storedKey(row.name) === null ? safeText(row.name) : row.name);
 /** THE RULE: what a choice carries back is what would be shown for it now. Every shown field counts; absent reads as null. */
 function sameShown(given, now) {
-	if (now === null || typeof now !== "object") return (given ?? null) === now;
+	if (now === null || typeof now !== "object") return (given ?? null) === (now ?? null);
 	if (given === null || typeof given !== "object" || (Array.isArray(now) && given.length !== now.length)) return false;
 	return Object.keys(now).every((key) => sameShown(given[key], now[key]));
 }
