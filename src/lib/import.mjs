@@ -226,7 +226,9 @@ function asideWarnings(earlier, diff, state, unread) {
 		const { row } = entry;
 		if (removed.has(row.id)) {
 			warn(ZoneErrorCode.REMOVES_SET_ASIDE, row, `the import removes ${named(row)}, which is set aside (${entry.code})`);
-		} else if (!stated.has(row.id) || unread.has(row.id)) {
+		} else if (unread.has(row.id)) {
+			warn(ZoneErrorCode.SET_ASIDE, row, `${named(row)} is set aside (${entry.code}) and stays so: the import never writes a record's zone`);
+		} else if (!stated.has(row.id)) {
 			warn(ZoneErrorCode.SET_ASIDE, row, `${named(row)} is set aside (${entry.code}) and the file doesn't change it`);
 		}
 		for (const { row: closed } of entry.beside ?? []) {

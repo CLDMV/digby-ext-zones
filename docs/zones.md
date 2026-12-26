@@ -204,7 +204,7 @@ A switched-off zone is answered as if it weren't there, so names that only exist
 | `LOCAL` | the zone is at or below `arpa.` |
 | `DELEGATED` | `above` is a primary or secondary zone with such NS records; when they are only below the zone's name, the message adds that all other names are answered from `above` |
 | `FORWARD` | `above` is a forward or stub zone |
-| `PRIVATE` | the zone's visibility is private, or the compiler refuses its content so that nobody can say |
+| `PRIVATE` | the zone's visibility is private, or nobody can say (the compiler refuses its content, or an address can't be read) |
 | `PUBLIC` | everything else |
 
 `seconds` is the longest time a device may keep what it has: the highest of `defaultTtl` (3600 without one) and the records' TTLs, null for a forward or stub zone.
