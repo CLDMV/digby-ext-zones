@@ -34,11 +34,10 @@
 import { recordsOfZone } from "../../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { previewAside, previewRefusal } from "../../../lib/check.mjs";
-import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey, zoneByKey, readRecordRows, zoneKeyOfRecord } from "../../../lib/compiler.mjs";
 import { activeHolds } from "../../../lib/holds.mjs";
 import { refuseRemovedViews, viewsAddedByRecord } from "../../../lib/removed-views.mjs";
-import { rrsetOwnerOf, toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
+import { rowOwnerKey, toAnswer, validateRrsetWrite } from "../../../lib/records.mjs";
 
 /**
  * @param {object} mutation - the record mutation (`{ op, fields, ... }`)
@@ -64,40 +63,24 @@ export async function validate(mutation, current, by) {
 	// The damaged ones among these rows (CLDMV/digby#120): the rules set them aside as the pass does.
 	let unread;
 	if (typeof zoneName === "string" && zoneName.length > 0 && typeof ownerName === "string" && ownerName.length > 0) {
-		// The write's names parse first — the ONE failure this leaf swallows: a zone or owner name the codec refuses
-		// (a wire error whose code is a name-parse failure, the `isNameParseFailure` allowlist) reads nothing, and
-		// the lib rules refuse the write with their own answer (the derived key's parse refusal). EVERYTHING ELSE
-		// PROPAGATES (fail closed with an explicit allowlist, digby#59 part 3): a ZoneError escaping the seam is this
-		// package's own wiring refusal (WIRE_NOT_READY), a TypeError is a broken wire leaf, and a wire error with any
-		// other code is not a parse refusal — none of them may run the rules with no store behind them. The reads
-		// also sit OUTSIDE every swallow below (the r4 review's S-r4-1): a read that fails — a rejected one, or one
-		// that throws where it is made — propagates, and the write fails with it. A plain Error inside a record write
-		// is a code fault the journal parks, which is exactly right: running the rules with no store behind them
-		// would skip the zone-existence check and both previews, and a write the previews never saw must not land.
-		try {
-			zoneKey = foldKey(zoneName);
-			ownerKey = rrsetOwnerOf({ zone: zoneName, name: ownerName });
-		} catch (err) {
-			if (!isNameParseFailure(err)) throw err;
-			zoneKey = null; // an unparseable name: the leaf reads nothing, the lib rules' derivation refuses the write
-		}
+		// The write's names are read first: with one that can't be read (`rowOwnerKey` answers null) the leaf reads nothing,
+		// and the lib rules refuse the write with their own answer (the derived key's parse refusal). EVERYTHING ELSE
+		// PROPAGATES (fail closed, digby#59 part 3): a ZoneError escaping the seam is this package's own wiring refusal
+		// (WIRE_NOT_READY) and a TypeError is a broken wire leaf — neither may run the rules with no store behind them. A
+		// store read that fails propagates too (the r4 review's S-r4-1), and the write fails with it: running the rules
+		// with no store behind them would skip the zone-existence check and both previews, and a write the previews never
+		// saw must not land.
+		ownerKey = rowOwnerKey({ zone: zoneName, name: ownerName });
+		zoneKey = ownerKey === null ? null : foldKey(zoneName);
 		if (zoneKey !== null) {
 			// The DEPARTING read (the r4 review's M9): a rename previews the group the row is leaving — the record's
 			// own owner key, a different one from the write's. A delete needs no second read: its owner key IS the
-			// record's, so the read below already fetches the departing group. The derivation's catch is fail closed
-			// like every other (digby#59 part 3, the r2 review's M1): only a wire error whose code is a name-parse
-			// failure (the `isNameParseFailure` allowlist) is an unreadable record — no departing read, the lib rules
-			// decide with what they have. A TypeError from a broken wire leaf PROPAGATES: swallowing it here would
-			// skip the departing preview and let the write through unpreviewed.
+			// record's, so the read below already fetches the departing group. A record whose name can't be read is under
+			// no name, so it leaves none (CLDMV/digby#151); a TypeError from a broken wire leaf propagates.
 			const currentZone = current ? zoneKeyOfRecord(current) : null;
-			if (current && mutation?.op !== "delete" && currentZone !== null && typeof current.name === "string") {
-				try {
-					const key = rrsetOwnerOf({ zone: currentZone, name: current.name });
-					if (key !== ownerKey) priorKey = key;
-				} catch (err) {
-					if (!isNameParseFailure(err)) throw err;
-					priorKey = null; // an unreadable record: no departing read, the lib rules decide with what they have
-				}
+			if (current && mutation?.op !== "delete" && currentZone !== null) {
+				const key = rowOwnerKey({ zone: currentZone, name: current.name });
+				if (key !== ownerKey) priorKey = key;
 			}
 			// The privacy switch reads the whole zone's records, as every reader of one zone does (CLDMV/digby#120).
 			const reader = { find: self.host.records.find, get: self.host.records.get, query: self.host.records.query };

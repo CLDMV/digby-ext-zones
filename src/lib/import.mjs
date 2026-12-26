@@ -52,9 +52,9 @@ import { isAnswer } from "@cldmv/rummage/answer";
 import { formatRdata, isNameParseFailure, typeToString } from "./codec.mjs";
 import { foldKey, storedKey } from "./compiler.mjs";
 import { safeText, typeName } from "./aside-state.mjs";
-import { checkZone, entryOf, previewAside } from "./check.mjs";
+import { checkZone, entryOf, previewAside, unreadNameError } from "./check.mjs";
 import { parseZoneFile } from "./reader.mjs";
-import { findings, normalizeValue, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { findings, normalizeValue, rrsetKeyOf, rrsetValueOf, unreadHolders, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** The rrset cap an import's merged file may carry until digby#58's indexed lookups lift it (R2). */
@@ -205,6 +205,12 @@ function preCheck(current, storedRows, state, unread) {
 	const place = new Map(state.rrsets.map((row, i) => [row, i]));
 	for (const { row, error } of [...found.refused].sort((a, b) => place.get(a.row) - place.get(b.row))) {
 		errors.push({ ...entryOf(error), owner: outside.has(row) ? row.name : foldKey(row.name), type: row.type });
+	}
+	// A record the file brings can't be written to a place that a record with an unreadable name still holds (CLDMV/digby#151).
+	const holderOf = unreadHolders(storedRows);
+	for (const row of state.written) {
+		const holder = row.id === undefined ? holderOf(row) : null;
+		if (holder) errors.push({ ...entryOf(unreadNameError(state.zoneValue.name, holder, row.name)), owner: foldKey(row.name), type: row.type });
 	}
 	return { check: { ...check, ok: errors.length === 0, errors }, earlier: current ? found.before() : null };
 }

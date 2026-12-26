@@ -220,4 +220,45 @@ describe("a stored record with a name that can't be read", () => {
 		expect(await resolve({ view: "office", resolutions }), "U12 the real run").toBe("accepted");
 		expect(stored(bad), "U12 deleted").toBeUndefined();
 	}, 120_000);
+
+	it("row U13: what stays behind at the name it had is judged without it", async () => {
+		await zone(GOOD);
+		// A CNAME with two targets from another extension, under a good one that hides it.
+		const under = await save(GOOD, "c");
+		const { owner } = stored(under);
+		rewrite(under, { type: 5, source: "machines", records: ["one.example.net.", "two.example.net."], key: `${owner}|5|null|machines` });
+		const alias = await save(GOOD, "c", { type: 5, records: ["other.example.net."] });
+		const bad = await save(GOOD, "bad");
+		rewrite(bad, { name: UNREADABLE, owner });
+		await h.barrier();
+		const change = { op: "delete", rrset: { zone: GOOD, id: alias, name: `c.${GOOD}`, type: 5 } };
+		expect(await said(h.t.api.zones.visibility({ zone: GOOD, change })), "U13 the draft").toBe("CNAME_MULTIPLE");
+		expect(await said(h.t.actions.act("zones.record.remove", [{ id: alias, type: "rrset" }], ADMIN)), "U13 the removal").toBe("CNAME_MULTIPLE");
+	}, 120_000);
+
+	it("row U14: it holds its place too when its zone can't be read either", async () => {
+		const { good } = await twoZones();
+		const bad = await save(GOOD, "t", { view: "guest" });
+		rewrite(bad, { name: 5, zone: 5 });
+		await h.barrier();
+		expect(outcome(await resolveDry(replaceBoth)), "U14 the dry run").toEqual([
+			[GOOD, ["BAD_ZONE"]],
+			[OTHER, []]
+		]);
+		expect(await resolve(replaceBoth), "U14 the real run").toBe("BAD_ZONE");
+		expect(stored(good).view, "U14 nothing written").toBe("office");
+	}, 120_000);
+
+	it("row U15: an import that would create a record in its place is refused by the dry run too, and a save there repairs it", async () => {
+		await zone(GOOD);
+		const bad = await unreadable();
+		const text = [`$ORIGIN ${GOOD}`, "$TTL 3600", `@ SOA ${SOA.mname} ${SOA.rname} 1 ${SOA.refresh} ${SOA.retry} ${SOA.expire} ${SOA.minimum}`, "@ NS ns1.example.com.", 'bad TXT "new"'].join("\n") + "\n";
+		const run = (dryRun) => h.t.actions.act("zones.import.file", [text, { name: GOOD, mode: "replace", dryRun }], ADMIN);
+		const { errors } = (await run(true)).check;
+		expect(errors.map((error) => [error.code, error.owner, error.type]), "U15 the dry run").toEqual([["BAD_ZONE", `bad.${GOOD}`, 16]]);
+		expect(errors[0].message, "U15 which record").toContain(`record ${bad} in zone "${GOOD}"`);
+		expect(await said(run(false)), "U15 the import").toBe("IMPORT_REFUSED");
+		expect(await save(GOOD, "bad"), "U15 the save takes the same record").toBe(bad);
+		expect(stored(bad).name, "U15 repaired").toBe(`bad.${GOOD}`);
+	}, 120_000);
 });

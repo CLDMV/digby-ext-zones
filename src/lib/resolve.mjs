@@ -19,7 +19,7 @@ import { safeText } from "./aside-state.mjs";
 const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const isViewName = (name) => typeof name === "string" && VIEW_NAME.test(name);
 import { previewAside, previewRefusal, unreadNameError } from "./check.mjs";
-import { judge, previewRemaining, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { judge, previewRemaining, rrsetValueOf, unreadHolders, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 // The builder's refusals go out as ANSWERS (an action that says no ran correctly — reverted with the reason, never
 // parked): the same shape the record leaves and the resolve leaf answer with, browser-safe.
@@ -139,13 +139,14 @@ export function listAfter(list, view, action, to) {
  * throws on the real run — in RS TABLE order across all zones (RS-1's missing first, then RS-2/RS-3's
  * BAD_RESOLUTION, then RS-5, then RS-6's previews). RS-2's malformed entries become the zone's refusals with
  * `action: null`; the RS-5 cap and a malformed choice are PLAN refusals (no zone slot carries them).
- * @param {{ view: string, resolutions: object, conflicts: object[], zones: object[], rrsets: object[], unread?: Map<string, unknown> }} input -
- *   `unread` are the damaged ones among the rrsets, by `id`
+ * @param {{ view: string, resolutions: object, conflicts: object[], zones: object[], rrsets: object[], unread?: Map<string, unknown>, zoneless?: object[] }} input -
+ *   `unread` are the damaged ones among the rrsets, by `id`; `zoneless` the stored records that name no zone, which still hold their place
  * @returns {{ zones: object[], missing: string[], skipped: string[], ignored: object[], refusals: object[] }}
  */
-export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrsets, unread }) {
+export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrsets, unread, zoneless = [] }) {
 	const zoneRows = Array.isArray(zones) ? zones : [];
 	const rrsetRows = Array.isArray(rrsets) ? rrsets : [];
+	const holderOf = unreadHolders([...rrsetRows, ...zoneless]);
 	if (resolutions === null || typeof resolutions !== "object" || Array.isArray(resolutions)) {
 		throw answer(ZoneErrorCode.BAD_RESOLUTION, "resolutions is an object keyed by zone name", { field: "resolutions" });
 	}
@@ -231,12 +232,11 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			const targets = new Map(rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === to && slot(row) !== null).map((row) => [slot(row), row]));
 			// The store holds one record per key, and a record whose name can't be read still holds its own: a move onto it
 			// would be refused at the write.
-			const held = new Map(rrsetRows.filter((row) => storedKey(row?.name) === null).map((row) => [row.key, row]));
 			for (const moved of moving.filter((row) => storedKey(row.name) !== null)) {
-				const blocker = held.get(rrsetKeyOf({ ...moved, view: to }));
+				const blocker = holderOf({ ...moved, view: to });
 				if (!blocker) continue;
-				const { code, message } = unreadNameError(zoneName, blocker);
-				refusals.push({ code, message: `${message}; it still holds the place "${moved.name}" would be moved to`, owner: ownerOf(blocker) });
+				const { code, message } = unreadNameError(zoneName, blocker, moved.name);
+				refusals.push({ code, message, owner: ownerOf(blocker) });
 			}
 			for (const moved of moving) {
 				const existing = targets.get(slot(moved));

@@ -149,11 +149,13 @@ export function checkZone(zone, rrsets, options = {}) {
  * would have to write it says the same. It names the zone and the record, and the name only shortened and made safe.
  * @param {string} zoneName
  * @param {object} rr
+ * @param {string} [held] - the name of the record that would be written to the place it still holds
  * @returns {ZoneError}
  */
-export function unreadNameError(zoneName, rr) {
+export function unreadNameError(zoneName, rr, held) {
 	const name = safeText(rr?.name);
-	return new ZoneError(ZoneErrorCode.BAD_ZONE, `the name of record ${safeText(rr?.id ?? "with no id")} in zone "${zoneName}" can't be read: "${name}"`, {
+	const place = held === undefined ? "" : `; it still holds the place of "${held}": delete it, or save that record again under its name`;
+	return new ZoneError(ZoneErrorCode.BAD_ZONE, `the name of record ${safeText(rr?.id ?? "with no id")} in zone "${zoneName}" can't be read: "${name}"${place}`, {
 		zone: zoneName,
 		owner: name,
 		type: rr?.type,

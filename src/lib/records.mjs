@@ -805,13 +805,30 @@ export function rrsetKeyOf(rrset) {
 /**
  * The owner key a stored rrset row reads by: its derived `owner` field, or — a row stored before the field existed
  * (nothing is deployed; the rows the unit stores build by hand) — derived from its zone and name. A row whose names
- * do not parse reads as no owner (it can never match a write's owner group).
+ * do not parse reads as no owner (it can never match a write's owner group), also when its `owner` field still says the
+ * name it had: it is under no name, and a preview of that name with it would be refused already, so anything could leave.
  * @param {object} row
  * @returns {string|null}
  */
 export function rowOwnerKey(row) {
-	if (typeof row?.owner === "string" && row.owner) return row.owner;
-	return storedKey(row?.zone) === null || storedKey(row?.name) === null ? null : rrsetOwnerOf(row);
+	if (storedKey(row?.name) === null) return null;
+	if (typeof row.owner === "string" && row.owner) return row.owner;
+	return storedKey(row.zone) === null ? null : rrsetOwnerOf(row);
+}
+
+/**
+ * Who holds an rrset's place although its own name can't be read (CLDMV/digby#151). The store keeps one record per `key`, and
+ * such a record still has the one it was saved under, so another record can't be written there. A removal of a view and an
+ * import ask before they write.
+ * @param {object[]} rows - stored rows
+ * @returns {(rrset: object) => object|null} the stored row that holds the place of `rrset`
+ */
+export function unreadHolders(rows) {
+	const byKey = new Map(rows.map((row) => [row.key, row]));
+	return (rrset) => {
+		const row = byKey.get(rrsetKeyOf(rrset));
+		return row !== undefined && storedKey(row.name) === null ? row : null;
+	};
 }
 
 /**
