@@ -347,6 +347,8 @@ describe("a zone whose name can't be read and whose key can", () => {
 
 	it("row K8: once the name fits the key again, the other name's mark goes with the next pass by zone", async () => {
 		const s = two();
+		// A second zone stays wrong: the first one's repair doesn't wait for it.
+		s.zones.push(zoneRow("z-e", "third.example.com.", "second.example.com."));
 		s.zones.find((z) => z.id === "z-d").name = OTHER;
 		await pass(s);
 		s.zones.find((z) => z.id === "z-d").name = DAMAGED;

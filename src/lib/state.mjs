@@ -186,7 +186,12 @@ export async function recordsOfZone(key, records) {
 	if (had && typeof records.get === "function") {
 		const found = new Set(rows.map((row) => row.id));
 		const missing = await Promise.all(had.filter((id) => !found.has(id)).map((id) => records.get("rrset", id)));
-		rows.push(...missing.filter((row) => row && row.deletedAt == null && zoneKeyOfRecord(row) === key));
+		// A read by id may answer with the record the asked one became, which the read by zone can already have given.
+		for (const row of missing) {
+			if (!row || row.deletedAt != null || found.has(row.id) || zoneKeyOfRecord(row) !== key) continue;
+			found.add(row.id);
+			rows.push(row);
+		}
 	}
 	return readRecordRows(rows);
 }

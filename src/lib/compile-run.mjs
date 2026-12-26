@@ -284,7 +284,8 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 	// The first pass after the last unreadable zone is gone is a full one: the left-overs kept back meanwhile are in zones no
 	// change announcement names any more (CLDMV/digby#120).
 	// Once it is repaired, one full pass: after a zone that stopped the sweep, or one that kept a mark under another name.
-	const repaired = sweepStopped() || (namesElsewhere() && ![...damaged.values(), ...spare].some((row) => storedKey(row.name) !== null));
+	const said = new Set([...damaged.values(), ...spare].map((row) => storedKey(row.name)));
+	const repaired = sweepStopped() || namesElsewhere().some((name) => !said.has(name));
 	const caughtUp = marks !== null && unreadZones.length === 0 && repaired;
 	const only = !caughtUp && Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
 	let privateTable = [];

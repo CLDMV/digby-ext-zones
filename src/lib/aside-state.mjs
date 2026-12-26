@@ -105,9 +105,9 @@ function shown() {
 	]);
 }
 
-/** Does a stored zone's name say another zone than its key, so that name has a mark too? */
+/** The other zones that stored names say, against their keys: each of those names has a mark too. */
 export function namesElsewhere() {
-	return lost.zones.some((entry) => entry.differs);
+	return lost.zones.filter((entry) => entry.differs).map((entry) => storedKey(entry.stored));
 }
 
 /** Does a stored zone with neither a readable name nor key keep the pass from deleting left-overs? As the last saved pass found. */
