@@ -20,8 +20,9 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey, readRecordRows, readZoneRows } from "../../lib/compiler.mjs";
+import { foldKey, readZoneRows } from "../../lib/compiler.mjs";
 import { asideCount, safeText } from "../../lib/aside-state.mjs";
+import { recordsOfZone } from "../../lib/state.mjs";
 
 /**
  * @param {string} name - the zone's name
@@ -31,10 +32,13 @@ import { asideCount, safeText } from "../../lib/aside-state.mjs";
 export default async function get(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
 	const key = foldKey(name);
-	const found = readZoneRows(await self.host.records.query("zone"));
+	// By the index on `key`. A stored zone without a readable key stands under its name (CLDMV/digby#120) and isn't in that
+	// index, so only a name the index gives nothing for reads every zone.
+	let found = readZoneRows(await self.host.records.find("zone", { key }));
+	if (found.readable.length === 0) found = readZoneRows(await self.host.records.query("zone"));
 	const zone = found.readable.find((z) => foldKey(z.name) === key) ?? null;
 	if (!zone) return null;
-	const rrsets = readRecordRows(await self.host.records.query("rrset")).readable.filter((r) => r.zone === key);
+	const rrsets = (await recordsOfZone(key, self.host.records)).readable;
 	const aside = asideCount(zone.name, zone.id);
 	// A damaged zone stands under its key; `damaged` is the name as it is stored, made safe to show (CLDMV/digby#120).
 	const hurt = found.damaged.get(zone.id);

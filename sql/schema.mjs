@@ -20,7 +20,7 @@
  * (e.g. "zones__rows") so tables don't collide with sibling
  * extensions in the shared per-profile DB.
  *
- * Workflow — this is the ONLY way to add a migration. Never hand-write a
+ * Workflow for tables — the only way to add one. Never hand-write a table's
  * migration.sql: drizzle-kit needs the snapshot.json it emits alongside to diff
  * the next change, and a hand-authored file skips it, breaking every generate
  * after. `npm run generate:check` fails CI if the two ever drift.
@@ -30,6 +30,12 @@
  *   3. Commit BOTH the schema change AND the generated migration folder.
  *   4. Migrations auto-apply on next app boot — extensions never call
  *      a migration API themselves.
+ *
+ * Indexes on the record store (`records.<type>.indexes` in rummage.manifest.mjs) are the exception: they are on
+ * rummage's table, so they never appear here and `rummage generate` cannot make them. Their migration is what
+ * rummage's `storeIndex` prints, in a folder of its own with no snapshot.json (docs/storage.md in rummage), and with
+ * no table statement in the same file. drizzle-kit reads only folders with a snapshot, so the next generate is not
+ * affected, and `generate:check` says nothing about them: tests/index-declaration.test.vitest.mjs does.
  *
  * Drop this file entirely if your extension doesn't need custom tables.
  */
