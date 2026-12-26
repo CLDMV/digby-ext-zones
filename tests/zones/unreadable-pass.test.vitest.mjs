@@ -188,6 +188,53 @@ describe("a record whose zone can't be read", () => {
 		expect([s.deleted.length, single], "U12").toEqual([1, 0]);
 	});
 
+	const SECOND = "second.example.com.";
+	/** A record written for the good zone, under its name, with `zone` saying another one. */
+	const astray = (zone) => ({ ...text(zone, `u.${GOOD}`), owner: `${GOOD}|u.${GOOD}` });
+	const gone = (s) => s.zones.push(zoneRow("z-2", SECOND)) && s.rrsets.push(apexNs(SECOND));
+
+	it("row U13: a zone that isn't the owner's counts for the owner's, also when it isn't stored, and nothing is deleted", async () => {
+		const s = store();
+		const bad = astray(SECOND);
+		s.rrsets.push(bad);
+		await pass(s);
+		expect([setAside(), s.deleted], "U13").toEqual([[[bad.id, GOOD, "BAD_ZONE"]], []]);
+		expect(asideRows()[0].message, "U13 says why").toContain("isn't the one its owner names");
+	});
+
+	it("row U14: a pass by either zone counts it for the owner's", async () => {
+		const s = store();
+		gone(s);
+		const bad = astray(GOOD);
+		s.rrsets.push(bad);
+		await pass(s);
+		bad.zone = SECOND;
+		const other = await pass(s, { zones: [SECOND] });
+		expect([other.find((r) => r.zone === SECOND)?.changed, setAside()], "U14 the other zone").toEqual([false, []]);
+		await pass(s, { zones: [GOOD] });
+		expect([setAside(), s.deleted], "U14 the owner's zone").toEqual([[[bad.id, GOOD, "BAD_ZONE"]], []]);
+	});
+
+	/** One whose `owner` names a zone that isn't stored, beside a real left-over of that zone. */
+	const ownedByGone = async (over) => {
+		const s = store();
+		const bad = { ...text(GOOD, `x.${GONE}`), owner: `${GONE}|x.${GONE}` };
+		const leftover = text(GONE, `a.${GONE}`);
+		s.rrsets.push(bad, leftover);
+		await pass(s, over);
+		return { s, leftover };
+	};
+
+	it("row U15: one whose owner's zone isn't stored is not swept, and isn't the other zone's", async () => {
+		const { s, leftover } = await ownedByGone();
+		expect([setAside(), s.deleted], "U15").toEqual([[], [leftover.id]]);
+	});
+
+	it("row U15b: nor by the clean-up of a requested pass", async () => {
+		const { s, leftover } = await ownedByGone({ item: (fn) => fn() });
+		expect([setAside(), s.deleted], "U15b").toEqual([[], [leftover.id]]);
+	});
+
 	it("row U9: a name with a bar in it is cut off the end of the owner", async () => {
 		const s = store();
 		const bad = owned(`a|b.${GOOD}`);
@@ -218,6 +265,17 @@ describe("the one function for stored rows", () => {
 		const read = readRecordRows([folded, byOwner, neither]);
 		expect(read.readable.map((r) => [r.id, r.zone]), "Z3 read").toEqual([[folded.id, GOOD], [byOwner.id, GOOD]]);
 		expect([read.stored.get(byOwner.id).zone, [...read.damaged], read.unreadable.map((r) => r.id)], "Z3 kept").toEqual([5, [[byOwner.id, 5]], [neither.id]]);
+	});
+});
+
+describe("the zone a stored record belongs to", () => {
+	it("row Z4: the owner decides only when it names another zone", () => {
+		const usual = { ...text(GOOD, `a.${GOOD}`), owner: `${GOOD}|a.${GOOD}` };
+		const none = text(GOOD, `b.${GOOD}`);
+		const other = { ...text(GOOD, `c.${GOOD}`), owner: `${GONE}|c.${GOOD}` };
+		const useless = { ...text(GOOD, `d.${GOOD}`), owner: `${GONE}|other.${GOOD}` };
+		const read = readRecordRows([usual, none, other, useless]);
+		expect([read.readable.map((r) => r.zone), [...read.damaged]], "Z4").toEqual([[GOOD, GOOD, GONE, GOOD], [[other.id, GOOD]]]);
 	});
 });
 

@@ -85,7 +85,7 @@
 				CNAME_AT_APEX: "The zone's own name can't be an alias (CNAME).",
 				CNAME_COEXISTENCE: "This name is an alias (CNAME) and has other records too. Only one of the two is possible.",
 				CNAME_MULTIPLE: "This name is an alias (CNAME) for more than one name. Only one is possible.",
-				BAD_ZONE: "The zone this record belongs to can't be read in it.",
+				BAD_ZONE: "The zone written in this record can't be read, or is another one.",
 				other: "This record breaks a rule: {code}",
 				lost: {
 					record: "The zone this record belongs to can't be read.",

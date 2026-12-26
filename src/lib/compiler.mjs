@@ -1334,7 +1334,8 @@ export function refuseDamagedZone(name, stored) {
  * @throws {ZoneError} always
  */
 export function refuseUnreadRecord(name, rr, value) {
-	refuse(ZoneErrorCode.BAD_ZONE, `the zone "${rr.name}" names can't be read: ${JSON.stringify(value)}`, { zone: name, owner: rr.name, type: rr.type, view: rr.view ?? null, field: "zone" });
+	const wrong = storedKey(value) === null ? "can't be read" : "isn't the one its owner names";
+	refuse(ZoneErrorCode.BAD_ZONE, `the zone "${rr.name}" names ${wrong}: ${JSON.stringify(value)}`, { zone: name, owner: rr.name, type: rr.type, view: rr.view ?? null, field: "zone" });
 }
 
 /**
@@ -1396,20 +1397,23 @@ function zoneKeyOfOwner(row) {
 }
 
 /**
- * The zone a stored rrset record belongs to, or null.
+ * The zone a stored rrset record belongs to, or null: the one its `zone` says, unless that can't be read or its `owner`
+ * names another one. An `owner` that begins with the `zone`, the usual case, isn't taken apart.
  * @param {object} row
  * @returns {string|null}
  */
 export function zoneKeyOfRecord(row) {
-	return storedKey(row?.zone) ?? zoneKeyOfOwner(row);
+	const own = storedKey(row?.zone);
+	if (own !== null && (typeof row.owner !== "string" || row.owner.startsWith(`${own}|`))) return own;
+	return zoneKeyOfOwner(row) ?? own;
 }
 
 /**
  * Stored rrset records as they are to be read: `zone` is the folded key of the zone each belongs to. A record whose
- * `zone` can't be read is `damaged` and belongs to the zone its `owner` names.
+ * `zone` can't be read, or is another one than its `owner` names, is `damaged` and belongs to the zone `owner` names.
  * @param {object[]} rows
  * @returns {{ readable: object[], stored: Map<string, object>, damaged: Map<string, unknown>, unreadable: object[] }}
- *   `stored` as in {@link readZoneRows}; `damaged` holds by `id` the `zone` value that can't be read; `unreadable` the
+ *   `stored` as in {@link readZoneRows}; `damaged` holds by `id` the `zone` value as it is stored; `unreadable` the
  *   records that name no zone either way
  */
 export function readRecordRows(rows) {
@@ -1418,13 +1422,13 @@ export function readRecordRows(rows) {
 	const damaged = new Map();
 	const unreadable = [];
 	for (const row of rows) {
-		const own = storedKey(row?.zone);
-		const key = own ?? zoneKeyOfRecord(row);
+		const said = storedKey(row?.zone);
+		const key = zoneKeyOfRecord(row);
 		if (key === null) {
 			unreadable.push(row);
 			continue;
 		}
-		if (own === null) damaged.set(row.id, row.zone);
+		if (said !== key) damaged.set(row.id, row.zone);
 		stored.set(row.id, row);
 		readable.push(row.zone === key ? row : { ...row, zone: key });
 	}

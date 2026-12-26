@@ -309,4 +309,37 @@ describe("stored rows that can't be read", () => {
 		}, SERVFAIL);
 		stillOurs(`in.${BAD}`, outside, "C13");
 	}, 120_000);
+
+	/** A private zone whose only address record says it belongs to `other`; the other rows stay as they were written. */
+	const astray = async (other) => {
+		const made = await privateZone();
+		const change = { op: "set", rrset: { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] } };
+		const before = (await h.t.api.zones.visibility({ zone: BAD, change })).before;
+		await h.quiet();
+		rewrite("rrset", made.record, { zone: other });
+		await settle();
+		expect((await h.t.api.zones.visibility({ zone: BAD, change })).before, "as private as before").toEqual(before);
+		return made;
+	};
+
+	it("row C15: a record that says a zone that isn't stored stays its owner's, is not deleted, and closes its name", async () => {
+		const { outside } = await astray("other.example.com.");
+		expect([h.ask("lan", `in.${BAD}`).rcode, live()], "C15").toEqual([SERVFAIL, 2]);
+		stillOurs(`in.${BAD}`, outside, "C15");
+		await restart();
+		expect([h.ask("lan", `in.${BAD}`).rcode, live()], "C15 restarted").toEqual([SERVFAIL, 2]);
+		stillOurs(`in.${BAD}`, outside, "C15 restarted");
+	}, 120_000);
+
+	it("row C16: a record that says another stored zone isn't that zone's, and saving it under its own repairs it", async () => {
+		await zone(GOOD);
+		const { record, outside } = await astray(GOOD);
+		expect(h.ask("lan", `in.${BAD}`).rcode, "C16 an error").toBe(SERVFAIL);
+		stillOurs(`in.${BAD}`, outside, "C16");
+		expect((await h.t.api.zones.get(GOOD)).rrsets.length, "C16 not the other zone's").toBe(1);
+		await h.set({ id: record, zone: BAD, name: `in.${BAD}`, ...address });
+		await settle();
+		await serves();
+		expect([stored("rrset", record).zone, await h.t.api.zones.aside.list()], "C16 repaired").toEqual([BAD, []]);
+	}, 120_000);
 });

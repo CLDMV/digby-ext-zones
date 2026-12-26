@@ -198,7 +198,9 @@ export async function recordsOfZone(key, records) {
 			rows.push(row);
 		}
 	}
-	return readRecordRows(rows);
+	// A read by zone also gives a record whose `owner` names another zone; it belongs there.
+	const read = readRecordRows(rows);
+	return { ...read, readable: read.readable.filter((row) => row.zone === key) };
 }
 
 /**

@@ -539,7 +539,8 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 	const stored = new Set([...zoneRows.map((z) => foldKey(z.name)), ...spokenFor(found)]);
 	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
 	let swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
-	let orphans = rrsetRows.filter((rr) => !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	// A damaged record is never deleted by the sweep, also when the zone its `owner` names isn't stored.
+	let orphans = rrsetRows.filter((rr) => !unread.has(rr.id) && !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
 	// While a stored zone's name can't be read, any record without a zone in the list may be that zone's, so the second
 	// read below takes nothing for a left-over (CLDMV/digby#120).
 	// THE ZONE LIST IS READ AGAIN before anything is removed (CLDMV/digby#84). The first list was read before the records,
@@ -572,7 +573,7 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 		const storedNow = new Set([...zonesNow.readable.map((z) => foldKey(z.name)), ...spokenFor(zonesNow)]);
 		const records = readRecordRows(await query("rrset"));
 		storedRecords = records.stored;
-		const left = records.readable.filter((rr) => zonesNow.unreadable.length === 0 && suspects.has(rr.zone) && !storedNow.has(rr.zone));
+		const left = records.readable.filter((rr) => !records.damaged.has(rr.id) && zonesNow.unreadable.length === 0 && suspects.has(rr.zone) && !storedNow.has(rr.zone));
 		const sent = new Map();
 		for (const rr of left) {
 			const outcome = (async () => remove(rr))();
