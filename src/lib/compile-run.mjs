@@ -52,7 +52,7 @@ import {
 	settleHolds
 } from "./state.mjs";
 import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
-import { writeAside } from "./aside-state.mjs";
+import { sweepStopped, writeAside } from "./aside-state.mjs";
 
 /**
  * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
@@ -275,7 +275,10 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	const { readable: zoneRows, damaged, spare, unreadable: unreadZones } = readZoneRows(await query("zone"));
 	// The dirty-zones filter (the r3 review's M7.6): a tick's pass compiles only the zones the change announcements
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
-	const only = Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
+	// The first pass after the last unreadable zone is gone is a full one: the left-overs kept back meanwhile are in zones no
+	// change announcement names any more (CLDMV/digby#120).
+	const caughtUp = marks !== null && unreadZones.length === 0 && sweepStopped();
+	const only = !caughtUp && Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
 	let privateTable = [];
 	let ranges = [];
 	const byZone = new Map();

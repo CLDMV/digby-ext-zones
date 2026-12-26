@@ -105,6 +105,11 @@ function shown() {
 	]);
 }
 
+/** Does a stored zone with neither a readable name nor key keep the pass from deleting left-overs? As the last saved pass found. */
+export function sweepStopped() {
+	return lost.zones.some((entry) => entry.state === "out");
+}
+
 /** Everything that is in no zone, sorted by `id`. */
 function lostEntries() {
 	return [...lost.zones, ...lost.records].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
@@ -152,7 +157,7 @@ function lostRow({ id, what, state, under, owner, type, view, source }) {
  */
 function writeLost({ zones: zoneRows, records, seen }) {
 	const before = new Set(lostEntries().map((entry) => entry.id));
-	const blind = lost.zones.some((entry) => entry.state === "out");
+	const blind = sweepStopped();
 	lost = {
 		zones: zoneRows.map(({ row, state }) => lostEntry("zone", row, row.name, state)),
 		records: records === null ? lost.records.filter((entry) => !seen.has(entry.id)) : records.map((row) => lostEntry("record", row, row.zone))

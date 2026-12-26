@@ -278,7 +278,8 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	}
 	// RULE (a zone is not renamed): its rrsets belong to it by name — a rename would orphan every one of them.
 	// The row's own key says which zone it is, so a name that can't be read is repaired by writing it again (CLDMV/digby#120).
-	if (current && out.name !== undefined && foldKey(out.name) !== zoneKeyOfRow(current)) {
+	// With neither readable there is nothing to compare: the write says which zone it is.
+	if (current && out.name !== undefined && zoneKeyOfRow(current) !== null && foldKey(out.name) !== zoneKeyOfRow(current)) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone "${current.name}" is not renamed — remove it and create the new one`, { zone: current.name, field: "name" });
 	}
 	// RULE (ZR-2a, the M6 amendment): a forward or stub zone's view list is required (ZR-2), and the writes that

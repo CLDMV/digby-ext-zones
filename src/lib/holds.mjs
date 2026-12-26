@@ -219,7 +219,8 @@ export function createHolds({
 			if (mutation?.op === "delete" || fields === undefined) return;
 			const after = { ...current, ...fields };
 			const zone = zoneKeyOfRow(current) ?? foldKey(after.name);
-			if (!current) return place({ zone, everyone: true, field: "name", needed: false });
+			// A row that stood under no name (CLDMV/digby#120) becomes this zone now, like one that is created.
+			if (!current || zoneKeyOfRow(current) === null) return place({ zone, everyone: true, field: "name", needed: false });
 			const change = await changeOf(current, after, readSetting);
 			if (change !== null) await place({ zone, ...change, needed: true });
 		},

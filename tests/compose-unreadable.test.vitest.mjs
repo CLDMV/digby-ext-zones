@@ -141,4 +141,24 @@ describe("stored rows that can't be read", () => {
 		expect(failures().has(BAD), "C4 marked failed").toBe(true);
 		h.outsideNever(`in.${BAD}`, ADDRESS);
 	}, 120_000);
+
+	it("row C5: a zone with neither a readable name nor key is repaired by saving it with its id, and keeps its records", async () => {
+		const id = await zone(BAD);
+		await save(BAD, "in", address);
+		await h.barrier();
+		rewrite("zone", id, { name: LONG, key: LONG });
+		await h.barrier();
+		const value = { name: BAD, kind: "primary", soa: SOA, defaultTtl: 3600 };
+		await expect(h.set(value), "C5 without its id").rejects.toMatchObject({ code: "ZONE_HAS_ORPHANS" });
+		expect(heldNow(), "C5 nothing is held before").toEqual([]);
+		const go = h.holdQueue();
+		await h.set({ id, ...value });
+		expect(heldNow().map((hold) => hold.zone), "C5 held like a new zone").toEqual([BAD]);
+		go();
+		const results = await h.barrier();
+		expect(results.find((r) => r.zone === BAD), "C5 compiles").toMatchObject({ ok: true });
+		const found = await h.t.api.zones.get(BAD);
+		expect([found.id, found.rrsets.length], "C5 the same zone with its records").toEqual([id, 2]);
+		expect(await h.t.api.zones.aside.list(), "C5 the list is empty").toEqual([]);
+	}, 120_000);
 });

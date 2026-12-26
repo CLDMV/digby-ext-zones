@@ -161,6 +161,14 @@ describe("a stored zone whose name can't be read", () => {
 		expect(lost(), "U3b the list is empty").toEqual([]);
 	});
 
+	it("row U3c: once it is repaired, the next pass sweeps the left-overs, also when it was asked for by zone", async () => {
+		const s = withBadZone();
+		await pass(s);
+		Object.assign(s.zones.at(-1), { name: "back.example.com.", key: "back.example.com." });
+		await pass(s, { zones: ["back.example.com."] });
+		expect(s.deleted.length, "U3c the left-overs").toBe(2);
+	});
+
 	it("row U6: a call that names a readable zone works next to it", async () => {
 		const s = withBadZone();
 		const results = await pass(s, { zones: [GOOD, GONE] });
