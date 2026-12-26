@@ -769,13 +769,12 @@ describe("the owner-local preview equals the full-zone preview over the producti
 		}
 	});
 
-	it("E4's tail — the transfer's soa write into a zone that carries A+CNAME is refused CNAME_COEXISTENCE (the zone write's full preview)", () => {
+	it("E4's tail — the transfer's soa write into a zone that already carries A+CNAME is accepted: the clash was there before", () => {
 		const z = secondary;
 		const rows = [NSROW(), R("foo.example.", TYPE.A, [{ address: "192.0.2.1" }]), R("foo.example.", TYPE.CNAME, [{ target: "o.example." }])];
-		expectRefusal(
-			() => validateZoneWrite({ op: "update", fields: { soa: SOA } }, z, { caller: null, module: SOURCE_OWNERS.transfer }, { zoneOf: () => z, rrsetsOf: () => rows }),
-			ZoneErrorCode.CNAME_COEXISTENCE
-		);
+		expect(() =>
+			validateZoneWrite({ op: "update", fields: { soa: SOA } }, z, { caller: null, module: SOURCE_OWNERS.transfer }, { zoneOf: () => z, rrsetsOf: () => rows })
+		).not.toThrow();
 	});
 });
 

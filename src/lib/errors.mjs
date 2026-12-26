@@ -66,6 +66,8 @@ export const ZoneErrorCode = Object.freeze({
 	ZONE_DISABLED: "ZONE_DISABLED", // an export of a disabled zone — it serves nothing (field disabled)
 	// The check's warnings (lib/check.mjs) — never refusals: an import carries them as warnings, the check leaf reports them beside its errors
 	TTL_MERGED: "TTL_MERGED", // an import warning: records of one merged rrset carried different TTLs (the first wins)
+	SET_ASIDE: "SET_ASIDE", // an import warning: a stored record is set aside and the file doesn't change it (CLDMV/digby#77)
+	REMOVES_SET_ASIDE: "REMOVES_SET_ASIDE", // an import warning: the replace removes a record that is set aside, or closed by one (CLDMV/digby#77)
 	DANGLING_TARGET: "DANGLING_TARGET", // check warning W1: an in-zone CNAME/MX/NS/SRV target with no usable data in that view
 	TARGET_IS_ALIAS: "TARGET_IS_ALIAS", // check warning W2: an MX/NS/SRV target that is a CNAME owner in that view (RFC 2181 §10.3)
 	MISSING_GLUE: "MISSING_GLUE", // check warning W3: an NS target inside its delegation's own bailiwick with no A/AAAA there

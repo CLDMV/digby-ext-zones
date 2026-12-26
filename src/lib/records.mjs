@@ -39,7 +39,7 @@
 
 import { TYPE, isNameParseFailure, isWireError, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
-import { compileZone, foldKey, SOURCES, validateZone, storedKey, zoneKeysOfRow, readZoneRows, readRecordRows, zoneKeyOfRecord } from "./compiler.mjs";
+import { compileZone, foldKey, IMPLICIT_VIEW, SOURCES, validateZone, storedKey, zoneKeysOfRow, readZoneRows, readRecordRows, zoneKeyOfRecord } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** This package's module identity (slothlet's caller metadata): the writer the server-written rules admit. */
@@ -190,11 +190,15 @@ export function rrsetValueOf(row) {
  *
  * @param {object} zoneValue - the zone value (see {@link zoneValueOf})
  * @param {object[]} rrsets - the zone's rrsets with the write applied
+ * @param {{ aside?: boolean, parse?: (row: object) => boolean, complete?: boolean }} [options] - `aside` sets refused
+ *   records aside instead of refusing, and gives back what the compile found (see `compileZone`)
+ * @returns {object|undefined} with `aside`, what the compile found
  * @throws {import("./errors.mjs").ZoneError} on any refusal the compiler raises against the write; the COMPLETENESS
  *   codes (the apex NS, and a secondary's NOT_TRANSFERRED — the Q4 decision's transfer gate) are never raised here
  */
-export function previewZone(zoneValue, rrsets) {
-	compileZone(zoneValue, rrsets ?? [], null, { preview: true });
+export function previewZone(zoneValue, rrsets, options) {
+	const found = compileZone(zoneValue, rrsets ?? [], null, { ...options, preview: true });
+	if (options?.aside === true) return found;
 }
 
 /**
@@ -220,6 +224,129 @@ export function previewRemaining(zoneValue, before, after, refusalOf) {
 	if (refusal !== null && refusalOf(zoneValue, before) === null) throw refusal;
 }
 
+/** The zone faults the rows make: a zone that has one may still be saved while it keeps the same one (digby#77). */
+const ROW_MADE_FAULTS = new Set([ZoneErrorCode.APEX_NS_TAGGED_ONLY, ZoneErrorCode.KIND_HAS_NO_DATA]);
+
+/** What makes two rows the same between two states: the `id`, and for a row without one the object itself. */
+const sameAs = (row) => row?.id ?? row;
+
+/** The preview where `previewAside` isn't handed in: a fault of the zone is thrown. */
+const lookDirectly = (zoneValue, rrsets, options) => ({ ok: true, value: previewZone(zoneValue, rrsets, { ...options, aside: true }) });
+
+/**
+ * What a write makes worse (CLDMV/digby#77): the one place that says whether a state may be stored. The compiler sets
+ * refused records aside in both states; this compares them. Records that were set aside before don't stop a write.
+ *
+ * In this order: a fault of the zone in the state after; a written row that is set aside there; a written row that
+ * isn't served because of another one (it stands in that entry's `beside`, or `below` is set at its own name, in a
+ * variant where it has a place); a row that is set aside after and wasn't before, or closes its name in a view where
+ * it didn't. The state before is compiled only when something after is set aside, or a zone fault is to be
+ * compared with it. Where it can't be compiled at all (records in a forward or stub zone, a bad zone value) there is
+ * nothing to compare with.
+ *
+ * @param {object} zoneValue - the zone value after (see {@link zoneValueOf})
+ * @param {object[]} before - the rows before
+ * @param {object[]} after - the rows after
+ * @param {{ written?: object[], was?: object, parse?: (row: object) => boolean, complete?: boolean, keeps?: boolean, lookOf?: Function }} [how] -
+ *   `written` are the rows of `after` this write writes; `was` the zone value before; `parse` picks the rows whose
+ *   values are tried too; `complete` looks at the zone's completeness after (the import); `keeps` lets a zone save
+ *   keep a fault its rows already make; `lookOf` is `previewAside` of `check.mjs`
+ * @returns {{ fault: ZoneError|null, refused: Array<{ row: object, error: ZoneError }>, after: object|null, before: () => object|null }}
+ *   `refused` in the order above; `before` compiles the state before on first use, null where it can't be compiled
+ */
+export function findings(zoneValue, before, after, { written = [], was = zoneValue, parse, complete = false, keeps = false, lookOf = lookDirectly } = {}) {
+	const post = lookOf(zoneValue, after, { parse, complete });
+	let pre = null;
+	const earlier = () => (pre ??= lookOf(was, before, { parse }));
+	let fault = post.ok ? post.value.fault : post.refusal;
+	if (fault && keeps && ROW_MADE_FAULTS.has(fault.code)) {
+		const stored = earlier();
+		if ((stored.ok ? stored.value.fault : stored.refusal)?.code === fault.code) fault = null;
+	}
+	const found = { fault, refused: [], after: post.ok ? post.value : null, before: () => (earlier().ok ? earlier().value : null) };
+	if (!post.ok) return found;
+
+	const { aside, variants } = post.value;
+	const refused = new Map();
+	const refuseRow = (row, error) => {
+		if (!refused.has(row)) refused.set(row, error);
+	};
+	const entries = new Map(aside.map((entry) => [entry.row, entry]));
+	for (const row of written) if (entries.has(row)) refuseRow(row, entries.get(row).error);
+	for (const row of written) {
+		const closer = closedBy(aside, variants, row);
+		if (closer) refuseRow(row, closer.error);
+	}
+	if (aside.length > 0) {
+		const compared = found.before();
+		if (compared !== null) {
+			// "Wasn't set aside before" goes by view: a row that another one hid closed nothing, and closes its name once
+			// that one has moved away. A view the state before didn't have was answered from `all`.
+			const had = new Map(compared.aside.map((entry) => [sameAs(entry.row), entry.where]));
+			const then = (view) => (compared.variants[view] ? view : IMPLICIT_VIEW);
+			for (const entry of aside) {
+				const where = had.get(sameAs(entry.row));
+				if (!where || entry.where.some((view) => !where.includes(then(view)))) refuseRow(entry.row, entry.error);
+			}
+		}
+	}
+	found.refused = [...refused].map(([row, error]) => ({ row, error }));
+	return found;
+}
+
+/**
+ * The set-aside record that keeps a good row from being served, or null. An NS further up isn't looked at: a save
+ * reads only its own name, and a record below a good NS is saved as well. A node's `rest` closes nothing stored.
+ * @param {object[]} aside - the compile's list
+ * @param {object} variants - its variants
+ * @param {object} row
+ * @returns {object|null} the entry
+ */
+function closedBy(aside, variants, row) {
+	const beside = aside.find((entry) => entry.beside?.some((other) => other.row === row));
+	if (beside) return beside;
+	for (const [view, { nodes, standing }] of Object.entries(variants)) {
+		if (!standing.has(row)) continue;
+		const name = foldKey(row.name);
+		if (!nodes[name]?.aside?.below) continue;
+		return aside.find((entry) => entry.type === TYPE.NS && entry.where.includes(view) && foldKey(entry.owner) === name) ?? null;
+	}
+	return null;
+}
+
+/**
+ * {@link findings}, thrown: the refusal of the first thing the write makes worse, with that record's own code and
+ * message. The arguments and the answer are those of {@link findings}.
+ * @param {object} zoneValue
+ * @param {object[]} before
+ * @param {object[]} after
+ * @param {object} [how]
+ * @returns {ReturnType<typeof findings>}
+ * @throws {import("./errors.mjs").ZoneError}
+ */
+export function judge(zoneValue, before, after, how) {
+	const found = findings(zoneValue, before, after, how);
+	const error = found.fault ?? found.refused[0]?.error;
+	if (error) throw error;
+	return found;
+}
+
+/**
+ * A record that is saved, judged by the rows of its name: the record save and the editor's draft. The other rows'
+ * stored values are tried, since one that can't be read closes its type. The saved row's own are tried only when they
+ * are the stored ones (`kept`): new values are checked by the write itself, with their own message.
+ * @param {object} zoneValue
+ * @param {object[]} before - the rows of the name before
+ * @param {object[]} after - and after
+ * @param {object} row - the saved row, as it stands in `after`
+ * @param {{ kept?: boolean, lookOf?: Function }} [how]
+ * @returns {ReturnType<typeof findings>}
+ * @throws {import("./errors.mjs").ZoneError}
+ */
+export function judgeSave(zoneValue, before, after, row, { kept = false, lookOf } = {}) {
+	return judge(zoneValue, before, after, { written: [row], parse: (other) => kept || other !== row, lookOf });
+}
+
 /**
  * Validate a ZONE write (the `zone` record type's rules). Returns the normalized fields to write, or `undefined` for a
  * delete (a delete has no fields and cannot make a zone invalid). A partial update writes only the fields it names —
@@ -229,8 +356,8 @@ export function previewRemaining(zoneValue, before, after, refusalOf) {
  * @param {object} mutation - the record mutation (`{ op, fields, ... }`)
  * @param {object|null} current - the record as it stands (flattened), null on a create
  * @param {{ caller: object|null, module: string|null }} by - who writes (the framework's `by`)
- * @param {{ rrsetsOf?: (zone: string) => object[] }} [deps] - store accessors; `rrsetsOf` names a zone's stored rrset
- *   rows and turns on the compile preview
+ * @param {{ rrsetsOf?: (zone: string) => object[], lookOf?: Function }} [deps] - store accessors; `rrsetsOf` names a
+ *   zone's stored rrset rows and turns on the compile preview; `lookOf` is `previewAside` of `check.mjs`
  * @returns {{ fields: object }|undefined} the normalized fields, or `undefined` for a delete
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -352,12 +479,16 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	// (the r3 review's S-new-2: dropping a view stored rrsets are tagged with is refused in both states; the compiler
 	// relaxes only the completeness rules for a disabled zone). The apex NS is the completeness rule a WRITE allows
 	// through (a zone is built record by record); the compile enforces it when the zone is served.
+	// The write is judged by what it makes worse (CLDMV/digby#77, see `findings`): records set aside already don't stop
+	// it. Stored values aren't tried here: one that can't be read is set aside before and after alike.
 	// EXCEPTION (the r3 review's M7.4): the compile pass's own serial/fingerprint write names no zone-value field — it
 	// is server-written against content the pass itself just compiled, so it skips the preview (an O(zone) compile per
 	// serial write, every pass, for nothing).
 	const shapeFields = Object.keys(out).filter((k) => k !== "serial" && k !== "fingerprint" && k !== "key");
 	if (typeof deps.rrsetsOf === "function" && shapeFields.length > 0) {
-		previewZone(zoneValueOf(merged), deps.rrsetsOf(merged.name));
+		const rows = deps.rrsetsOf(merged.name) ?? [];
+		// A create has no state before: whatever is set aside is its own.
+		judge(zoneValueOf(merged), current ? rows : [], rows, { was: zoneValueOf(current ?? merged), keeps: true, lookOf: deps.lookOf });
 	}
 	return { fields: out };
 }
@@ -372,12 +503,13 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
  * @param {object} mutation - the record mutation
  * @param {object|null} current - the record as it stands (flattened), null on a create
  * @param {{ caller: object|null, module: string|null }} by - who writes
- * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[], refusalOf?: Function }} [deps] - store
+ * @param {{ zoneOf?: (zone: string) => object|null, rrsetsOf?: (zone: string) => object[], priorRowsOf?: (ownerKey: string) => object[], refusalOf?: Function, lookOf?: Function }} [deps] - store
  *   accessors; `zoneOf`/`rrsetsOf` turn on their checks (zone existence, the compile preview) and `priorRowsOf` — the
  *   departing owner's rows, the leaf's second keyed read — turns on the rename's departing-group preview (the r4
  *   review's M9; a delete needs no second read, the write's own owner read IS the departing group); without it the
  *   zone read stands in, filtered to the departing owner (the r4 review's nit 1); `refusalOf` is `previewRefusal` of
- *   `check.mjs` and lets a record leave a name that is already refused (see {@link previewRemaining})
+ *   `check.mjs` and lets a record leave a name that is already refused (see {@link previewRemaining}); `lookOf` is
+ *   `previewAside` of the same module, for {@link judge}
  * @returns {{ fields: object }|undefined} the normalized fields, or `undefined` for a delete
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
@@ -507,7 +639,9 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 	// derived-key derivation further down as the BAD_OWNER it is — the previews run only when the key derives.
 	let ownerKey = null;
 	if (zone && typeof deps.rrsetsOf === "function") {
-		const previewRow = { ...merged, view: merged.view ?? null, source: merged.source ?? "manual", ...(out.records !== undefined ? { records: out.records } : {}) };
+		// An update keeps the record's `id`: by it the row is the same one before and after.
+		const id = current?.id === undefined ? {} : { id: current.id };
+		const previewRow = { ...merged, ...id, view: merged.view ?? null, source: merged.source ?? "manual", ...(out.records !== undefined ? { records: out.records } : {}) };
 		try {
 			ownerKey = rrsetOwnerOf(previewRow);
 		} catch (err) {
@@ -522,9 +656,13 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 				.filter((r) => !(isDelete && current && r.id === current.id))
 				.map((r) => (!isDelete && current && r.id === current.id ? previewRow : r));
 			if (!isDelete && !group.some((r) => r === previewRow)) group.push(previewRow);
-			// A delete only takes away, so it is judged as what stays behind (CLDMV/digby#77); every other write is checked in full.
+			// A delete only takes away, so it is judged as what stays behind (CLDMV/digby#77); every other write by what it
+			// makes worse (see `judgeSave`). A change of view, name or TTL alone keeps the stored values.
 			if (isDelete) previewRemaining(zoneValueOf(zone), owned, group, deps.refusalOf);
-			else previewZone(zoneValueOf(zone), group);
+			else {
+				const kept = out.records === undefined && (out.type === undefined || out.type === current?.type);
+				judgeSave(zoneValueOf(zone), owned, group, previewRow, { kept, lookOf: deps.lookOf });
+			}
 		}
 	}
 	// RULE (the group the row is LEAVING is previewed too, the r4 review's M9): an update that renames the row away
@@ -642,7 +780,7 @@ export function rrsetKeyOf(rrset) {
  * @param {object} row
  * @returns {string|null}
  */
-function rowOwnerKey(row) {
+export function rowOwnerKey(row) {
 	if (typeof row?.owner === "string" && row.owner) return row.owner;
 	if (typeof row?.zone !== "string" || typeof row?.name !== "string") return null;
 	try {

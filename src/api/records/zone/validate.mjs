@@ -25,6 +25,7 @@
 
 import { recordsOfZone } from "../../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
+import { previewAside } from "../../../lib/check.mjs";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey, zoneByKey, zoneKeyOfRow } from "../../../lib/compiler.mjs";
 import { activeHolds } from "../../../lib/holds.mjs";
@@ -70,7 +71,7 @@ export async function validate(mutation, current, by) {
 	}
 	let result;
 	try {
-		result = validateZoneWrite(mutation, current, by, { zoneOf, rrsetsOf });
+		result = validateZoneWrite(mutation, current, by, { zoneOf, rrsetsOf, lookOf: previewAside });
 	} catch (err) {
 		throw toAnswer(err);
 	}

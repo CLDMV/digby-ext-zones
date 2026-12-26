@@ -17,15 +17,18 @@
  * Slothlet leaf — exposed at `self.zones.visibility({ zone, change })`: the editor's flip warning (CLDMV/digby#64
  * §10.6). The rrset preview is owner-local and content-blind, so it cannot see a zone-wide change: this leaf loads
  * the zone's stored rrsets, applies the draft, and derives visibility before and after — the address summary and
- * the §10.5 derivation, nothing compiled, nothing written. A zone that is not stored answers null. A draft whose
- * names do not parse faults (fail closed, digby#59 part 3 — the editor's drafts are its own rows).
+ * the §10.5 derivation, nothing served, nothing written. A zone that is not stored answers null. A draft whose
+ * names do not parse faults (fail closed, digby#59 part 3 — the editor's drafts are its own rows). A draft is
+ * judged as its save would be; records that are set aside already don't stop the answer (CLDMV/digby#77).
  */
 
 import { recordsOfZone } from "../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
-import { foldKey, visibilityOf, zoneByKey } from "../../lib/compiler.mjs";
-import { rrsetKeyOf, toAnswer } from "../../lib/records.mjs";
+import { previewAside, previewRefusal } from "../../lib/check.mjs";
+import { foldKey, unknownEffective, zoneByKey } from "../../lib/compiler.mjs";
+import { visibilityNow } from "../../lib/privacy.mjs";
+import { judgeSave, previewRemaining, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
 /**
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
@@ -50,10 +53,10 @@ export default async function visibility(what) {
 		if (!zoneRow) return null;
 		const rows = (await recordsOfZone(key, self.host.records)).readable;
 		const privateRanges = await self.host.settings.get("privateRanges");
-		const before = visibilityOf(zoneValue(zoneRow), rows, privateRanges);
+		const value = zoneValueOf(zoneRow);
 		const applied = applyDraft(rows, change, key);
-		const after = visibilityOf(zoneValue(zoneRow), applied, privateRanges);
-		return { zone: zoneRow.name, before: pick(before), after: pick(after) };
+		judgeDraft(value, rows, applied, change, key);
+		return { zone: zoneRow.name, before: report(value, rows, privateRanges), after: report(value, applied, privateRanges) };
 	} catch (err) {
 		// The read command's answer boundary: a ZoneError refusal becomes an answer (the draft broke a rule the
 		// record preview would refuse at save); a store fault propagates as the fault it is.
@@ -61,14 +64,26 @@ export default async function visibility(what) {
 	}
 }
 
-/** The zone value the derivation reads (the visibility field rides; the draft never changes it). */
-function zoneValue(row) {
-	return { name: row.name, kind: row.kind, soa: row.soa, defaultTtl: row.defaultTtl, forward: row.forward, secondary: row.secondary, disabled: row.disabled === true, privateAddresses: row.privateAddresses ?? "local", visibility: row.visibility ?? "auto" };
+/**
+ * The draft, judged as its save: a `set` by the rows of its name, and the name a stored record leaves (a delete, the old
+ * name of a rename) by what stays behind there. A name that can't be read has no rows: a draft with one is refused by itself.
+ */
+function judgeDraft(value, rows, applied, { op, rrset: draft }, zoneKey) {
+	const at = (list, name) => list.filter((row) => row !== draft && name !== null && rowOwnerKey(row) === name);
+	const name = op === "set" ? rowOwnerKey({ zone: zoneKey, name: draft.name }) : null;
+	if (op === "set") judgeSave(value, at(rows, name), [...at(applied, name), draft], draft, { lookOf: previewAside });
+	const kept = new Set(applied);
+	const gone = rows.find((row) => !kept.has(row));
+	const left = gone ? rowOwnerKey(gone) : null;
+	if (left === null || left === name) return;
+	previewRemaining(value, at(rows, left), at(applied, left), previewRefusal);
 }
 
 /** The report the answer carries: the effective value and its reason, not the detail the operator does not need here. */
-function pick(report) {
-	return { effective: report.effective, reason: report.reason };
+function report(value, rows, privateRanges) {
+	const found = visibilityNow(value, rows, privateRanges, true);
+	if (found === null) return { effective: unknownEffective(value), reason: "AUTO_UNKNOWN" };
+	return { effective: found.visibility.effective, reason: found.visibility.reason };
 }
 
 /**
@@ -84,6 +99,8 @@ function applyDraft(rows, change, zoneKey) {
 	const draft = change.rrset;
 	const matches = (row) => {
 		if (typeof draft.id === "string" && draft.id) return row.id === draft.id;
+		// A stored row whose name can't be read is set aside and is no draft's: it has no key to compare.
+		if (rowOwnerKey({ zone: row.zone, name: row.name }) === null) return false;
 		const key = rrsetKeyOf({ zone: row.zone, name: row.name, type: row.type, view: row.view ?? null, source: row.source ?? "manual" });
 		return key === draftKey();
 	};

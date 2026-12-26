@@ -45,14 +45,21 @@ const MISSES = 8;
  * @param {object[]} rows - the owner's rrset rows
  * @param {string[]} ranges - the raw `privateRanges` setting
  * @param {object[]} table - the parsed table
- * @returns {{ state: "none"|"public"|"private", owners: Map<string, boolean> }|null} null when the compiler refuses the content: nobody can say
+ * @param {{ strict?: boolean }} [how] - `strict` for the name being written (see `visibilityDetail`)
+ * @returns {{ state: "none"|"public"|"private", owners: Map<string, boolean> }|null} null when nobody can say. `owners`
+ *   are those with a name in the zone: the address of a row without one counts for the state, and is on no list.
  */
-function summary(probe, rows, ranges, table) {
-	const found = visibilityNow(probe, rows, ranges, true);
+function summary(probe, rows, ranges, table, how) {
+	const found = visibilityNow(probe, rows, ranges, true, how);
 	if (found === null) return null;
 	const owners = new Map();
-	for (const { owner, bytes } of found.addresses) owners.set(owner, owners.get(owner) === true || !isPrivate(table, bytes));
-	const state = owners.size === 0 ? "none" : [...owners.values()].some(Boolean) ? "public" : "private";
+	let state = "none";
+	for (const { owner, bytes, outside } of found.addresses) {
+		const isPublic = !isPrivate(table, bytes);
+		if (isPublic) state = "public";
+		else if (state === "none") state = "private";
+		if (!outside) owners.set(owner, owners.get(owner) === true || isPublic);
+	}
 	return { state, owners };
 }
 
@@ -136,8 +143,9 @@ export function createAddresses({ readSetting }) {
 			if (priorKey !== null) owners.push({ key: priorKey, before: priorRows, after: priorRows.filter(others) });
 			owners.push({ key: ownerKey, before: ownerRows, after: [...ownerRows.filter(others), ...written] });
 			for (const owner of owners) {
-				owner.was = summary(probe, owner.before, ranges, table)?.state ?? null;
-				owner.now = summary(probe, owner.after, ranges, table)?.state ?? null;
+				// Strict: a save at the name of a record that is set aside holds every time (CLDMV/digby#77).
+				owner.was = summary(probe, owner.before, ranges, table, { strict: true })?.state ?? null;
+				owner.now = summary(probe, owner.after, ranges, table, { strict: true })?.state ?? null;
 				// An owner that lost its addresses is taken off the list at once, one that kept only private ones is noted as such.
 				const list = lists.get(zoneKey);
 				if (list !== undefined && owner.now === "none") list.delete(owner.key);

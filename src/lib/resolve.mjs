@@ -17,8 +17,8 @@ import { foldKey, IMPLICIT_VIEW } from "./compiler.mjs";
 // 1–32 characters, a lowercase letter first, no trailing hyphen — IMPLICIT_VIEW's "all" is never a view).
 const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const isViewName = (name) => typeof name === "string" && VIEW_NAME.test(name);
-import { previewRefusal } from "./check.mjs";
-import { previewRemaining, previewZone, rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { previewAside, previewRefusal } from "./check.mjs";
+import { judge, previewRemaining, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 // The builder's refusals go out as ANSWERS (an action that says no ran correctly — reverted with the reason, never
 // parked): the same shape the record leaves and the resolve leaf answer with, browser-safe.
@@ -359,13 +359,20 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			const zoneValue = { ...zoneValueOf(zoneRow) };
 			if (namesView && zoneValue.kind === "forward") zoneValue.forward = { ...zoneValue.forward, views: forward.after };
 			if (namesView && zoneValue.kind === "stub") zoneValue.secondary = { ...zoneValue.secondary, views: forward.after };
-			const post = postRows.map((row) => rrsetValueOf(row));
+			// The values keep the row's `id`: by it a row is the same one before and after.
+			const valueOf = (row) => ({ ...rrsetValueOf(row), id: row.id });
+			const post = postRows.map(valueOf);
+			const stored = rrsetRows.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name))).map(valueOf);
 			// A drop only takes away, so it is judged as what stays behind the touched names (CLDMV/digby#77); a replace is
-			// checked in full.
-			if (action === "drop") {
-				const stored = rrsetRows.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name))).map((row) => rrsetValueOf(row));
-				previewRemaining(zoneValue, stored, post, previewRefusal);
-			} else previewZone(zoneValue, post);
+			// judged as a save, by what it makes worse. It writes the rows it moves and the ones a choice changes.
+			if (action === "drop") previewRemaining(zoneValue, stored, post, previewRefusal);
+			else {
+				const changed = new Set(moving.map((row) => row.id));
+				for (const { choice, existingRow } of applied.values()) if (choice !== "keep") changed.add(existingRow.id);
+				const written = post.filter((row) => changed.has(row.id));
+				// Nothing here is newly typed: every value is a stored one, and each is tried.
+				judge(zoneValue, stored, post, { written, was: zoneValueOf(zoneRow), parse: () => true, lookOf: previewAside });
+			}
 		// catch-exempt: the plan's preview — a zone that would be refused afterwards is REPORTED here (the dry run reports everything, the real run throws it before any write); the zone's other planning continues. Anything that is not a ZoneError is a code fault and propagates
 		} catch (err) {
 			// WIRE_NOT_READY is this package's own wiring and says nothing about the zone, so it is no refusal (CLDMV/digby#97).
