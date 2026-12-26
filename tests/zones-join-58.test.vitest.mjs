@@ -19,7 +19,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN, SOA, startHost } from "./helpers/holds-host.mjs";
+import { SOA, startHost } from "./helpers/holds-host.mjs";
 
 const GOOD = "good.example.com.";
 
@@ -37,8 +37,7 @@ describe("zones.get by the index", () => {
 		const db = h.t.storage.raw;
 		const found = db.prepare("SELECT data FROM store__records WHERE record_type = 'zone' AND id = ?").get(made.record.id);
 		db.prepare("UPDATE store__records SET data = ? WHERE record_type = 'zone' AND id = ?").run(JSON.stringify({ ...JSON.parse(found.data), key: null }), made.record.id);
-		await h.barrier();
-		const got = await h.t.actions.act("zones.get", [GOOD], ADMIN);
+		const got = await h.t.api.zones.get(GOOD);
 		expect([got?.id, got?.rrsets.length], "J5").toEqual([made.record.id, 1]);
 	}, 120_000);
 });
