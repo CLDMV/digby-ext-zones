@@ -29,7 +29,7 @@
 				known: "No record is known to be set aside."
 			},
 			zones: "{count, plural, one {Digby can't read the name of 1 zone, so it isn't served.} other {Digby can't read the names of # zones, so they aren't served.}}",
-			kept: "{count, plural, one {Digby can't read the name of 1 zone, so changes to it aren't taken over.} other {Digby can't read the names of # zones, so changes to them aren't taken over.}}",
+			kept: "{count, plural, one {Digby can't read the name of 1 zone. Changes to it aren't taken over, and after a restart it answers with an error.} other {Digby can't read the names of # zones. Changes to them aren't taken over, and after a restart they answer with an error.}}",
 			spare: "{count, plural, one {Digby can't read the name in 1 extra zone entry. The zone itself isn't affected.} other {Digby can't read the names in # extra zone entries. The zones themselves aren't affected.}}",
 			some: {
 				broken: "{count, plural, one {Digby has set 1 record aside because something in it is wrong. Devices that ask for it get an error until it is repaired.} other {Digby has set # records aside because something in them is wrong. Devices that ask for them get an error until they are repaired.}}",
