@@ -33,8 +33,6 @@ const zones = new Map();
  * `state`: `kept` (it stands under its key), `spare` (another stored zone has its key) or `out` (no readable key either).
  */
 let lost = { zones: [], records: [] };
-/** Is a record kept that is in its zone by its `owner` alone? */
-let placed = false;
 let ready = false;
 let failing = false;
 let version = 0;
@@ -103,18 +101,18 @@ function shown() {
 				zone.disabled,
 				zone.rows.map((row) => [row.id, row.owner, row.type, row.view, row.source, row.code, row.message, row.where])
 			]),
-		lostEntries().map((entry) => [entry.id, entry.what, safeText(entry.stored), entry.state, entry.owner, entry.type, entry.view, entry.source])
+		lostEntries().map((entry) => [entry.id, entry.what, safeText(entry.stored), entry.state, entry.disabled, entry.differs, entry.owner, entry.type, entry.view, entry.source])
 	]);
+}
+
+/** Does a stored zone's name say another zone than its key, so that name has a mark too? */
+export function namesElsewhere() {
+	return lost.zones.some((entry) => entry.differs);
 }
 
 /** Does a stored zone with neither a readable name nor key keep the pass from deleting left-overs? As the last saved pass found. */
 export function sweepStopped() {
 	return lost.zones.some((entry) => entry.state === "out");
-}
-
-/** As the last pass that read all records found: is one in its zone by its `owner` alone? */
-export function placedRecords() {
-	return placed;
 }
 
 /** Everything that is in no zone, sorted by `id`. */
@@ -167,8 +165,7 @@ function lostRow({ id, what, state, under, differs, disabled, owner, type, view,
  * reads them all, so a pass by zone only drops those it has seen in a zone again.
  * @returns {string[]} the lines to log
  */
-function writeLost({ zones: zoneRows, records, seen, placed: found = 0 }) {
-	if (records !== null) placed = found > 0;
+function writeLost({ zones: zoneRows, records, seen }) {
 	const before = new Set(lostEntries().map((entry) => entry.id));
 	const blind = sweepStopped();
 	lost = {
@@ -266,7 +263,6 @@ export function clearAside() {
 	counted(() => {
 		zones.clear();
 		lost = { zones: [], records: [] };
-		placed = false;
 		ready = false;
 		failing = false;
 	});

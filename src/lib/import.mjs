@@ -154,7 +154,7 @@ export async function importZoneFile(text, options = {}, deps) {
 	}
 	const items = [
 		...diff.removes.map((row) => ({ op: "delete", id: row.id, owner: row.name, type: row.type })),
-		...diff.updates.map(({ row, rrset }) => ({ op: "update", id: row.id, fields: { ttl: rrset.ttl, records: rrset.records, comment: rrset.comment ?? null }, ifRevision: row.rowVersion, base: { ...row }, owner: rrset.name, type: rrset.type })),
+		...diff.updates.map(({ row, rrset }) => ({ op: "update", id: row.id, fields: { ttl: rrset.ttl, records: rrset.records, comment: rrset.comment ?? null }, ifRevision: row.rowVersion, base: { ...(deps.storedRow?.(row.id) ?? row) }, owner: rrset.name, type: rrset.type })),
 		...diff.creates.map((rrset) => ({ op: "create", id: UUID.TB().toString(), fields: { zone: zoneName, name: rrset.name, type: rrset.type, view: null, ttl: rrset.ttl, records: rrset.records, comment: rrset.comment ?? null, source: "manual" }, owner: rrset.name, type: rrset.type }))
 	];
 	for (let at = 0; at < items.length; at += IMPORT_BATCH_MAX) {

@@ -31,6 +31,7 @@
  * the journal parks, and a validation "no" must go back to the caller.
  */
 
+import { recordsOfZone } from "../../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { previewRefusal } from "../../../lib/check.mjs";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
@@ -96,7 +97,9 @@ export async function validate(mutation, current, by) {
 					priorKey = null; // an unreadable record: no departing read, the lib rules decide with what they have
 				}
 			}
-			find = self.host.records.find;
+			// The privacy switch reads the whole zone's records, as every reader of one zone does (CLDMV/digby#120).
+			const reader = { find: self.host.records.find, get: self.host.records.get };
+			find = async (type, filter) => (type === "rrset" && filter.zone !== undefined ? (await recordsOfZone(filter.zone, reader)).readable : reader.find(type, filter));
 			const reads = [find("zone", { key: zoneKey }), find("rrset", { owner: ownerKey })];
 			if (priorKey !== null) reads.push(find("rrset", { owner: priorKey }));
 			const [zoneRows, ownerRead, priorRead] = await Promise.all(reads);

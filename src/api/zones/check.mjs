@@ -20,6 +20,7 @@
  * leaves (digby#14).
  */
 
+import { recordsOfZone } from "../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { foldKey, zoneByKey } from "../../lib/compiler.mjs";
 import { checkZone } from "../../lib/check.mjs";
@@ -34,7 +35,7 @@ export default async function check(name) {
 	const key = foldKey(name);
 	const zone = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 	if (!zone) return null;
-	const rows = await self.host.records.find("rrset", { zone: key });
+	const rows = (await recordsOfZone(key, self.host.records)).readable;
 	// The raw `privateRanges` setting — the leaf runs as this extension (an identity-scoped read), the table the
 	// check's warnings and the visibility report derive from.
 	const privateRanges = await self.host.settings.get("privateRanges");

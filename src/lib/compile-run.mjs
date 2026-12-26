@@ -51,10 +51,12 @@ import {
 	heldNow,
 	settleHolds,
 	stand,
-	stoodAs
+	stoodAs,
+	remember,
+	recordsOfZone
 } from "./state.mjs";
 import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
-import { placedRecords, sweepStopped, writeAside } from "./aside-state.mjs";
+import { namesElsewhere, sweepStopped, writeAside } from "./aside-state.mjs";
 
 /**
  * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
@@ -231,6 +233,7 @@ export async function compileAll({
 	query,
 	apply,
 	find,
+	get,
 	options = {},
 	snapshots = libSnapshots,
 	marks = snapshots === libSnapshots ? libMarks : null,
@@ -246,7 +249,7 @@ export async function compileAll({
 	// switched off and on belongs to the activation that asked for it (section 4.6).
 	const startEpoch = marks ? marks.epoch() : 0;
 	const record = marks ? asideRecord({ marks, startEpoch, log, afterCommit, item }) : null;
-	const run = () => compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item, record });
+	const run = () => compileAllOnce({ query, apply, find, get, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item, record });
 	return enqueue(run);
 }
 
@@ -255,7 +258,7 @@ export async function compileAll({
  * @param {object} opts - as {@link compileAll}
  * @returns {Promise<Array<{ zone: string, ok: boolean, serial?: number, changed?: boolean, code?: string|null, fault?: boolean, error?: unknown, message?: string }>>}
  */
-async function compileAllOnce({ query, apply, find, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item, record }) {
+async function compileAllOnce({ query, apply, find, get, options, snapshots, marks, visibility, log, zones, readSetting, afterCommit, startEpoch, due, item, record }) {
 	// A pass from an earlier epoch leaves the marks alone, can't finish the activation that came after it, and writes no
 	// snapshot into it (section 4.6). With no marks the pass keeps none; `live()` is then false, but a pass over its own
 	// snapshot store has no epoch to be behind, so it always writes (`mayWrite`).
@@ -280,7 +283,9 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 	// named. Absent, the pass is the full one — the boot compile and `recompile` — which stays the authority.
 	// The first pass after the last unreadable zone is gone is a full one: the left-overs kept back meanwhile are in zones no
 	// change announcement names any more (CLDMV/digby#120).
-	const caughtUp = marks !== null && unreadZones.length === 0 && sweepStopped();
+	// Once it is repaired, one full pass: after a zone that stopped the sweep, or one that kept a mark under another name.
+	const repaired = sweepStopped() || (namesElsewhere() && ![...damaged.values(), ...spare].some((row) => storedKey(row.name) !== null));
+	const caughtUp = marks !== null && unreadZones.length === 0 && repaired;
 	const only = !caughtUp && Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
 	let privateTable = [];
 	let ranges = [];
@@ -312,14 +317,14 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		// each dirty zone's rows come from `find("rrset", { zone })` — the stored zone field IS the folded form (the r2
 		// review's S5) — never a full read of the rrset table with a `foldKey` per row, which cost O(total rows) per pass
 		// in zones' own code however few zones were dirty.
-		// A read by zone misses a record that is in its zone by `owner` alone, so while there is one the pass reads them all.
-		if (only && typeof find === "function" && !(marks !== null && placedRecords())) {
-			const keyed = await Promise.all([...only].map(async (key) => [key, await find("rrset", { zone: key })]));
+		if (only && typeof find === "function") {
+			const keyed = await Promise.all([...only].map(async (key) => [key, await recordsOfZone(key, { find, get })]));
 			rrsetRows = [];
-			for (const [key, rows] of keyed) {
-				const list = Array.isArray(rows) ? rows : [];
-				byZone.set(key, list);
-				rrsetRows.push(...list);
+			for (const [key, read] of keyed) {
+				byZone.set(key, read.readable);
+				rrsetRows.push(...read.readable);
+				for (const [id, value] of read.damaged) unread.set(id, value);
+				for (const [id, row] of read.stored) storedRecords.set(id, row);
 			}
 		} else {
 			const records = readRecordRows(await query("rrset"));
@@ -331,6 +336,12 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 				let list = byZone.get(rr.zone);
 				if (!list) byZone.set(rr.zone, (list = []));
 				list.push(rr);
+			}
+		}
+		if (live()) {
+			for (const zone of zoneRows) {
+				const key = foldKey(zone.name);
+				if (!only || only.has(key)) remember(key, (byZone.get(key) ?? []).map((rr) => rr.id));
 			}
 		}
 	} catch (err) {
@@ -697,7 +708,7 @@ async function compileAllOnce({ query, apply, find, options, snapshots, marks, v
 		...spare.map((row) => ({ row, state: "spare" })),
 		...unreadZones.map((row) => ({ row, state: "out" }))
 	];
-	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []), placed: unread.size };
+	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []) };
 	record?.end({ gone: { only, stored }, ready: !only, served: !due && !item, lost });
 	return results;
 }

@@ -21,6 +21,7 @@
  * names do not parse faults (fail closed, digby#59 part 3 — the editor's drafts are its own rows).
  */
 
+import { recordsOfZone } from "../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { foldKey, visibilityOf, zoneByKey } from "../../lib/compiler.mjs";
@@ -47,7 +48,7 @@ export default async function visibility(what) {
 		const key = foldKey(zone);
 		const zoneRow = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 		if (!zoneRow) return null;
-		const rows = await self.host.records.find("rrset", { zone: key });
+		const rows = (await recordsOfZone(key, self.host.records)).readable;
 		const privateRanges = await self.host.settings.get("privateRanges");
 		const before = visibilityOf(zoneValue(zoneRow), rows, privateRanges);
 		const applied = applyDraft(rows, change, key);

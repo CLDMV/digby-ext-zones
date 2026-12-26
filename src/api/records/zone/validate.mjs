@@ -23,6 +23,7 @@
  * journal parks, and a validation "no" must go back to the caller.
  */
 
+import { recordsOfZone } from "../../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey, zoneByKey, zoneKeyOfRow } from "../../../lib/compiler.mjs";
@@ -62,7 +63,7 @@ export async function validate(mutation, current, by) {
 			key = null; // an unparseable name: the leaf reads nothing, the lib rules refuse the write
 		}
 		if (key !== null) {
-			const [zoneRows, rows] = await Promise.all([self.host.records.find("zone", { key }), self.host.records.find("rrset", { zone: key })]);
+			const [zoneRows, { readable: rows }] = await Promise.all([self.host.records.find("zone", { key }), recordsOfZone(key, self.host.records)]);
 			zoneOf = () => zoneByKey(zoneRows)?.zone ?? null;
 			rrsetsOf = () => rows;
 		}

@@ -22,6 +22,7 @@
  * option shapes and wires the store accessors. Not published: the host's surface (the operator's tool, digby#14).
  */
 
+import { recordsOfZone } from "../../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { foldKey, zoneByKey } from "../../../lib/compiler.mjs";
@@ -54,11 +55,16 @@ export default async function file(text, options = {}) {
 	}
 	// The stored record behind the zone the import reads, for the write's `base` (CLDMV/digby#120).
 	let found = null;
+	let records = null;
 	try {
 		return await importZoneFile(text, opts, {
 			zoneOf: async (name) => (found = zoneByKey(await self.host.records.find("zone", { key: foldKey(name) })))?.zone ?? null,
 			storedOf: () => found?.stored ?? null,
-			rrsetsOf: async (name) => self.host.records.find("rrset", { zone: foldKey(name) }),
+			rrsetsOf: async (name) => {
+				records = await recordsOfZone(foldKey(name), self.host.records);
+				return records.readable;
+			},
+			storedRow: (id) => records?.stored.get(id) ?? null,
 			apply: (mutation) => self.host.records.apply(mutation)
 		});
 	} catch (err) {

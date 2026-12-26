@@ -497,6 +497,7 @@ export function activate(context) {
 			...extra,
 			query: (type) => recordsQuery(type),
 			find: (type, filter) => recordsFind(type, filter),
+			get: (type, id) => recordsGet(type, id),
 			apply: (mutation) => recordsApply(mutation),
 			readSetting: (name) => settingsGet(name),
 			afterCommit,

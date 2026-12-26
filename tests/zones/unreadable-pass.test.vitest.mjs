@@ -54,6 +54,7 @@ function store() {
 		s.finds++;
 		return structuredClone(s.rrsets.filter((r) => r.zone === filter.zone));
 	};
+	s.get = async (_type, id) => structuredClone(s.rrsets.find((r) => r.id === id) ?? null);
 	s.apply = async (mutation) => {
 		if (mutation.op === "delete") {
 			s.deleted.push(mutation.id);
@@ -68,7 +69,7 @@ function store() {
 	};
 	return s;
 }
-const pass = (s, over = {}) => compileAll({ query: s.query, find: s.find, apply: s.apply, options: { now: T }, log: (line) => s.lines.push(line), ...over });
+const pass = (s, over = {}) => compileAll({ query: s.query, find: s.find, get: s.get, apply: s.apply, options: { now: T }, log: (line) => s.lines.push(line), ...over });
 const good = (results) => results.find((r) => r.zone === GOOD);
 const lost = () => asideRows().filter((r) => r.lost);
 const sweepLines = (s) => s.lines.filter((line) => line.includes("no left-over record of a removed zone is deleted"));
@@ -133,7 +134,7 @@ describe("a record whose zone can't be read", () => {
 	const owned = (name) => ({ ...text(5, name), owner: `${GOOD}|${name}` });
 	const setAside = () => asideRows().filter((r) => !r.lost).map((r) => [r.id, r.zone, r.code]);
 
-	it("row U8: one whose owner names its zone is set aside there, and a pass by zone reads all records for it", async () => {
+	it("row U8: one whose owner names its zone is set aside there, and stays so in a pass by zone", async () => {
 		const s = store();
 		const bad = owned(`u.${GOOD}`);
 		s.rrsets.push(bad);
@@ -143,9 +144,20 @@ describe("a record whose zone can't be read", () => {
 		s.queries.length = 0;
 		const results = await pass(s, { zones: [GOOD] });
 		expect(good(results), "U8 the good zone").toMatchObject({ ok: true, changed: true });
-		expect([s.queries.includes("rrset"), s.finds], "U8 all records are read").toEqual([true, 0]);
+		expect([s.queries.includes("rrset"), s.finds], "U8 only its zone is read").toEqual([false, 1]);
 		expect(setAside(), "U8 still set aside").toEqual([[bad.id, GOOD, "BAD_ZONE"]]);
 		expect(s.deleted, "U8 nothing is deleted").toEqual([]);
+	});
+
+	it("row U10: one damaged after a clean pass is found by the next pass by zone", async () => {
+		const s = store();
+		const bad = { ...owned(`u.${GOOD}`), zone: GOOD };
+		s.rrsets.push(bad);
+		await pass(s);
+		bad.zone = 5;
+		await pass(s, { zones: [GOOD] });
+		await pass(s, { zones: [GOOD] });
+		expect([setAside(), s.queries.filter((type) => type === "rrset").length], "U10").toEqual([[[bad.id, GOOD, "BAD_ZONE"]], 1]);
 	});
 
 	it("row U9: a name with a bar in it is cut off the end of the owner", async () => {
@@ -160,9 +172,9 @@ describe("a record whose zone can't be read", () => {
 describe("the one function for stored rows", () => {
 	it("row Z1: a zone by key is the readable one also when the extra entry is first, and the stored row comes with it", () => {
 		const extra = zoneRow("z-a", null, GOOD);
-		const real = zoneRow("z-b", GOOD);
+		const real = zoneRow("z-b", GOOD, "Good.Example.Com.");
 		const found = zoneByKey([extra, real]);
-		expect([found.zone.id, found.stored === real, found.damaged], "Z1").toEqual(["z-b", true, false]);
+		expect([found.zone.id, found.zone.key, found.stored === real, found.damaged], "Z1").toEqual(["z-b", GOOD, true, false]);
 	});
 
 	it("row Z2: a damaged one is read under its folded key and written against what is stored", () => {
@@ -331,6 +343,25 @@ describe("a zone whose name can't be read and whose key can", () => {
 		clearSnapshots();
 		await pass(s);
 		expect([snapshotOf(DAMAGED), failures().has(DAMAGED)], "K7 after a restart").toEqual([null, false]);
+	});
+
+	it("row K8: once the name fits the key again, the other name's mark goes with the next pass by zone", async () => {
+		const s = two();
+		s.zones.find((z) => z.id === "z-d").name = OTHER;
+		await pass(s);
+		s.zones.find((z) => z.id === "z-d").name = DAMAGED;
+		await pass(s, { zones: [DAMAGED] });
+		expect(failures().has(OTHER), "K8").toBe(false);
+	});
+
+	it("row K9: switching a damaged zone off tells the page", async () => {
+		const s = two();
+		damage(s);
+		await pass(s);
+		const { version } = asideStatus();
+		s.zones.find((z) => z.id === "z-d").disabled = true;
+		await pass(s);
+		expect(asideStatus().version > version, "K9").toBe(true);
 	});
 
 	it("row K5: of two unreadable ones with one key the lowest id stands, in either order", async () => {

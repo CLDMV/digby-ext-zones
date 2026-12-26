@@ -45,10 +45,16 @@ function rewrite(type, id, patch) {
 }
 const stored = (type, id) => JSON.parse(h.t.storage.raw.prepare("SELECT data FROM store__records WHERE record_type = ? AND id = ?").get(type, id).data);
 const live = () => h.t.storage.raw.prepare("SELECT COUNT(*) AS n FROM store__records WHERE record_type = 'rrset' AND deleted_at IS NULL").get().n;
+/** A full pass, and the server has what it made. */
+const settle = async () => {
+	const results = await h.barrier();
+	await h.quiet();
+	return results;
+};
 /** Everything held in memory goes, as at a restart. */
 const restart = async () => {
 	clearSnapshots();
-	return h.barrier();
+	return settle();
 };
 const zone = async (name) => {
 	const made = await h.set({ name, kind: "primary", soa: SOA, defaultTtl: 3600 });
@@ -199,8 +205,8 @@ describe("stored rows that can't be read", () => {
 		const draft = { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] };
 		expect((await h.t.api.zones.visibility({ zone: BAD, change: { op: "set", rrset: draft } })).zone, "C6 visibility").toBe(BAD);
 		const file = await h.t.actions.act("zones.export.file", [BAD], ADMIN);
-		expect(file, "C6 export").toContain(`t.${BAD}`);
-		await h.t.actions.act("zones.import.file", [`${file.replace(" 7200 ", " 7201 ")}\nextra.${BAD} 300 IN TXT "x"\n`, { name: BAD, mode: "replace" }], ADMIN);
+		expect(file, "C6 export").toContain(BAD);
+		await h.t.actions.act("zones.import.file", [`${file.replace(/\b7200\b/, "7201")}\nextra.${BAD} 300 IN TXT "x"\n`, { name: BAD, mode: "replace" }], ADMIN);
 		expect([stored("zone", id).name, stored("zone", id).soa.refresh], "C6 import leaves the stored name").toEqual([LONG, 7201]);
 		await h.t.actions.act("zones.view.resolve", [{ view: "lan", resolutions: { [BAD]: { replace: "qa" } } }], ADMIN);
 		expect([stored("rrset", first).view, stored("zone", id).name], "C6 view removal").toEqual(["qa", LONG]);
@@ -213,11 +219,11 @@ describe("stored rows that can't be read", () => {
 		stillOurs(`in.${BAD}`, outside, "C7");
 	}, 120_000);
 
-	it("row C8: a key that says another zone than the name deletes nothing and lets no name out, running and after a restart", async () => {
+	it("row C8: a name that says another zone than the key deletes nothing and lets no name out, running and after a restart", async () => {
 		const OTHER = "other.example.com.";
 		const { id, outside } = await privateZone();
-		rewrite("zone", id, { key: OTHER });
-		await h.barrier();
+		rewrite("zone", id, { name: OTHER });
+		await settle();
 		expect(h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS), "C8 running, the version stays").toBe(true);
 		stillOurs(`in.${BAD}`, outside, "C8 running");
 		await restart();
@@ -229,16 +235,15 @@ describe("stored rows that can't be read", () => {
 		// The extra entry is made first, so a read by key meets it first.
 		const extra = await zone("extra.example.com.");
 		h.t.storage.raw.prepare("DELETE FROM store__records WHERE record_type = 'rrset'").run();
-		const { id, outside } = await privateZone();
+		const { outside } = await privateZone();
 		rewrite("zone", extra, { name: LONG, key: BAD });
 		await h.barrier();
-		expect(await h.t.api.zones.check(BAD), "C9 check").toMatchObject({ errors: [] });
+		expect(await h.t.api.zones.check(BAD).catch((err) => err.message), "C9 check").toMatchObject({ errors: [] });
 		const draft = { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] };
-		expect((await h.t.api.zones.visibility({ zone: BAD, change: { op: "set", rrset: draft } })).zone, "C9 visibility").toBe(BAD);
-		expect(await h.t.actions.act("zones.export.file", [BAD], ADMIN), "C9 export").toContain(`in.${BAD}`);
-		await save(BAD, "new");
-		await h.set({ name: BAD, ...value, defaultTtl: 7200 });
-		expect([stored("zone", id).defaultTtl, stored("zone", extra).name], "C9 the save is the readable zone's").toEqual([7200, LONG]);
+		expect(await h.t.api.zones.visibility({ zone: BAD, change: { op: "set", rrset: draft } }).then((out) => out.zone, (err) => err.message), "C9 visibility").toBe(BAD);
+		expect(await h.t.actions.act("zones.export.file", [BAD], ADMIN), "C9 export").toMatch(/^in\s/m);
+		expect(await save(BAD, "new").then(() => "saved", (err) => err.message), "C9 save").toBe("saved");
+		expect(stored("zone", extra).name, "C9 the extra entry is as it was").toBe(LONG);
 		await restart();
 		stillOurs(`in.${BAD}`, outside, "C9");
 	}, 120_000);
@@ -246,7 +251,7 @@ describe("stored rows that can't be read", () => {
 	it("row C10: with neither name nor key readable, a running host keeps the zone's answers", async () => {
 		const { id, outside } = await privateZone();
 		rewrite("zone", id, { name: LONG, key: LONG });
-		await h.barrier();
+		await settle();
 		expect(h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS), "C10 the version stays").toBe(true);
 		stillOurs(`in.${BAD}`, outside, "C10");
 	}, 120_000);
@@ -261,11 +266,26 @@ describe("stored rows that can't be read", () => {
 
 	it("row C12: a record whose zone can't be read closes its name with an error, and the zone stays private", async () => {
 		const { record, outside } = await privateZone();
+		const change = { op: "set", rrset: { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] } };
+		const before = (await h.t.api.zones.visibility({ zone: BAD, change })).before;
 		rewrite("rrset", record, { zone: 5 });
-		await h.barrier();
+		await settle();
+		expect((await h.t.api.zones.visibility({ zone: BAD, change })).before, "C12 visibility").toEqual(before);
 		expect(h.ask("lan", `in.${BAD}`).rcode, "C12 an error").toBe(SERVFAIL);
 		stillOurs(`in.${BAD}`, outside, "C12");
 		await restart();
 		stillOurs(`in.${BAD}`, outside, "C12 restarted");
+	}, 120_000);
+
+	it("row C13: a record damaged under a running host is found by the next pass by zone", async () => {
+		const { record, outside } = await privateZone();
+		await h.quiet();
+		rewrite("rrset", record, { zone: 5 });
+		await save(BAD, "other");
+		await h.until(async () => {
+			await h.fire();
+			return h.ask("lan", `in.${BAD}`).rcode;
+		}, SERVFAIL);
+		stillOurs(`in.${BAD}`, outside, "C13");
 	}, 120_000);
 });

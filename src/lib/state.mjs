@@ -22,7 +22,7 @@
  * compile pass writes back (the plan's §6.4: `serial` is server-written).
  */
 
-import { foldKey } from "./compiler.mjs";
+import { foldKey, readRecordRows, zoneKeyOfRecord } from "./compiler.mjs";
 import { clearAside } from "./aside-state.mjs";
 
 /** zone name (folded) → the frozen compiled snapshot of its last successful compile. */
@@ -33,6 +33,8 @@ const metas = new Map();
 const failedMarks = new Map();
 /** A zone record's id → the key it last stood under. */
 const stood = new Map();
+/** A zone's folded key → the ids of the records the last pass that read it found in it. */
+const members = new Map();
 /** zone name (folded) → `{ since, code, message, lan }`: zones that serve an older version than the store holds. */
 const olderMarks = new Map();
 /** The counter the push reads: it goes up with every change to a snapshot or a mark. */
@@ -140,6 +142,7 @@ export function clearSnapshots() {
 	metas.clear();
 	failedMarks.clear();
 	stood.clear();
+	members.clear();
 	olderMarks.clear();
 	holds.clear();
 	// What is known about set-aside records goes with the snapshots it came from.
@@ -163,6 +166,29 @@ export function changes() {
  */
 export function failures() {
 	return new Map(failedMarks);
+}
+
+/** Keep the ids of the records a pass found in the zone `key`. */
+export function remember(key, ids) {
+	members.set(key, ids);
+}
+
+/**
+ * The stored rrset records of one zone, read as `readRecordRows` does (CLDMV/digby#120). A read by `zone` misses a record
+ * whose `zone` can no longer be read, so a record the zone had before and the read doesn't give is read by its id.
+ * @param {string} key - the zone's folded name
+ * @param {{ find: Function, get?: Function }} records - the keyed reads
+ * @returns {Promise<ReturnType<typeof readRecordRows>>}
+ */
+export async function recordsOfZone(key, records) {
+	const rows = [...((await records.find("rrset", { zone: key })) ?? [])];
+	const had = members.get(key);
+	if (had && typeof records.get === "function") {
+		const found = new Set(rows.map((row) => row.id));
+		const missing = await Promise.all(had.filter((id) => !found.has(id)).map((id) => records.get("rrset", id)));
+		rows.push(...missing.filter((row) => row && row.deletedAt == null && zoneKeyOfRecord(row) === key));
+	}
+	return readRecordRows(rows);
 }
 
 /**
