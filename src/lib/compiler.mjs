@@ -29,7 +29,7 @@ import { TYPE, formatName, isNameParseFailure, isWireError, parseName, typeToStr
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 import { ipFamily } from "./ip.mjs";
 import { parseStoredRrset } from "./records.mjs";
-import { addressRecords, isPrivate, parsePrivateRanges, recordBytes } from "./private.mjs";
+import { addressRecords, isPrivate, opensZone, parsePrivateRanges, recordBytes } from "./private.mjs";
 
 /** The rrset source values (#14). `manual` outranks the others inside one view. */
 export const SOURCES = Object.freeze(["manual", "machines", "transfer", "acme"]);
@@ -567,10 +567,11 @@ function resolveTable(options) {
 /**
  * The §10.5 visibility derivation for a content-bearing zone: the locked settings win, then `auto` reads the
  * address summary — `AUTO_PROTECTION_OFF` when protection is off, `AUTO_NO_ADDRESSES` when the zone holds no
- * address records, `AUTO_HAS_PUBLIC` when a public address is served (the detail names the first one's owner and
- * type), `AUTO_ALL_PRIVATE` when every address is private (the detail the count). Targets are never followed.
+ * address records, `AUTO_HAS_PUBLIC` when an address that {@link opensZone} is served (the detail names the first one's
+ * owner and type), `AUTO_ALL_PRIVATE` when none is (the detail the count, and that some belong to devices when not all
+ * are private). Targets are never followed.
  * @param {object} zone
- * @param {Array<{ owner: string, type: number, address: string, bytes: Uint8Array }>} addresses - the summary
+ * @param {Array<{ owner: string, type: number, source: string, address: string, bytes: Uint8Array }>} addresses - the summary
  * @param {Array<object>} table - the parsed private table
  * @returns {{ setting: string, effective: "all"|"private", reason: string, detail: string|null }}
  */
@@ -580,10 +581,10 @@ export function deriveVisibility(zone, addresses, table, unknown = false) {
 	if (locked === "private") return { setting, effective: "private", reason: "LOCKED_PRIVATE", detail: null };
 	if (locked === "all") return { setting, effective: "all", reason: "LOCKED_ALL", detail: null };
 	if (setting === "everyone") return { setting, effective: "all", reason: "AUTO_PROTECTION_OFF", detail: null };
-	const firstPublic = addresses.find((a) => !a.outside && !isPrivate(table, a.bytes));
+	const firstPublic = addresses.find((a) => !a.outside && opensZone(table, a));
 	// No public address is known, and somebody can't say: an address that can't be read, or a public one that only a
 	// row outside the zone holds (digby#77, cases 14 and 22).
-	if (!firstPublic && (unknown || addresses.some((a) => a.outside && !isPrivate(table, a.bytes)))) {
+	if (!firstPublic && (unknown || addresses.some((a) => a.outside && opensZone(table, a)))) {
 		return { setting, effective: "all", reason: "AUTO_UNKNOWN", detail: null };
 	}
 	if (addresses.length === 0) return { setting, effective: "all", reason: "AUTO_NO_ADDRESSES", detail: null };
@@ -592,7 +593,8 @@ export function deriveVisibility(zone, addresses, table, unknown = false) {
 		const carrier = firstPublic.carrier ?? firstPublic.type;
 		return { setting, effective: "all", reason: "AUTO_HAS_PUBLIC", detail: `first public address at "${firstPublic.owner}" (${typeToString(carrier)})` };
 	}
-	return { setting, effective: "private", reason: "AUTO_ALL_PRIVATE", detail: `all ${addresses.length} address records are private` };
+	const belong = addresses.every((a) => isPrivate(table, a.bytes)) ? "are private" : "are private or belong to devices";
+	return { setting, effective: "private", reason: "AUTO_ALL_PRIVATE", detail: `all ${addresses.length} address records ${belong}` };
 }
 
 /**

@@ -14,20 +14,21 @@
  */
 
 /**
- * @fileoverview The private-address matcher and the address summary (CLDMV/digby#64 §10.4): `privateRanges` is a
- * list of CIDR strings the app pins (the one table lives in the app; zones only reads its own `privateRanges`
- * setting), an A or AAAA record is private when its wire bytes fall inside one of the ranges, and the summary walks
+ * @fileoverview The private-address matcher and the address summary (CLDMV/digby#64 §10.4). An address is private when
+ * the codec says so (the standard private ranges, always), or the app's `privateRanges` list holds it, or the list
+ * holds the IPv4 address inside it (CLDMV/digby#103): the list only adds. Which addresses make an automatic zone
+ * visible is {@link opensZone}: public ones a person, a key or a zone transfer brought. The summary walks
  * a compiled snapshot's variants for every address the zone serves — every A and AAAA, glue included, plus the
  * addresses in SVCB/HTTPS `ipv4hint`/`ipv6hint` — so visibility (§10.5) and the stripped copies (§10.4) judge what
  * every variant actually serves.
  *
  * Addresses are matched as BYTES: each range's address is parsed with the wire codec's own A/AAAA presentation
  * parse (no `node:net`, no second parser), encoded to its wire bytes, and masked at the range's prefix length; a
- * record's bytes are private when the masked prefix equals a range's masked network. An entry that does not parse
- * is skipped with `BAD_PRIVATE_RANGE`; an empty table matches nothing, and `NO_PRIVATE_RANGES` says so.
+ * record's bytes are in the list when the masked prefix equals a range's masked network. An entry that does not parse
+ * is left out with `BAD_PRIVATE_RANGE`; an empty list adds nothing, and `NO_PRIVATE_RANGES` says so.
  */
 
-import { TYPE, encodeRdataBytes, isWireError, parseRdata } from "./codec.mjs";
+import { TYPE, encodeRdataBytes, innerAddress, isWireError, parseRdata, privateAddress } from "./codec.mjs";
 
 /** The most entries a private table uses; past it one `BAD_PRIVATE_RANGE LIMIT` warning names the cap. */
 export const PRIVATE_RANGE_LIMIT = 256;
@@ -35,6 +36,8 @@ export const PRIVATE_RANGE_LIMIT = 256;
 /** The SvcParam keys that carry addresses (RFC 9460 §14.3.2): `ipv4hint` and `ipv6hint`. */
 const SVC_IPV4HINT = 4;
 const SVC_IPV6HINT = 6;
+
+const NO_RANGES = { code: "NO_PRIVATE_RANGES", reason: "EMPTY", message: "the private-range list is empty: only the standard private ranges count" };
 
 /**
  * Parse the raw `privateRanges` setting value into the matcher's table, collecting the warnings the pass and the
@@ -50,8 +53,8 @@ export function parsePrivateRanges(value) {
 		return {
 			table: [],
 			warnings: [
-				{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: "privateRanges is not a list of CIDR strings — treating it as empty" },
-				{ code: "NO_PRIVATE_RANGES", reason: "EMPTY", message: "the private-range table is empty — no address counts as private, and LAN protection rests on views' internal flag alone" }
+				{ code: "BAD_PRIVATE_RANGE", reason: "NOT_A_LIST", message: "privateRanges is not a list of CIDR strings, so it can't be read and is left out; the standard private ranges still count" },
+				{ ...NO_RANGES }
 			]
 		};
 	}
@@ -60,7 +63,7 @@ export function parsePrivateRanges(value) {
 	for (let i = 0; i < value.length; i++) {
 		const entry = parseRangeEntry(value[i]);
 		if (!entry.ok) {
-			warnings.push({ code: "BAD_PRIVATE_RANGE", reason: "PARSE", index: i, message: `privateRanges[${i}] (${JSON.stringify(value[i])}) is not a CIDR of an address the wire parses — skipped` });
+			warnings.push({ code: "BAD_PRIVATE_RANGE", reason: "PARSE", index: i, message: `privateRanges[${i}] (${JSON.stringify(value[i])}) is not a CIDR of an address the wire parses, so it can't be read and is left out; the standard private ranges still count` });
 			continue;
 		}
 		const key = `${entry.family}|${Array.from(entry.network).join(",")}|${entry.length}`;
@@ -72,10 +75,10 @@ export function parsePrivateRanges(value) {
 	// budget, so the LIMIT warning fires only when more than PRIVATE_RANGE_LIMIT distinct networks arrive.
 	if (table.length > PRIVATE_RANGE_LIMIT) {
 		table.length = PRIVATE_RANGE_LIMIT;
-		warnings.push({ code: "BAD_PRIVATE_RANGE", reason: "LIMIT", index: PRIVATE_RANGE_LIMIT, message: `privateRanges carries more than ${PRIVATE_RANGE_LIMIT} usable entries — the rest are skipped` });
+		warnings.push({ code: "BAD_PRIVATE_RANGE", reason: "LIMIT", index: PRIVATE_RANGE_LIMIT, message: `privateRanges carries more than ${PRIVATE_RANGE_LIMIT} usable entries: the entries past the limit are left out; the standard private ranges still count` });
 	}
 	if (table.length === 0) {
-		warnings.push({ code: "NO_PRIVATE_RANGES", reason: "EMPTY", message: "the private-range table is empty — no address counts as private, and LAN protection rests on views' internal flag alone" });
+		warnings.push({ ...NO_RANGES });
 	}
 	return { table, warnings };
 }
@@ -106,6 +109,9 @@ function parseRangeEntry(entry) {
 	for (let i = 0; i < bytes.length; i++) mask[i] = i < whole ? 0xff : i === whole ? (0xff << (8 - (length % 8))) & 0xff : 0;
 	const network = new Uint8Array(bytes.length);
 	for (let i = 0; i < bytes.length; i++) network[i] = bytes[i] & mask[i];
+	// A mapped range of /96 or longer is the IPv4 range it carries; a shorter one no longer masks to a mapped address.
+	const carried = innerAddress(network);
+	if (carried?.form === "mapped") return { ok: true, family: 4, network: carried.octets, mask: mask.slice(12), length: length - 96 };
 	return { ok: true, family, network, mask, length };
 }
 
@@ -146,13 +152,32 @@ export function recordBytes(type, value) {
 }
 
 /**
- * Is this A/AAAA rdata value's address inside the table? The record's bytes against each range's masked network —
- * the masked-prefix equality, so a /24 range matches exactly its 256 addresses.
- * @param {Array<{ family: 4|6, network: Uint8Array, mask: Uint8Array, length: number }>} table
+ * Is this A/AAAA rdata value's address private? The one place that decides it: the codec's own private addresses, then
+ * the list as the address stands, then the list against the IPv4 address inside it. A wire fault is thrown on.
+ * @param {Array<{ family: 4|6, network: Uint8Array, mask: Uint8Array, length: number }>} table - the parsed list
  * @param {Uint8Array} bytes - the record's wire bytes (4 for A, 16 for AAAA)
  * @returns {boolean}
  */
 export function isPrivate(table, bytes) {
+	if (privateAddress(bytes)) return true;
+	if (listHolds(table, bytes)) return true;
+	const carried = innerAddress(bytes);
+	return carried !== null && listHolds(table, carried.octets);
+}
+
+/**
+ * Whether an address makes an automatic zone visible: a public one that a person or a key entered, or that came with a
+ * zone transfer. A device's address, or one from any other source, never does.
+ * @param {Array<{ family: 4|6, network: Uint8Array, mask: Uint8Array, length: number }>} table
+ * @param {{ bytes: Uint8Array, source: string }} address - as {@link addressRecords} reports it
+ * @returns {boolean}
+ */
+export function opensZone(table, { bytes, source }) {
+	return (source === "manual" || source === "transfer") && !isPrivate(table, bytes);
+}
+
+/** The masked-prefix equality against each range, so a /24 range matches exactly its 256 addresses. */
+function listHolds(table, bytes) {
 	for (const range of table) {
 		if (range.network.length !== bytes.length) continue;
 		let match = true;
@@ -173,8 +198,8 @@ export function isPrivate(table, bytes) {
  * disabled compile, the §10.6 leaf and the editor drafts hold strings — the served compile parses first), so each
  * SVCB/HTTPS record is parsed here before its hints are read: every code path summarises the same addresses. A
  * stored record the codec refuses (only data written outside the validate leaf can put one there) is SKIPPED here,
- * never thrown, so the visibility derivation and the stripping decision cannot fault the pass. Each address is
- * reported once per (owner, type, address); a hint address carries the record that holds it as `carrier`, so the
+ * never thrown, so the visibility derivation and the stripping decision cannot fault the pass. Each address carries the
+ * `source` of its rrset (`"manual"` if none) and is reported once per (owner, type, address, source); a hint address carries the record that holds it as `carrier`, so the
  * visibility report names SVCB/HTTPS, not the hint's family.
  *
  * A record that is set aside still counts (digby#77): a variant's `closed` groups hold the rows that left no rrset,
@@ -183,14 +208,14 @@ export function isPrivate(table, bytes) {
  * @param {object} variants - the compiled variants (`{ [variant]: { nodes, closed? } }`); a closed group is
  *   `{ owner, type, rows, outside? }`, `outside` for a row with no name in the zone
  * @param {() => void} [onUnreadable] - called for each row, or address in it, that can't be read
- * @returns {Array<{ owner: string, type: number, carrier?: number, address: string, bytes: Uint8Array, outside?: true }>}
+ * @returns {Array<{ owner: string, type: number, source: string, carrier?: number, address: string, bytes: Uint8Array, outside?: true }>}
  */
 export function addressRecords(variants, onUnreadable = () => {}) {
 	const out = [];
 	const seen = new Set();
 	/** One address, unless it was reported before; false when it can't be read. */
 	const add = (owner, type, value, extra) => {
-		const key = `${extra.outside ? "outside " : ""}${owner}|${type}|${describe(value)}`;
+		const key = `${extra.outside ? "outside " : ""}${owner}|${type}|${describe(value)}|${extra.source}`;
 		if (seen.has(key)) return true;
 		const parsed = wireValue(type, value);
 		if (parsed === null) return false;
@@ -199,8 +224,8 @@ export function addressRecords(variants, onUnreadable = () => {}) {
 		return true;
 	};
 	/** One A, AAAA, SVCB or HTTPS record of the owner; false when something in it can't be read. */
-	const read = (owner, type, record, outside) => {
-		const extra = outside ? { outside: true } : {};
+	const read = (owner, type, record, source = "manual", outside = false) => {
+		const extra = outside ? { source, outside: true } : { source };
 		if (type === TYPE.A || type === TYPE.AAAA) return add(owner, type, record, extra);
 		const parsed = wireValue(type, record);
 		if (parsed === null) return false;
@@ -221,7 +246,7 @@ export function addressRecords(variants, onUnreadable = () => {}) {
 			for (const [typeText, rrset] of Object.entries(node?.rrsets ?? {})) {
 				const type = Number(typeText);
 				if (type !== TYPE.A && type !== TYPE.AAAA && type !== TYPE.SVCB && type !== TYPE.HTTPS) continue;
-				for (const record of rrset?.records ?? []) if (!read(owner, type, record, false)) onUnreadable();
+				for (const record of rrset?.records ?? []) if (!read(owner, type, record, rrset?.source ?? undefined)) onUnreadable();
 			}
 		}
 		for (const { owner, type, rows, outside } of variant?.closed ?? []) {
@@ -235,7 +260,7 @@ export function addressRecords(variants, onUnreadable = () => {}) {
 				if (of !== TYPE.A && of !== TYPE.AAAA && of !== TYPE.SVCB && of !== TYPE.HTTPS) continue;
 				const records = Array.isArray(row.records) ? row.records : [];
 				if (records.length === 0) onUnreadable();
-				for (const record of records) if (!read(owner, of, record, outside === true)) onUnreadable();
+				for (const record of records) if (!read(owner, of, record, row.source ?? undefined, outside === true)) onUnreadable();
 			}
 		}
 	}

@@ -15,7 +15,8 @@
 
 /**
  * @fileoverview Whether a record write turns an automatic zone private (CLDMV/digby#13, section 4.7). Only a zone with
- * `visibility: "auto"` and `privateAddresses: "local"` can be turned by its records, and in two ways: its last public address
+ * `visibility: "auto"` and `privateAddresses: "local"` can be turned by its records, and in two ways (public here meaning an address
+ * that makes the zone visible, `opensZone`): its last public address
  * goes while private ones stay, or the first address it ever gets is private (a zone without addresses is visible,
  * `AUTO_NO_ADDRESSES`).
  *
@@ -31,7 +32,7 @@
 
 import { zoneValueOf } from "./records.mjs";
 import { visibilityNow } from "./privacy.mjs";
-import { isPrivate, parsePrivateRanges } from "./private.mjs";
+import { opensZone, parsePrivateRanges } from "./private.mjs";
 import { foldKey } from "./compiler.mjs";
 
 /** The record types that can change an owner's addresses: A, AAAA, the two with address hints, and the alias that hides them. */
@@ -54,8 +55,10 @@ function summary(probe, rows, ranges, table, how) {
 	if (found === null) return null;
 	const owners = new Map();
 	let state = "none";
-	for (const { owner, bytes, outside } of found.addresses) {
-		const isPublic = !isPrivate(table, bytes);
+	for (const address of found.addresses) {
+		const { owner, outside } = address;
+		// Public here is what makes a zone visible: a device's address counts as any address.
+		const isPublic = opensZone(table, address);
 		if (isPublic) state = "public";
 		else if (state === "none") state = "private";
 		if (!outside) owners.set(owner, owners.get(owner) === true || isPublic);

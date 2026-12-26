@@ -66,6 +66,7 @@ export default async function file(text, options = {}) {
 			},
 			storedRow: (id) => records?.stored.get(id) ?? null,
 			unreadOf: () => records?.damaged,
+			privateRanges: () => self.host.settings.get("privateRanges"),
 			apply: (mutation) => self.host.records.apply(mutation)
 		});
 	} catch (err) {

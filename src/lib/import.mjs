@@ -72,8 +72,8 @@ const LANDED = new Set(["applied", "rebased", "tombstoned", "noop"]);
  * @param {{ name?: string, mode?: "create"|"replace", dryRun?: boolean }} [options] - shape-validated by the
  *   leaf; the lib assumes what the design names (the `views` option is gone, CLDMV/digby#64 — every zone exists in
  *   every view, and an import never writes a view list)
- * @param {{ zoneOf: (name: string) => Promise<object|null>, rrsetsOf: (name: string) => Promise<object[]>, apply: (mutation: object) => Promise<object> }} deps -
- *   the store accessors, wired to `self.host.records.*` by the leaf
+ * @param {{ zoneOf: (name: string) => Promise<object|null>, rrsetsOf: (name: string) => Promise<object[]>, apply: (mutation: object) => Promise<object>, privateRanges?: () => Promise<unknown> }} deps -
+ *   the store accessors, wired to `self.host.records.*` by the leaf, and the reader of the `privateRanges` setting
  * @returns {Promise<{ zone: string, mode: string, dryRun: boolean, fileSerial: number|null, plan: { zone: "create"|"update"|"noop", create: number, update: number, remove: number, unchanged: number, sourced: number }, warnings: Array<{ code: string, owner?: string, type?: number, line?: number, message: string }>, check?: object }>}
  *   the import's result; `check` rides only a dryRun
  * @throws {import("./errors.mjs").ZoneError} the reader's BAD_PRESENTATION, the import refusals (the codes
@@ -143,7 +143,7 @@ export async function importZoneFile(text, options = {}, deps) {
 	const state = finalState(mode, current, diff, storedRows, zoneValue, zoneName);
 	// The records that are in the zone by their `owner` alone: set aside now, though their values are fine (CLDMV/digby#120).
 	const unread = deps.unreadOf?.() ?? new Map();
-	const { check, earlier } = preCheck(current, storedRows, state, unread);
+	const { check, earlier } = preCheck(current, storedRows, state, unread, await deps.privateRanges?.());
 	warnings.push(...asideWarnings(earlier, diff, state, unread));
 	if (check.errors.length > 0 && !dryRun) {
 		throw importRefused(check, zoneName, lineOf);
@@ -182,9 +182,10 @@ export async function importZoneFile(text, options = {}, deps) {
  * @param {object[]} storedRows - the zone's stored rrset rows (replace only)
  * @param {{ zoneValue: object, rrsets: object[], written: object[] }} state - see {@link finalState}
  * @param {Map<string, unknown>} unread - the stored rows that are damaged, by `id`
+ * @param {unknown} privateRanges - the raw setting, for the check's warnings and visibility
  * @returns {{ check: object, earlier: object|null }} the check, and what the compile of the state before found
  */
-function preCheck(current, storedRows, state, unread) {
+function preCheck(current, storedRows, state, unread, privateRanges) {
 	const found = findings({ ...state.zoneValue, disabled: false }, storedRows, state.rrsets, {
 		written: state.written,
 		was: current ? zoneValueOf(current) : state.zoneValue,
@@ -197,7 +198,8 @@ function preCheck(current, storedRows, state, unread) {
 	const outside = new Set(found.after?.outside ?? []);
 	const check = checkZone(
 		state.zoneValue,
-		state.rrsets.filter((row) => !outside.has(row))
+		state.rrsets.filter((row) => !outside.has(row)),
+		{ privateRanges }
 	);
 	// An error of `checkZone` without an owner is the zone's; the others are records, judged above.
 	const errors = check.errors.filter((error) => error.owner === undefined);

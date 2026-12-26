@@ -31,6 +31,7 @@
  *   parseRdata       -> self.wire.rdata.parse       formatRdata     -> self.wire.rdata.format
  *   encodeRdataBytes -> self.wire.rdata.encode      decodeRdataBytes-> self.wire.rdata.decode
  *   typeToString     -> self.wire.type.mnemonic     classToString   -> self.wire.class.mnemonic
+ *   privateAddress   -> self.wire.address.private   innerAddress    -> self.wire.address.inner
  *   TYPE / CLASS     -> self.wire.constants.type() / .class()  (zero-arg data leaves answering the frozen tables;
  *                     the class leaf is file `class.mjs`, whose function is `klass` — `class` is a reserved word —
  *                     re-exported as `class`)
@@ -73,7 +74,9 @@ const REQUIRED = [
 	["rdata.encode", "function"],
 	["rdata.decode", "function"],
 	["type.mnemonic", "function"],
-	["class.mnemonic", "function"]
+	["class.mnemonic", "function"],
+	["address.private", "function"],
+	["address.inner", "function"]
 ];
 
 /**
@@ -208,6 +211,12 @@ export const typeToString = delegate("typeToString", "type.mnemonic");
 
 /** A class number's mnemonic — `self.wire.class.mnemonic`. */
 export const classToString = delegate("classToString", "class.mnemonic");
+
+/** Whether 4 or 16 octets are a private address, the IPv4 one they carry included — `self.wire.address.private`. */
+export const privateAddress = delegate("privateAddress", "address.private");
+
+/** The IPv4 address inside an IPv6 one (`{ form, octets }`), or null — `self.wire.address.inner`. */
+export const innerAddress = delegate("innerAddress", "address.inner");
 
 /** The wire's type-number table (RFC 1035 et al) — `self.wire.constants.type()`, read per property. */
 export const TYPE = liveNamespace("constants.type");
