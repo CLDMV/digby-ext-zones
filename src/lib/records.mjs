@@ -117,6 +117,17 @@ export function toAnswer(err) {
 }
 
 /**
+ * A leaf that takes `{ zone }` refuses anything but a name, as `invalid-request` on the `zone` field.
+ * @param {unknown} zone
+ * @returns {void}
+ */
+export function requireZoneName(zone) {
+	if (typeof zone !== "string" || zone.length === 0) {
+		throw answer("invalid-request", `zone is the zone's name, got ${JSON.stringify(zone)}`, { field: "zone" });
+	}
+}
+
+/**
  * Convert a `ZoneError` refusal into an ANSWER that also carries the io leaves' extra fields (digby#14): where the
  * refusal names an owner, a type or a master-file line, those ride the answer as strings in `fields` — what an answer
  * carries across the composed boundary (`IMPORT_REFUSED` names the refused rrset's owner, type and line this way; the

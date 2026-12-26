@@ -28,7 +28,7 @@ import { answer } from "@cldmv/rummage/answer";
 import { previewAside, previewRefusal } from "../../lib/check.mjs";
 import { foldKey, unknownEffective, zoneByKey } from "../../lib/compiler.mjs";
 import { visibilityNow } from "../../lib/privacy.mjs";
-import { judgeSave, previewRemaining, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
+import { judgeSave, previewRemaining, requireZoneName, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
 /**
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
@@ -41,9 +41,7 @@ import { judgeSave, previewRemaining, rowOwnerKey, rrsetKeyOf, toAnswer, zoneVal
  */
 export default async function visibility(what) {
 	const { zone, change } = what ?? {};
-	if (typeof zone !== "string" || zone.length === 0) {
-		throw answer("invalid-request", `zone is the zone's name, got ${JSON.stringify(zone)}`, { field: "zone" });
-	}
+	requireZoneName(zone);
 	if (!change || (change.op !== "set" && change.op !== "delete") || !change.rrset || typeof change.rrset !== "object") {
 		throw answer("invalid-request", `change is { op: "set" | "delete", rrset }, got ${JSON.stringify(change)}`, { field: "change" });
 	}

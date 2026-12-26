@@ -37,6 +37,11 @@ export const SOURCES = Object.freeze(["manual", "machines", "transfer", "acme"])
 /** The zone kinds (#14). */
 export const ZONE_KINDS = Object.freeze(["primary", "secondary", "forward", "stub"]);
 
+/** Is a zone of this kind answered from its own records, not one that sends questions on? */
+export function answersItself(kind) {
+	return kind === "primary" || kind === "secondary";
+}
+
 /** The serial policies. */
 export const SERIAL_POLICIES = Object.freeze(["date", "increment"]);
 
@@ -150,7 +155,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// the content-bearing kinds'.
 	// A save check gets the fault back beside the list (digby#77), so a zone that has it can still be repaired.
 	let fault = null;
-	if (zone.kind === "primary" || zone.kind === "secondary") {
+	if (answersItself(zone.kind)) {
 		const apexNs = left.filter((rr) => rr.type === TYPE.NS && foldKey(rr.name) === zoneKey);
 		if (apexNs.length > 0 && !apexNs.some((rr) => tagOf(aside, rr) === null)) {
 			const tagged = [
@@ -799,7 +804,7 @@ function stripHints(record, table) {
 }
 
 /** @param {object} zone @returns {number} */
-function ttlOf(zone) {
+export function ttlOf(zone) {
 	return zone.defaultTtl ?? DEFAULT_TTL;
 }
 
@@ -1129,7 +1134,7 @@ function parseOwner(name, ctx) {
 }
 
 /** @param {unknown} ttl @returns {boolean} */
-function isTtl(ttl) {
+export function isTtl(ttl) {
 	return ttl === undefined || ttl === null || (typeof ttl === "number" && Number.isInteger(ttl) && ttl >= 0);
 }
 
