@@ -79,6 +79,12 @@ export function checkZone(zone, rrsets, options = {}) {
 	// What the pass refuses although the content is fine (CLDMV/digby#120).
 	if (options.damaged && !collect(result, () => refuseDamagedZone(zone.name, options.damaged)).ok) result.ok = false;
 	for (const [rr, value] of options.unread ?? []) if (!collect(result, () => refuseUnreadRecord(zone.name, rr, value)).ok) result.ok = false;
+	// A record whose name can't be read is listed, in any kind of zone, and is in no group below (CLDMV/digby#151).
+	for (const rrset of Array.isArray(rrsets) ? rrsets : []) {
+		if (storedKey(rrset?.name) !== null) continue;
+		result.errors.push(entryOf(unreadNameError(zone.name, rrset)));
+		result.ok = false;
+	}
 	// THE PRIVATE-RANGE WARNINGS (§15.2, "pass, check"): the same parse the pass logs — an entry that does not parse
 	// is BAD_PRIVATE_RANGE, an empty table NO_PRIVATE_RANGES — reported beside the zone's own findings. They ride
 	// after the zone value's own verdict (a malformed zone reports that one error and stops), and the table is what
@@ -103,13 +109,8 @@ export function checkZone(zone, rrsets, options = {}) {
 	const checked = { ...zone, disabled: false }; // a disabled zone checks as if enabled (R9)
 	const groups = new Map();
 	for (const rrset of Array.isArray(rrsets) ? rrsets : []) {
-		// A record whose name can't be read is in no group: it is listed, and the rest is checked (CLDMV/digby#151).
 		const key = storedKey(rrset?.name);
-		if (key === null) {
-			result.errors.push(entryOf(unreadNameError(zone.name, rrset)));
-			result.ok = false;
-			continue;
-		}
+		if (key === null) continue;
 		let group = groups.get(key);
 		if (!group) groups.set(key, (group = []));
 		group.push(rrset);

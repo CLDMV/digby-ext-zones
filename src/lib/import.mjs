@@ -193,7 +193,7 @@ function preCheck(current, storedRows, state, unread) {
 		unread,
 		lookOf: previewAside
 	});
-	// A row with no name in the zone is the compile's to judge, and `checkZone` can't group one whose name can't be read.
+	// A row with no name in the zone is the compile's to judge, not `checkZone`'s.
 	const outside = new Set(found.after?.outside ?? []);
 	const check = checkZone(
 		state.zoneValue,

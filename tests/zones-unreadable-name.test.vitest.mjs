@@ -183,4 +183,29 @@ describe("a stored record with a name that can't be read", () => {
 		expect(await said(run(false)), "U9 the import").toBe("accepted");
 		expect(stored(bad).name, "U9 untouched").toBe(UNREADABLE);
 	}, 120_000);
+
+	it("row U10: zones.check lists it in a forward zone too", async () => {
+		const forward = "fwd.example.net.";
+		await zone(GOOD);
+		await h.set({ name: forward, kind: "forward", forward: { to: ["10.0.10.53:5353"], views: ["*"] } });
+		const bad = await save(GOOD, "bad");
+		rewrite(bad, { name: UNREADABLE, zone: forward, owner: `${forward}|bad.${GOOD}` });
+		await h.barrier();
+		expect((await h.t.api.zones.check(forward)).errors.map((error) => error.code), "U10 it is listed").toEqual(["BAD_ZONE"]);
+	}, 120_000);
+
+	it("row U11: a move onto the place it still holds is refused by the dry run and the real run", async () => {
+		const { good, other } = await twoZones();
+		const bad = await save(GOOD, "t", { view: "guest" });
+		rewrite(bad, { name: 5 });
+		await h.barrier();
+		const plan = await resolveDry(replaceBoth);
+		expect(outcome(plan), "U11 the dry run").toEqual([
+			[GOOD, ["BAD_ZONE"]],
+			[OTHER, []]
+		]);
+		expect(plan.zones.find((entry) => entry.zone === GOOD).refusals[0].message, "U11 which record").toContain(`record ${bad} in zone "${GOOD}"`);
+		expect(await resolve(replaceBoth), "U11 the real run").toBe("BAD_ZONE");
+		expect([stored(good).view, stored(other).view], "U11 nothing written").toEqual(["office", "office"]);
+	}, 120_000);
 });

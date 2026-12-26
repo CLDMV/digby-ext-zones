@@ -19,7 +19,7 @@ import { safeText } from "./aside-state.mjs";
 const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const isViewName = (name) => typeof name === "string" && VIEW_NAME.test(name);
 import { previewAside, previewRefusal, unreadNameError } from "./check.mjs";
-import { judge, previewRemaining, rrsetValueOf, zoneValueOf } from "./records.mjs";
+import { judge, previewRemaining, rrsetKeyOf, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 // The builder's refusals go out as ANSWERS (an action that says no ran correctly — reverted with the reason, never
 // parked): the same shape the record leaves and the resolve leaf answer with, browser-safe.
@@ -229,6 +229,15 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 				return name === null ? null : `${name}|${row.type}|${row.source}`;
 			};
 			const targets = new Map(rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === to && slot(row) !== null).map((row) => [slot(row), row]));
+			// The store holds one record per key, and a record whose name can't be read still holds its own: a move onto it
+			// would be refused at the write.
+			const held = new Map(rrsetRows.filter((row) => storedKey(row?.name) === null).map((row) => [row.key, row]));
+			for (const moved of moving.filter((row) => storedKey(row.name) !== null)) {
+				const blocker = held.get(rrsetKeyOf({ ...moved, view: to }));
+				if (!blocker) continue;
+				const { code, message } = unreadNameError(zoneName, blocker);
+				refusals.push({ code, message: `${message}; it still holds the place "${moved.name}" would be moved to`, owner: ownerOf(blocker) });
+			}
 			for (const moved of moving) {
 				const existing = targets.get(slot(moved));
 				if (!existing) continue;
