@@ -25,6 +25,7 @@ import { readFileSync } from "node:fs";
 import { compileAll } from "../../src/lib/compile-run.mjs";
 import { asideRows, asideStatus, clearAside } from "../../src/lib/aside-state.mjs";
 import { clearSnapshots, failures, older, snapshotOf } from "../../src/lib/state.mjs";
+import { readRecordRows, zoneByKey } from "../../src/lib/compiler.mjs";
 import { card, headline } from "../../src/view/zones/page.mjs";
 
 const T = new Date(Date.UTC(2026, 11, 22));
@@ -129,6 +130,55 @@ describe("a record whose zone can't be read", () => {
 		expect([s.queries, s.finds], "U5 reads").toEqual([["zone", "rrset"], 0]);
 	}, 120_000);
 
+	const owned = (name) => ({ ...text(5, name), owner: `${GOOD}|${name}` });
+	const setAside = () => asideRows().filter((r) => !r.lost).map((r) => [r.id, r.zone, r.code]);
+
+	it("row U8: one whose owner names its zone is set aside there, and a pass by zone reads all records for it", async () => {
+		const s = store();
+		const bad = owned(`u.${GOOD}`);
+		s.rrsets.push(bad);
+		await pass(s);
+		expect([setAside(), lost()], "U8 set aside in its zone").toEqual([[[bad.id, GOOD, "BAD_ZONE"]], []]);
+		s.rrsets.push(text(GOOD, `new.${GOOD}`));
+		s.queries.length = 0;
+		const results = await pass(s, { zones: [GOOD] });
+		expect(good(results), "U8 the good zone").toMatchObject({ ok: true, changed: true });
+		expect([s.queries.includes("rrset"), s.finds], "U8 all records are read").toEqual([true, 0]);
+		expect(setAside(), "U8 still set aside").toEqual([[bad.id, GOOD, "BAD_ZONE"]]);
+		expect(s.deleted, "U8 nothing is deleted").toEqual([]);
+	});
+
+	it("row U9: a name with a bar in it is cut off the end of the owner", async () => {
+		const s = store();
+		const bad = owned(`a|b.${GOOD}`);
+		s.rrsets.push(bad);
+		await pass(s);
+		expect(setAside(), "U9").toEqual([[bad.id, GOOD, "BAD_ZONE"]]);
+	});
+});
+
+describe("the one function for stored rows", () => {
+	it("row Z1: a zone by key is the readable one also when the extra entry is first, and the stored row comes with it", () => {
+		const extra = zoneRow("z-a", null, GOOD);
+		const real = zoneRow("z-b", GOOD);
+		const found = zoneByKey([extra, real]);
+		expect([found.zone.id, found.stored === real, found.damaged], "Z1").toEqual(["z-b", true, false]);
+	});
+
+	it("row Z2: a damaged one is read under its folded key and written against what is stored", () => {
+		const bad = zoneRow("z-a", null, "Good.Example.Com.");
+		const found = zoneByKey([bad]);
+		expect([found.zone.name, found.zone.key, found.stored === bad, found.stored.name, found.damaged], "Z2").toEqual([GOOD, GOOD, true, null, true]);
+	});
+
+	it("row Z3: a record is in its zone by its folded key, or by its owner, and otherwise in none", () => {
+		const folded = text("Good.Example.Com.", `a.${GOOD}`);
+		const byOwner = { ...text(5, `b.${GOOD}`), owner: `${GOOD}|b.${GOOD}` };
+		const neither = { ...text(5, `c.${GOOD}`), owner: `${GOOD}|other.${GOOD}` };
+		const read = readRecordRows([folded, byOwner, neither]);
+		expect(read.readable.map((r) => [r.id, r.zone]), "Z3 read").toEqual([[folded.id, GOOD], [byOwner.id, GOOD]]);
+		expect([read.stored.get(byOwner.id).zone, [...read.damaged], read.unreadable.map((r) => r.id)], "Z3 kept").toEqual([5, [[byOwner.id, 5]], [neither.id]]);
+	});
 });
 
 describe("a stored zone whose name can't be read", () => {
@@ -257,6 +307,32 @@ describe("a zone whose name can't be read and whose key can", () => {
 		expect(listed(), "K4 listed").toEqual([["z-a", "spare", null, "null"]]);
 	});
 
+	const OTHER = "other.example.com.";
+
+	it("row K6: a name that says another zone than the key keeps both, and neither is forgotten", async () => {
+		const s = two();
+		s.zones.find((z) => z.id === "z-d").name = OTHER;
+		s.rrsets.push(text(OTHER, `a.${OTHER}`));
+		const results = await pass(s);
+		expect(of(results), "K6 it stands under its key").toMatchObject([{ ok: false, code: "BAD_ZONE" }]);
+		expect([failures().has(DAMAGED), failures().has(OTHER)], "K6 both are answered").toEqual([true, true]);
+		expect(s.deleted, "K6 nothing is deleted").toEqual([]);
+		expect(listed(), "K6 listed").toEqual([["z-d", "kept", DAMAGED, OTHER]]);
+	});
+
+	it("row K7: with neither name nor key readable a running pass keeps the version, and after a restart there is none", async () => {
+		const s = two();
+		await pass(s);
+		const serving = snapshotOf(DAMAGED);
+		Object.assign(s.zones.find((z) => z.id === "z-d"), { name: LONG, key: LONG });
+		await pass(s);
+		expect(snapshotOf(DAMAGED), "K7 kept while running").toBe(serving);
+		expect(s.deleted, "K7 nothing is deleted").toEqual([]);
+		clearSnapshots();
+		await pass(s);
+		expect([snapshotOf(DAMAGED), failures().has(DAMAGED)], "K7 after a restart").toEqual([null, false]);
+	});
+
 	it("row K5: of two unreadable ones with one key the lowest id stands, in either order", async () => {
 		const s = store();
 		s.zones.push(zoneRow("z-2", null, DAMAGED), zoneRow("z-1", 5, DAMAGED));
@@ -305,7 +381,7 @@ describe("the page", () => {
 		]);
 		expect(of(zone), "V2 a zone").toEqual([
 			"The name of this zone can't be read.",
-			{ Zone: "5", Note: "This zone isn't served. Digby deletes no left-over records until this is fixed.", Details: "m" }
+			{ Zone: "5", Note: "Digby keeps the last version it made of this zone until it restarts. After that the zone isn't served. Digby deletes no left-over records until this is fixed.", Details: "m" }
 		]);
 		expect(of(kept)[1], "V2 a zone that stands under its key").toEqual({
 			Name: "kept.example.com.",
@@ -313,5 +389,11 @@ describe("the page", () => {
 			Note: "Digby keeps answering with the last version it made of this zone, or with an error if it has none. Saving the zone again under its name repairs it.",
 			Details: "m"
 		});
+	});
+
+	it("row V3: a switched-off zone and a name that doesn't fit its key have their own texts", () => {
+		const off = card({ ...kept, disabled: true }, lookup);
+		expect(off.items.find((item) => item.label === "Note").value, "V3 switched off").toBe("This zone is switched off. Saving the zone again under its name repairs it.");
+		expect(card({ ...kept, differs: true }, lookup).title, "V3 another zone").toBe("The stored name of this zone doesn't fit its key.");
 	});
 });

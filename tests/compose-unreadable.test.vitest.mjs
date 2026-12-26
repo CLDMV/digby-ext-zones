@@ -19,8 +19,8 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { failures, heldNow } from "../src/lib/state.mjs";
-import { SOA, startHost } from "./helpers/holds-host.mjs";
+import { clearSnapshots, failures, heldNow } from "../src/lib/state.mjs";
+import { ADMIN, REFUSED, SERVFAIL, SOA, startHost } from "./helpers/holds-host.mjs";
 
 const GOOD = "good.example.com.";
 const BAD = "bad.example.com.";
@@ -43,6 +43,13 @@ function rewrite(type, id, patch) {
 	const found = db.prepare("SELECT data FROM store__records WHERE record_type = ? AND id = ?").get(type, id);
 	db.prepare("UPDATE store__records SET data = ? WHERE record_type = ? AND id = ?").run(JSON.stringify({ ...JSON.parse(found.data), ...patch }), type, id);
 }
+const stored = (type, id) => JSON.parse(h.t.storage.raw.prepare("SELECT data FROM store__records WHERE record_type = ? AND id = ?").get(type, id).data);
+const live = () => h.t.storage.raw.prepare("SELECT COUNT(*) AS n FROM store__records WHERE record_type = 'rrset' AND deleted_at IS NULL").get().n;
+/** Everything held in memory goes, as at a restart. */
+const restart = async () => {
+	clearSnapshots();
+	return h.barrier();
+};
 const zone = async (name) => {
 	const made = await h.set({ name, kind: "primary", soa: SOA, defaultTtl: 3600 });
 	await h.set({ zone: name, name, type: 2, records: [{ target: "ns1.example.com." }] });
@@ -56,25 +63,20 @@ describe("stored rows that can't be read", () => {
 		// The first is a name server: the page's state asks of one whether it stands at its zone's name.
 		const ids = [await save(GOOD, "u0", { type: 2, records: [{ target: "ns1.example.com." }] }), await save(GOOD, "u1"), await save(GOOD, "u2")];
 		await h.barrier();
-		rewrite("rrset", ids[0], { zone: null });
+		// The first names no zone either way; the other two still name theirs by their owner.
+		rewrite("rrset", ids[0], { zone: null, owner: null });
 		rewrite("rrset", ids[1], { zone: 5 });
 		rewrite("rrset", ids[2], { zone: LONG });
 		await save(GOOD, "new");
 		const results = await h.barrier();
 		expect(results.find((r) => r.zone === GOOD), "C1 the good zone").toMatchObject({ ok: true });
 		expect((await h.t.api.zones.list()).map((row) => row.name), "C1 zones.list").toEqual([GOOD]);
-		expect((await h.t.api.zones.get(GOOD)).rrsets.length, "C1 zones.get has the readable records").toBe(2);
+		expect((await h.t.api.zones.get(GOOD)).rrsets.length, "C1 zones.get has the records of the zone").toBe(4);
 		const listed = await h.t.api.zones.aside.list();
 		expect(listed.map((row) => row.id).sort(), "C1 listed").toEqual([...ids].sort());
 		const state = await h.t.api.zones.aside.state();
-		expect(state.rows.map((row) => [row.lost, row.zone]).sort(), "C1 the page's rows").toEqual(
-			[
-				["record", "5"],
-				["record", LONG],
-				["record", "null"]
-			].sort()
-		);
-		expect(await h.t.api.zones.aside.list({ zone: GOOD }), "C1 they are no record of the good zone").toEqual([]);
+		expect(state.rows.filter((row) => row.lost).map((row) => [row.lost, row.zone]), "C1 the page's row for no zone").toEqual([["record", "null"]]);
+		expect((await h.t.api.zones.aside.list({ zone: GOOD })).map((row) => [row.id, row.code]).sort(), "C1 the others are set aside in the good zone").toEqual([ids[1], ids[2]].sort().map((id) => [id, "BAD_ZONE"]));
 	}, 120_000);
 
 	it("row C2: a zone with neither a readable name nor key: the others compile and the reads that go through all rows answer", async () => {
@@ -160,5 +162,110 @@ describe("stored rows that can't be read", () => {
 		const found = await h.t.api.zones.get(BAD);
 		expect([found.id, found.rrsets.length], "C5 the same zone with its records").toEqual([id, 2]);
 		expect(await h.t.api.zones.aside.list(), "C5 the list is empty").toEqual([]);
+	}, 120_000);
+
+	const value = { kind: "primary", soa: SOA, defaultTtl: 3600 };
+	const serves = () =>
+		h.until(async () => {
+			await h.fire();
+			return h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS);
+		}, true);
+	/** A private zone in service, and what an outside client gets for its name then. */
+	const privateZone = async () => {
+		const id = await zone(BAD);
+		const record = await save(BAD, "in", address);
+		await serves();
+		return { id, record, outside: h.ask("outside", `in.${BAD}`).rcode };
+	};
+	/** The name is ours: inside it is not "isn't ours", and outside gets no more than it did. */
+	const stillOurs = (name, before, row) => {
+		expect(h.ask("lan", name).rcode, `${row} inside`).not.toBe(REFUSED);
+		expect([before, SERVFAIL], `${row} outside`).toContain(h.outsideNever(name, ADDRESS).rcode);
+	};
+
+	it("row C6: in a zone with a damaged name, records are saved, changed and deleted, and no write stores the key as its name", async () => {
+		const id = await zone(BAD);
+		const first = await save(BAD, "t", { view: "lan" });
+		await h.barrier();
+		rewrite("zone", id, { name: LONG });
+		await h.barrier();
+		const added = await save(BAD, "new");
+		await h.set({ id: added, zone: BAD, name: `new.${BAD}`, type: 16, records: ['"changed"'] });
+		await h.t.api.zones.record.remove({ id: added, type: "rrset" });
+		expect((await h.t.api.zones.get(BAD)).rrsets.length, "C6 saved, changed, deleted").toBe(2);
+		expect((await h.t.api.zones.get(BAD)).damaged, "C6 zones.get shows the stored text").toBe(LONG);
+		expect((await h.t.api.zones.list()).map((row) => row.damaged), "C6 zones.list shows it").toEqual([LONG]);
+		expect(await h.t.api.zones.check(BAD), "C6 check").toMatchObject({ errors: [] });
+		const draft = { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] };
+		expect((await h.t.api.zones.visibility({ zone: BAD, change: { op: "set", rrset: draft } })).zone, "C6 visibility").toBe(BAD);
+		const file = await h.t.actions.act("zones.export.file", [BAD], ADMIN);
+		expect(file, "C6 export").toContain(`t.${BAD}`);
+		await h.t.actions.act("zones.import.file", [`${file.replace(" 7200 ", " 7201 ")}\nextra.${BAD} 300 IN TXT "x"\n`, { name: BAD, mode: "replace" }], ADMIN);
+		expect([stored("zone", id).name, stored("zone", id).soa.refresh], "C6 import leaves the stored name").toEqual([LONG, 7201]);
+		await h.t.actions.act("zones.view.resolve", [{ view: "lan", resolutions: { [BAD]: { replace: "qa" } } }], ADMIN);
+		expect([stored("rrset", first).view, stored("zone", id).name], "C6 view removal").toEqual(["qa", LONG]);
+	}, 120_000);
+
+	it("row C7: a private zone with a damaged name is still ours after a restart", async () => {
+		const { id, outside } = await privateZone();
+		rewrite("zone", id, { name: LONG });
+		await restart();
+		stillOurs(`in.${BAD}`, outside, "C7");
+	}, 120_000);
+
+	it("row C8: a key that says another zone than the name deletes nothing and lets no name out, running and after a restart", async () => {
+		const OTHER = "other.example.com.";
+		const { id, outside } = await privateZone();
+		rewrite("zone", id, { key: OTHER });
+		await h.barrier();
+		expect(h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS), "C8 running, the version stays").toBe(true);
+		stillOurs(`in.${BAD}`, outside, "C8 running");
+		await restart();
+		stillOurs(`in.${BAD}`, outside, "C8 restarted");
+		expect(live(), "C8 nothing is deleted").toBe(2);
+	}, 120_000);
+
+	it("row C9: beside an extra entry with its key, every read by key takes the readable zone", async () => {
+		// The extra entry is made first, so a read by key meets it first.
+		const extra = await zone("extra.example.com.");
+		h.t.storage.raw.prepare("DELETE FROM store__records WHERE record_type = 'rrset'").run();
+		const { id, outside } = await privateZone();
+		rewrite("zone", extra, { name: LONG, key: BAD });
+		await h.barrier();
+		expect(await h.t.api.zones.check(BAD), "C9 check").toMatchObject({ errors: [] });
+		const draft = { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] };
+		expect((await h.t.api.zones.visibility({ zone: BAD, change: { op: "set", rrset: draft } })).zone, "C9 visibility").toBe(BAD);
+		expect(await h.t.actions.act("zones.export.file", [BAD], ADMIN), "C9 export").toContain(`in.${BAD}`);
+		await save(BAD, "new");
+		await h.set({ name: BAD, ...value, defaultTtl: 7200 });
+		expect([stored("zone", id).defaultTtl, stored("zone", extra).name], "C9 the save is the readable zone's").toEqual([7200, LONG]);
+		await restart();
+		stillOurs(`in.${BAD}`, outside, "C9");
+	}, 120_000);
+
+	it("row C10: with neither name nor key readable, a running host keeps the zone's answers", async () => {
+		const { id, outside } = await privateZone();
+		rewrite("zone", id, { name: LONG, key: LONG });
+		await h.barrier();
+		expect(h.hasAddress(h.ask("lan", `in.${BAD}`), ADDRESS), "C10 the version stays").toBe(true);
+		stillOurs(`in.${BAD}`, outside, "C10");
+	}, 120_000);
+
+	it("row C11: with neither readable, after a restart the zone is left out and its names are looked up like anybody's", async () => {
+		const { id } = await privateZone();
+		rewrite("zone", id, { name: LONG, key: LONG });
+		await restart();
+		expect(h.ask("lan", `in.${BAD}`).rcode, "C11").toBe(REFUSED);
+		expect(live(), "C11 nothing is deleted").toBe(2);
+	}, 120_000);
+
+	it("row C12: a record whose zone can't be read closes its name with an error, and the zone stays private", async () => {
+		const { record, outside } = await privateZone();
+		rewrite("rrset", record, { zone: 5 });
+		await h.barrier();
+		expect(h.ask("lan", `in.${BAD}`).rcode, "C12 an error").toBe(SERVFAIL);
+		stillOurs(`in.${BAD}`, outside, "C12");
+		await restart();
+		stillOurs(`in.${BAD}`, outside, "C12 restarted");
 	}, 120_000);
 });
