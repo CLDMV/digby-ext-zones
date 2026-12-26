@@ -200,7 +200,7 @@ A switched-off zone is answered as if it weren't there, so names that only exist
 - `above` is your own root zone and the zone is `home.arpa.` or the reverse zone of private addresses: the server's built-in zone answers, not the root zone the message names. Nothing leaves.
 - `LOCAL` for a zone of which `above` delegates only a part: the other names are answered from `above`, not told that they don't exist. Nothing leaves.
 
-Known limits: a zone under `.local` or `.test` gets `PRIVATE` or `PUBLIC`, although the server keeps those names inside (the list of such names is the server's). If `above` doesn't compile, or its view list leaves out the client, its names get a server failure or a refusal. A client without recursion gets a refusal. A stored address that can't be read is not counted, so a zone with no other address is `PUBLIC`, not `PRIVATE`; both say its names are looked up on the internet. A zone whose records a content rule refuses still gets its warning, but the save that switches it off is refused until they are removed.
+Known limits: a zone under `.local` or `.test` gets `PRIVATE` or `PUBLIC`, although the server keeps those names inside (the list of such names is the server's). If `above` doesn't compile, or its view list leaves out the client, its names get a server failure or a refusal. A client without recursion gets a refusal. A zone with an address that can't be read and no public one is `PRIVATE`. A zone with records set aside gets its warning and can be switched off.
 
 ## View resolution (CLDMV/digby#15 §11.3–§11.6)
 

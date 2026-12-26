@@ -20,20 +20,21 @@
  */
 
 import { TYPE } from "./codec.mjs";
-import { answersItself, below, foldKey, isTtl, ttlOf } from "./compiler.mjs";
+import { answersItself, below, foldKey, isTtl, readZoneRows, ttlOf, zoneKeyOfRow } from "./compiler.mjs";
 import { visibilityNow } from "./privacy.mjs";
+import { recordsOfZone } from "./state.mjs";
 import { rowOwnerKey, rrsetValueOf, zoneValueOf } from "./records.mjs";
 
 /**
- * The closest enabled stored zone above a name.
+ * The closest enabled stored zone above a name. A damaged zone stands under its key; one with no readable name or key is left out.
  * @param {string} key - the name, folded
- * @param {object[]} zones - the stored zone rows
+ * @param {object[]} zones - the zone rows as `readZoneRows` gives them
  * @returns {object|null}
  */
 function closestAbove(key, zones) {
 	let found = null;
 	for (const zone of zones) {
-		if (zone.disabled !== true && below(key, zone.key) && (found === null || below(zone.key, found.key))) found = zone;
+		if (zone.disabled !== true && below(key, zoneKeyOfRow(zone)) && (found === null || below(zoneKeyOfRow(zone), zoneKeyOfRow(found)))) found = zone;
 	}
 	return found;
 }
@@ -125,7 +126,7 @@ const TEXT = {
  */
 function offWarning({ zone, records, above, aboveRecords, isPrivate }) {
 	const key = foldKey(zone.name);
-	const delegation = above !== null && answersItself(above.kind) ? delegationOf(key, above.key, aboveRecords) : null;
+	const delegation = above !== null && answersItself(above.kind) ? delegationOf(key, zoneKeyOfRow(above), aboveRecords) : null;
 	const reason = reasonOf(key, above, delegation, isPrivate);
 	const from = above === null ? null : above.name === "." ? "your root zone" : `your zone ${shown(above.name)}`;
 	const seconds = longestKept(zone, records);
@@ -137,10 +138,11 @@ function offWarning({ zone, records, above, aboveRecords, isPrivate }) {
 /**
  * The two reads the warning needs, over a leaf's own records.
  * @param {object} records - `self.host.records`
- * @returns {{ zones: () => Promise<object[]>, rrsetsOf: (key: string) => Promise<object[]> }} every stored zone row, and one zone's rrset rows
+ * @returns {{ zones: () => Promise<object[]>, rrsetsOf: (key: string) => Promise<object[]> }} every stored zone row, and one zone's rrset
+ *   rows as `recordsOfZone` reads them
  */
 export function storeOf(records) {
-	return { zones: () => records.query("zone"), rrsetsOf: (key) => records.find("rrset", { zone: key }) };
+	return { zones: () => records.query("zone"), rrsetsOf: async (key) => (await recordsOfZone(key, records)).readable };
 }
 
 /**
@@ -153,9 +155,9 @@ export function storeOf(records) {
  */
 export async function offWarningOf(row, rows, ranges, store) {
 	const zone = zoneValueOf(row);
-	const above = closestAbove(foldKey(row.name), await store.zones());
-	const aboveRecords = above !== null && answersItself(above.kind) ? await store.rrsetsOf(above.key) : [];
-	// Null, a zone the compiler refuses, counts as private: nobody can say it isn't.
+	const above = closestAbove(foldKey(row.name), readZoneRows(await store.zones()).readable);
+	const aboveRecords = above !== null && answersItself(above.kind) ? await store.rrsetsOf(zoneKeyOfRow(above)) : [];
+	// Null, where nobody can say (a refused zone, an address that can't be read), counts as private: it may be.
 	const isPrivate = visibilityNow(zone, rows.map((record) => rrsetValueOf(record)), ranges) !== "all";
 	return offWarning({ zone, records: rows, above, aboveRecords, isPrivate });
 }

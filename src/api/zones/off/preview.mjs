@@ -20,7 +20,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { foldKey } from "../../../lib/compiler.mjs";
+import { foldKey, zoneByKey } from "../../../lib/compiler.mjs";
 import { offWarningOf, storeOf } from "../../../lib/off.mjs";
 import { requireZoneName, toAnswer } from "../../../lib/records.mjs";
 
@@ -33,11 +33,12 @@ export default async function preview(what) {
 	requireZoneName(zone);
 	try {
 		const key = foldKey(zone);
-		const row = (await self.host.records.find("zone", { key }))[0] ?? null;
+		const row = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
 		if (!row) return null;
-		const rows = await self.host.records.find("rrset", { zone: key });
+		const store = storeOf(self.host.records);
+		const rows = await store.rrsetsOf(key);
 		const privateRanges = await self.host.settings.get("privateRanges");
-		const warning = await offWarningOf(row, rows, privateRanges, storeOf(self.host.records));
+		const warning = await offWarningOf(row, rows, privateRanges, store);
 		return { zone: row.name, warnings: [warning] };
 	} catch (err) {
 		// The read command's answer boundary, as in `zones.visibility`: a refusal becomes an answer, a fault stays one.
