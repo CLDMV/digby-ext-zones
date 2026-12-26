@@ -235,6 +235,31 @@ describe("a record whose zone can't be read", () => {
 		expect([setAside(), s.deleted], "U15b").toEqual([[], [leftover.id]]);
 	});
 
+	it("row U16: one whose zone isn't stored is listed until it is deleted, also through passes by zone", async () => {
+		const { s } = await ownedByGone();
+		const bad = s.rrsets.find((r) => r.name === `x.${GONE}`);
+		const listed = () => lost().map((r) => [r.id, r.lost, r.stored]);
+		const wanted = [[bad.id, "stray", GOOD]];
+		expect(listed(), "U16 listed").toEqual(wanted);
+		expect(lost()[0].message, "U16 says which zone").toContain(GONE);
+		await pass(s, { zones: [GOOD] });
+		await pass(s, { zones: [GONE] });
+		expect([listed(), s.deleted.length], "U16 still listed").toEqual([wanted, 1]);
+		s.rrsets = s.rrsets.filter((r) => r !== bad);
+		await pass(s, { zones: [GONE] });
+		expect(listed(), "U16 deleted").toEqual([]);
+	});
+
+	for (const [label, over] of [["row U17", {}], ["row U17b", { item: (fn) => fn() }]]) {
+		it(`${label}: one whose owner can't be used is listed, not swept, when its zone isn't stored`, async () => {
+			const s = store();
+			const bad = { ...text(GONE, `new.${GOOD}`), owner: `${GOOD}|old.${GOOD}` };
+			s.rrsets.push(bad);
+			await pass(s, over);
+			expect([s.deleted, lost().map((r) => [r.id, r.lost])], label.slice(4)).toEqual([[], [[bad.id, "stray"]]]);
+		});
+	}
+
 	it("row U9: a name with a bar in it is cut off the end of the owner", async () => {
 		const s = store();
 		const bad = owned(`a|b.${GOOD}`);
@@ -508,6 +533,14 @@ describe("the page", () => {
 			Note: "Digby keeps answering with the last version it made of this zone, or with an error if it has none. Saving the zone again under its name repairs it.",
 			Details: "m"
 		});
+	});
+
+	it("row V4: a record whose zone isn't stored has its own text", () => {
+		const made = card({ ...record, lost: "stray" }, lookup);
+		expect([made.title, made.items.find((item) => item.label === "Note")?.value], "V4").toEqual([
+			"The zone this record belongs to isn't there.",
+			"Nothing serves it, and Digby doesn't delete it by itself. Delete it if you don't need it, or create its zone again."
+		]);
 	});
 
 	it("row V3: a switched-off zone and a name that doesn't fit its key have their own texts", () => {

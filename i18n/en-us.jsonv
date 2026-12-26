@@ -67,6 +67,7 @@
 				ns: "Nothing at or below this name is answered.",
 				lost: {
 					record: "Digby can't tell which zone it belongs to, so no zone serves it.",
+					stray: "Nothing serves it, and Digby doesn't delete it by itself. Delete it if you don't need it, or create its zone again.",
 					out: "Digby keeps the last version it made of this zone until it restarts. After that the zone isn't served. Digby deletes no left-over records until this is fixed.",
 					kept: "Digby keeps answering with the last version it made of this zone, or with an error if it has none. Saving the zone again under its name repairs it.",
 					spare: "Another entry for this zone is used instead. The zone can't be saved until this one is deleted.",
@@ -89,6 +90,7 @@
 				other: "This record breaks a rule: {code}",
 				lost: {
 					record: "The zone this record belongs to can't be read.",
+					stray: "The zone this record belongs to isn't there.",
 					zone: "The name of this zone can't be read.",
 					differs: "The stored name of this zone doesn't fit its key."
 				}

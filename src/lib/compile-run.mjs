@@ -31,7 +31,7 @@
  * S-new-3) — the record rules refuse a re-create of the zone's name until the sweep has run.
  */
 
-import { compileZone, foldKey, readZoneRows, storedKey, readRecordRows, refuseDamagedZone } from "./compiler.mjs";
+import { compileZone, foldKey, readZoneRows, storedKey, readRecordRows, refuseDamagedZone, surelyOf } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { zoneValueOf } from "./records.mjs";
@@ -56,7 +56,7 @@ import {
 	recordsOfZone
 } from "./state.mjs";
 import { compiledUnder, hiddenOf, lanOf, sameViews, viewsOf, visibilityNow } from "./privacy.mjs";
-import { namesElsewhere, sweepStopped, writeAside } from "./aside-state.mjs";
+import { namesElsewhere, strayZones, sweepStopped, writeAside } from "./aside-state.mjs";
 
 /**
  * The ANSWER codes the pass treats as TRANSIENT — a fault the retry can outlive, not a refusal. The set is rummage's
@@ -287,7 +287,8 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 	const said = new Set([...damaged.values(), ...spare].map((row) => storedKey(row.name)));
 	const repaired = sweepStopped() || namesElsewhere().some((name) => !said.has(name));
 	const caughtUp = marks !== null && unreadZones.length === 0 && repaired;
-	const only = !caughtUp && Array.isArray(zones) && zones.length > 0 ? new Set(zones.map((z) => foldKey(z))) : null;
+	// A listed record whose zone isn't stored is in no read by zone, so a change to that zone or its records asks for a full pass too.
+	const only = !caughtUp && Array.isArray(zones) && zones.length > 0 && !zones.some((z) => strayZones().has(foldKey(z))) ? new Set(zones.map((z) => foldKey(z))) : null;
 	let privateTable = [];
 	let ranges = [];
 	const byZone = new Map();
@@ -539,8 +540,8 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 	const stored = new Set([...zoneRows.map((z) => foldKey(z.name)), ...spokenFor(found)]);
 	const canSweep = typeof snapshots.names === "function" && typeof snapshots.forget === "function";
 	let swept = canSweep ? (only ? [...only].filter((key) => !stored.has(key)) : snapshots.names().filter((key) => !stored.has(key))) : [];
-	// A damaged record is never deleted by the sweep, also when the zone its `owner` names isn't stored.
-	let orphans = rrsetRows.filter((rr) => !unread.has(rr.id) && !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
+	// A record that isn't surely that zone's is never deleted by the sweep; it is listed instead.
+	let orphans = rrsetRows.filter((rr) => surelyOf(rr, unread) && !stored.has(foldKey(rr.zone)) && (!only || only.has(foldKey(rr.zone))));
 	// While a stored zone's name can't be read, any record without a zone in the list may be that zone's, so the second
 	// read below takes nothing for a left-over (CLDMV/digby#120).
 	// THE ZONE LIST IS READ AGAIN before anything is removed (CLDMV/digby#84). The first list was read before the records,
@@ -573,7 +574,7 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 		const storedNow = new Set([...zonesNow.readable.map((z) => foldKey(z.name)), ...spokenFor(zonesNow)]);
 		const records = readRecordRows(await query("rrset"));
 		storedRecords = records.stored;
-		const left = records.readable.filter((rr) => !records.damaged.has(rr.id) && zonesNow.unreadable.length === 0 && suspects.has(rr.zone) && !storedNow.has(rr.zone));
+		const left = records.readable.filter((rr) => surelyOf(rr, records.damaged) && zonesNow.unreadable.length === 0 && suspects.has(rr.zone) && !storedNow.has(rr.zone));
 		const sent = new Map();
 		for (const rr of left) {
 			const outcome = (async () => remove(rr))();
@@ -710,7 +711,8 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 		...spare.map((row) => ({ row, state: "spare" })),
 		...unreadZones.map((row) => ({ row, state: "out" }))
 	];
-	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []) };
+	const strays = rrsetRows.filter((rr) => !surelyOf(rr, unread) && !stored.has(rr.zone)).map((rr) => ({ row: storedRecords.get(rr.id) ?? rr, zone: rr.zone }));
+	const lost = { zones: zonesLost, records: zoneless, seen: new Set(zoneless === null ? rrsetRows.map((rr) => rr.id) : []), strays };
 	record?.end({ gone: { only, stored }, ready: !only, served: !due && !item, lost });
 	return results;
 }

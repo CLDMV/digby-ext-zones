@@ -1409,6 +1409,17 @@ export function zoneKeyOfRecord(row) {
 }
 
 /**
+ * Is a record surely the zone's it is read for? Not one that is damaged, and not one whose `owner` names something else and
+ * can't be used. Only a sure one is deleted as a left-over of a removed zone (CLDMV/digby#120).
+ * @param {object} row - as {@link readRecordRows} gives it
+ * @param {Map<string, unknown>} damaged - from the same read
+ * @returns {boolean}
+ */
+export function surelyOf(row, damaged) {
+	return !damaged.has(row.id) && (typeof row.owner !== "string" || row.owner.startsWith(`${row.zone}|`));
+}
+
+/**
  * Stored rrset records as they are to be read: `zone` is the folded key of the zone each belongs to. A record whose
  * `zone` can't be read, or is another one than its `owner` names, is `damaged` and belongs to the zone `owner` names.
  * @param {object[]} rows

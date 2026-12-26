@@ -145,10 +145,10 @@ export function card(row, t) {
 		{ label: t("field.for"), value: row.view === null ? t("value.all") : t("value.only", { view: row.view }) }
 	];
 	if (row.source !== "manual") items.push({ label: t("field.added"), value: t("value.added", { source: row.source }) });
-	const note = row.lost ? t("note.lost.record") : notes(row, t);
+	const note = row.lost ? t(`note.lost.${row.lost}`) : notes(row, t);
 	if (note) items.push({ label: t("field.note"), value: note, wide: true });
 	items.push({ label: t("field.details"), value: row.message, wide: true });
-	return { title: row.lost ? t("reason.lost.record") : reason(row, t), items };
+	return { title: row.lost ? t(`reason.lost.${row.lost}`) : reason(row, t), items };
 }
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

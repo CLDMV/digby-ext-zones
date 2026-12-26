@@ -28,7 +28,8 @@ import { ZoneErrorCode } from "./errors.mjs";
 /** folded zone name → `{ id, name, checked, disabled, held, rows }` */
 const zones = new Map();
 /**
- * What is in no zone because a name can't be read (CLDMV/digby#120): stored zones, and records by their `zone`. Each is
+ * What is in no zone because a name can't be read (CLDMV/digby#120): stored zones, and records by their `zone`; and the
+ * damaged records of a zone that isn't stored (`stray`, with that zone in `under`), which no pass deletes. Each is
  * `{ id, what, stored, owner, type, view, source }`; `stored` is the value that can't be read, as it is stored. A zone has a
  * `state`: `kept` (it stands under its key), `spare` (another stored zone has its key) or `out` (no readable key either).
  */
@@ -115,20 +116,25 @@ export function sweepStopped() {
 	return lost.zones.some((entry) => entry.state === "out");
 }
 
+/** The zones that aren't stored and that listed records belong to. */
+export function strayZones() {
+	return new Set(lost.records.filter((entry) => entry.what === "stray").map((entry) => entry.under));
+}
+
 /** Everything that is in no zone, sorted by `id`. */
 function lostEntries() {
 	return [...lost.zones, ...lost.records].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
 }
 
 /** A stored zone or record whose name, or whose zone, can't be read. */
-function lostEntry(what, row, stored, state = null) {
-	const record = what === "record";
+function lostEntry(what, row, stored, state = null, zone = null) {
+	const record = what !== "zone";
 	return {
 		id: row.id,
 		what,
 		state,
-		// The name a kept zone stands under.
-		under: state === "kept" ? zoneKeyOfRow(row) : null,
+		// The name a kept zone stands under, or the zone that isn't stored.
+		under: state === "kept" ? zoneKeyOfRow(row) : zone,
 		// A zone's name can be readable and still say another zone than its key.
 		differs: !record && storedKey(stored) !== null,
 		disabled: !record && row.disabled === true,
@@ -155,7 +161,7 @@ function lostRow({ id, what, state, under, differs, disabled, owner, type, view,
 		source,
 		code: ZoneErrorCode.BAD_ZONE,
 		field: zone ? "name" : "zone",
-		message: zone ? (differs ? "the zone's name says another zone than its key" : "the zone's name can't be read as a name") : "the zone this record names can't be read as a name",
+		message: zone ? (differs ? "the zone's name says another zone than its key" : "the zone's name can't be read as a name") : what === "stray" ? `the zone "${under}" it belongs to isn't stored` : "the zone this record names can't be read as a name",
 		where: []
 	};
 }
@@ -165,17 +171,21 @@ function lostRow({ id, what, state, under, differs, disabled, owner, type, view,
  * reads them all, so a pass by zone only drops those it has seen in a zone again.
  * @returns {string[]} the lines to log
  */
-function writeLost({ zones: zoneRows, records, seen }) {
+function writeLost({ zones: zoneRows, records, strays, seen }) {
 	const before = new Set(lostEntries().map((entry) => entry.id));
 	const blind = sweepStopped();
 	lost = {
 		zones: zoneRows.map(({ row, state }) => lostEntry("zone", row, row.name, state)),
-		records: records === null ? lost.records.filter((entry) => !seen.has(entry.id)) : records.map((row) => lostEntry("record", row, row.zone))
+		records: [
+			...(records === null ? lost.records.filter((entry) => !seen.has(entry.id)) : records.map((row) => lostEntry("record", row, row.zone))),
+			...strays.map(({ row, zone }) => lostEntry("stray", row, row.zone, null, zone))
+		]
 	};
 	const added = lostEntries().filter((entry) => !before.has(entry.id));
 	const lines = added.slice(0, LOGGED).map((entry) => {
 		const value = `"${safeText(entry.stored)}"`;
 		const wrong = entry.differs ? "says another zone than its key" : "can't be read";
+		if (entry.what === "stray") return `record "${safeText(entry.owner)}" ${typeName(entry.type)} is left out: the zone "${entry.under}" it belongs to isn't stored`;
 		if (entry.what === "record") return `record "${safeText(entry.owner)}" ${typeName(entry.type)} is set aside: its zone ${value} can't be read`;
 		if (entry.state === "kept") return `the stored name ${value} of zone "${entry.under}" ${wrong}: the zone isn't compiled until it is repaired`;
 		if (entry.state === "spare") return `a stored zone is left out: its name ${value} ${wrong}, and another stored zone has its key`;
@@ -218,8 +228,9 @@ function line(name, rows) {
  *   (null: all) and those still stored; a covered one that isn't stored goes
  * @param {boolean} record.ready - a full pass
  * @param {boolean} record.served - a regular pass, which ends `failing`
- * @param {{ zones: object[], records: object[]|null, seen: Set<string> }} [record.lost] - the stored zones whose name can't
- *   be read; the records whose zone can't be, null when the pass read by zone; and then the ids of the records it read
+ * @param {{ zones: object[], records: object[]|null, strays: object[], seen: Set<string> }} [record.lost] - the stored zones whose name can't
+ *   be read; the records whose zone can't be, null when the pass read by zone, and then the ids of the records it
+ *   read; and the damaged ones it read of zones that aren't stored
  * @param {(message: string) => void} log
  * @returns {void}
  */
@@ -278,7 +289,7 @@ export function asideStatus() {
 /**
  * All that a page shows, as stored: the flags, the names of the zones that couldn't be checked and of those held for
  * devices outside, and the rows of all zones, each with its `zone` and whether that zone is switched off or held. After
- * them comes what is in no zone, with `lost` (`zone` or `record`) and the unreadable stored value as its `zone`.
+ * them comes what is in no zone, with `lost` (`zone`, `record` or `stray`) and the unreadable stored value as its `zone`.
  * @returns {{ ready: boolean, failing: boolean, unchecked: string[], held: string[], rows: object[] }}
  */
 export function asideAll() {
