@@ -582,8 +582,8 @@ export function deriveVisibility(zone, addresses, table, unknown = false) {
 	if (locked === "all") return { setting, effective: "all", reason: "LOCKED_ALL", detail: null };
 	if (setting === "everyone") return { setting, effective: "all", reason: "AUTO_PROTECTION_OFF", detail: null };
 	const firstPublic = addresses.find((a) => !a.outside && opensZone(table, a));
-	// No public address is known, and somebody can't say: an address that can't be read, or a public one that only a
-	// row outside the zone holds (digby#77, cases 14 and 22).
+	// No address makes the zone visible, and somebody can't say: an address that can't be read, or one that would make it
+	// visible that only a row outside the zone holds (digby#77, cases 14 and 22).
 	if (!firstPublic && (unknown || addresses.some((a) => a.outside && opensZone(table, a)))) {
 		return { setting, effective: "all", reason: "AUTO_UNKNOWN", detail: null };
 	}
