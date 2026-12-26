@@ -123,6 +123,8 @@ export const fakeWire = {
 			return String(name).toLowerCase();
 		}
 	},
+	// Nothing is private and nothing is carried: the ranges are the real codec's, and rows about them run on it (CLDMV/digby#103).
+	address: { private: () => false, inner: () => null },
 	ttl: {
 		parse: (text) => {
 			log("ttl.parse", [text]);

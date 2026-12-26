@@ -29,7 +29,7 @@ const req = createRequire(import.meta.url);
 const storeDir = path.join(path.dirname(req.resolve("@cldmv/rummage/package.json")), "packages", "rummage-ext-store");
 
 const CHANGED_JOB = "digby-ext-zones.compile.changed";
-const RANGES = ["10.0.10.0/24", "2001:db8:1::/48"];
+const RANGES = ["10.0.10.0/24", "198.51.100.0/24", "2001:db8:1::/48"];
 const SOA = { mname: "ns1.example.com.", rname: "host.example.com.", serial: 2026120100, refresh: 7200, retry: 900, expire: 1209600, minimum: 3600 };
 const A = 1;
 const NS = 2;
@@ -92,7 +92,7 @@ describe("recompile() reads the private ranges (CLDMV/digby#68)", () => {
 	});
 
 	it("row 5: a changed privateRanges is used by the very next recompile()", async () => {
-		await storeZone("example.org.", { "www.example.org.": ["10.0.10.9"] });
+		await storeZone("example.org.", { "www.example.org.": ["198.51.100.9"] });
 		await t.api.zones.recompile();
 		expect(snapshotOf("example.org.").visibility.effective).toBe("private");
 		await t.storage.settings.set("digby.zones", "privateRanges", []);
