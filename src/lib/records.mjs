@@ -57,6 +57,9 @@ export const SOURCE_OWNERS = Object.freeze({
 	acme: "@cldmv/digby-ext-public"
 });
 
+/** The zone record's fields only the compile pass writes. */
+export const COMPILE_FIELDS = Object.freeze(["serial", "fingerprint"]);
+
 /** The zone record's field shape — a write is normalized to exactly these (the `serial` rule aside). `views` is gone (CLDMV/digby#64): a stored row that still carries it is dropped here, and loses the field on its next write. `privateAddresses` and `visibility` are the Z2 settings (ZR-3/ZR-4). */
 const ZONE_SHAPE = Object.freeze(["name", "kind", "soa", "serialPolicy", "defaultTtl", "dnssec", "forward", "secondary", "disabled", "privateAddresses", "visibility"]);
 
@@ -400,7 +403,7 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	// pass writes them: a write from its module with NO verified caller (the pass runs from the pinned scheduler job
 	// and from self.zones.recompile, this package's server work). A caller present — even this module's — is an admin
 	// path, and the admin path never names them.
-	if (fields.serial !== undefined || fields.fingerprint !== undefined) {
+	if (COMPILE_FIELDS.some((key) => fields[key] !== undefined)) {
 		if (by?.module !== SELF_MODULE || by?.caller) {
 			refuse(ZoneErrorCode.SERIAL_SERVER_WRITTEN, "the serial and the content fingerprint are server-written — only the compile pass writes them", { zone: out.name ?? current?.name });
 		}
@@ -495,7 +498,7 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	// EXCEPTION (the r3 review's M7.4): the compile pass's own serial/fingerprint write names no zone-value field — it
 	// is server-written against content the pass itself just compiled, so it skips the preview (an O(zone) compile per
 	// serial write, every pass, for nothing).
-	const shapeFields = Object.keys(out).filter((k) => k !== "serial" && k !== "fingerprint" && k !== "key");
+	const shapeFields = Object.keys(out).filter((k) => !COMPILE_FIELDS.includes(k) && k !== "key");
 	if (typeof deps.rrsetsOf === "function" && shapeFields.length > 0) {
 		const rows = deps.rrsetsOf(merged.name) ?? [];
 		// A create has no state before: whatever is set aside is its own.

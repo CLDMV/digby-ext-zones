@@ -14,7 +14,7 @@
  */
 
 /**
- * Slothlet leaf — exposed at `self.zones.record.set(mutation)`: create or update one record of the validated zone/rrset
+ * Slothlet leaf — exposed at `self.zones.record.set(mutation, { revision })`: create or update one record of the validated zone/rrset
  * store, resolving the record the way the UI names it. The write rules are the validate leaves'
  * (`src/api/records/<type>/validate.mjs`) — the framework's record apply runs them inside the write; this leaf only
  * resolves WHICH record the mutation names and hands the apply the merged fields.
@@ -29,6 +29,12 @@
  * `EXAMPLE.` and `example.` are one zone and one rrset. A zone write never carries `serial` or `fingerprint` — the
  * fields are server-written; only the compile pass writes them.
  *
+ * `revision` (CLDMV/digby#125) is optional and beside the value, never part of it: the `rowVersion` the caller got with
+ * the record. A number above 0 names the record by `mutation.id` and writes only if nobody has changed it since; 0 writes
+ * only if there is no such record yet, by key or id. A refusal is `conflict` (field `revision`) with `current`, the
+ * record as it is now or null. What counts as changed is `src/lib/revision.mjs`. Without it nothing is compared. Any other
+ * second argument, and a `revision` inside the value, is refused.
+ *
  * The write carries `ifRevision` and `base` from the record as it was read: a concurrent change answers `conflict`
  * instead of silently overwriting it, and after a backup restore (which marks the revisions it removed superseded) the
  * store accepts the update only with `base`, so without it every later edit would be answered `conflict`.
@@ -39,18 +45,30 @@ import { answer } from "@cldmv/rummage/answer";
 import { UUID } from "@cldmv/rummage/uuid";
 import { isNameParseFailure } from "../../../lib/codec.mjs";
 import { foldKey, zoneKeysOfRow, zoneByKey } from "../../../lib/compiler.mjs";
-import { rrsetKeyOf } from "../../../lib/records.mjs";
+import { COMPILE_FIELDS, rrsetKeyOf } from "../../../lib/records.mjs";
+import { changed, given, requireKnown, requireUnchanged } from "../../../lib/revision.mjs";
 
 /**
  * @param {object} mutation - the rrset or zone value to write
+ * @param {{ revision?: number }} [options] - the version of the record the write is based on; 0 for "there is none yet"
  * @returns {Promise<{ status: string, record: object|null }>} the framework's apply outcome (`record` flattened)
  */
-export default async function set(mutation) {
+export default async function set(mutation, options = {}) {
 	if (!mutation || typeof mutation !== "object" || Array.isArray(mutation)) {
 		throw answer("invalid-request", "a record write is an object", { field: "mutation" });
 	}
 	const rrset = typeof mutation.type === "number";
 	const type = rrset ? "rrset" : "zone";
+
+	requireKnown(options, ["revision"]);
+	if (mutation.revision !== undefined) {
+		throw answer("invalid-request", "revision goes beside the value, in the second argument", { field: "revision" });
+	}
+	const revision = given(options.revision, { least: 0 });
+	const named = typeof mutation.id === "string" && mutation.id ? mutation.id : null;
+	if (revision > 0 && named === null) {
+		throw answer("invalid-request", "a write with a revision names the record's id", { field: "id" });
+	}
 
 	// The record the write names, resolved BY KEY (the r3 review's M7.5 — never a query over the table): by its id
 	// when the mutation names one, else by its derived unique key — (zone, name, type, view, source) for an rrset,
@@ -59,23 +77,22 @@ export default async function set(mutation) {
 	// name-parse failure (the `isNameParseFailure` allowlist, digby#59 part 3) — the STORE READ sits OUTSIDE it
 	// (the r2 review's S3): a store fault on the resolution surfaces as that fault, never as `current = null` turning
 	// an update into a create.
-	let current = null;
-	if (rrset) {
-		if (typeof mutation.id === "string" && mutation.id) {
-			const row = await self.host.records.get("rrset", mutation.id);
-			current = row && row.deletedAt == null ? row : null;
-		} else if (typeof mutation.zone === "string" && mutation.zone && typeof mutation.name === "string" && mutation.name) {
-			let namesParse = true;
+	const byId = async () => {
+		const row = await self.host.records.get(type, named);
+		return row && row.deletedAt == null ? row : null;
+	};
+	const byKey = async () => {
+		if (rrset) {
+			if (typeof mutation.zone !== "string" || !mutation.zone || typeof mutation.name !== "string" || !mutation.name) return null;
 			try {
 				foldKey(mutation.zone);
 				foldKey(mutation.name);
 			} catch (err) {
 				if (!isNameParseFailure(err)) throw err;
-				namesParse = false; // an unparseable zone or owner name — the validate leaf refuses it
+				return null; // an unparseable zone or owner name — the validate leaf refuses it
 			}
-			if (namesParse) current = (await self.host.records.find("rrset", { key: rrsetKeyOf(mutation) }))[0] ?? null;
+			return (await self.host.records.find("rrset", { key: rrsetKeyOf(mutation) }))[0] ?? null;
 		}
-	} else {
 		if (typeof mutation.name !== "string" || mutation.name.length === 0) {
 			throw answer("invalid-request", "a zone write names its zone (name)", { field: "name" });
 		}
@@ -86,14 +103,26 @@ export default async function set(mutation) {
 			if (!isNameParseFailure(err)) throw err;
 			key = null; // an unparseable zone name — the validate leaf refuses it
 		}
-		if (key !== null) current = zoneByKey(await self.host.records.find("zone", { key }))?.stored ?? null;
+		const found = key === null ? null : (zoneByKey(await self.host.records.find("zone", { key }))?.stored ?? null);
+		if (found !== null || named === null) return found;
 		// A stored zone that isn't found by this name's key is found by its id (CLDMV/digby#120), so it can be repaired: one with
 		// neither a readable name nor key, and one whose key is missing or says another zone than this name.
-		if (current === null && typeof mutation.id === "string" && mutation.id) {
-			const row = await self.host.records.get("zone", mutation.id);
-			const keys = zoneKeysOfRow(row);
-			if (row && row.deletedAt == null && (keys.length === 0 || keys.includes(key))) current = row;
-		}
+		const row = await byId();
+		const keys = zoneKeysOfRow(row);
+		return row && (keys.length === 0 || keys.includes(key)) ? row : null;
+	};
+	const current = rrset && named !== null ? await byId() : await byKey();
+
+	// The caller's version, compared here, in the action the write runs in.
+	if (revision === 0) {
+		// "Only if there is none yet": a record with this key, or with this id.
+		const there = current ?? (named === null ? null : await (rrset ? byKey : byId)());
+		if (there) throw changed(there);
+	} else if (revision > 0) {
+		if (current === null) throw changed(null);
+		// A zone is found by its name: under another id it is another record, whose numbers say nothing about the one read.
+		if (!rrset && current.id !== named) throw changed(null);
+		await requireUnchanged(type, current, revision, (kind, id, filter) => self.host.records.history.list(kind, id, filter));
 	}
 
 	// The write's fields: the mutation IS the value — what the caller named, merged onto the record as it stands (the
@@ -103,10 +132,7 @@ export default async function set(mutation) {
 	delete fields.id;
 	delete fields.rowVersion;
 	delete fields.deletedAt;
-	if (type === "zone") {
-		delete fields.serial;
-		delete fields.fingerprint;
-	}
+	if (type === "zone") for (const key of COMPILE_FIELDS) delete fields[key];
 
 	const id = current?.id ?? UUID.TB().toString();
 	return self.host.records.apply({
