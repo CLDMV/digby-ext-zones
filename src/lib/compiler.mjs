@@ -1394,7 +1394,6 @@ export function foldKey(name) {
  * @returns {string|null}
  */
 export function storedKey(name) {
-	if (typeof name !== "string") return null;
 	try {
 		return foldKey(name);
 	} catch (err) {
