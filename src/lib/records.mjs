@@ -39,7 +39,7 @@
 
 import { TYPE, isNameParseFailure, isWireError, parseRdata, formatRdata } from "./codec.mjs";
 import { answer } from "@cldmv/rummage/answer";
-import { compileZone, foldKey, SOURCES, validateZone, storedKey, zoneKeyOfRow, readZoneRows, readRecordRows, zoneKeyOfRecord } from "./compiler.mjs";
+import { compileZone, foldKey, SOURCES, validateZone, storedKey, zoneKeysOfRow, readZoneRows, readRecordRows, zoneKeyOfRecord } from "./compiler.mjs";
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 
 /** This package's module identity (slothlet's caller metadata): the writer the server-written rules admit. */
@@ -235,6 +235,7 @@ export function previewRemaining(zoneValue, before, after, refusalOf) {
  * @throws {import("./errors.mjs").ZoneError} on any refused input (codes in {@link ZoneErrorCode})
  */
 export function validateZoneWrite(mutation, current, by, deps = {}) {
+	const mayBe = current ? zoneKeysOfRow(current) : [];
 	// The checks read the stored record as {@link readZoneRows} does (CLDMV/digby#120); only what the write names is written.
 	if (current) current = readZoneRows([current]).readable[0] ?? current;
 	if (mutation?.op === "delete") return undefined;
@@ -279,9 +280,9 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 		}
 	}
 	// RULE (a zone is not renamed): its rrsets belong to it by name — a rename would orphan every one of them.
-	// The row's own key says which zone it is, so a name that can't be read is repaired by writing it again (CLDMV/digby#120).
-	// With neither readable there is nothing to compare: the write says which zone it is.
-	if (current && out.name !== undefined && zoneKeyOfRow(current) !== null && foldKey(out.name) !== zoneKeyOfRow(current)) {
+	// A damaged row is repaired by writing its name again (CLDMV/digby#120): the one its key says, or the one its stored name
+	// says. With neither readable there is nothing to compare: the write says which zone it is.
+	if (current && out.name !== undefined && mayBe.length > 0 && !mayBe.includes(foldKey(out.name))) {
 		refuse(ZoneErrorCode.BAD_ZONE, `zone "${current.name}" is not renamed — remove it and create the new one`, { zone: current.name, field: "name" });
 	}
 	// RULE (ZR-2a, the M6 amendment): a forward or stub zone's view list is required (ZR-2), and the writes that

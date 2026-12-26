@@ -31,6 +31,8 @@ const snapshots = new Map();
 const metas = new Map();
 /** zone name (folded) → `{ hidden, disabled }`: stored zones that have no usable snapshot (CLDMV/digby#13, section 4.6). */
 const failedMarks = new Map();
+/** So many missing records are read one by one; when more are missing, all records are read once instead. */
+const SINGLE_READS = 100;
 /** A zone record's id → the key it last stood under. */
 const stood = new Map();
 /** A zone's folded key → the ids of the records the last pass that read it found in it. */
@@ -175,9 +177,10 @@ export function remember(key, ids) {
 
 /**
  * The stored rrset records of one zone, read as `readRecordRows` does (CLDMV/digby#120). A read by `zone` misses a record
- * whose `zone` can no longer be read, so a record the zone had before and the read doesn't give is read by its id.
+ * whose `zone` can no longer be read, so a record the zone had before and the read doesn't give is read by its id. After
+ * thousands of records were deleted that would be a read for each of them inside one action, which has 15 seconds.
  * @param {string} key - the zone's folded name
- * @param {{ find: Function, get?: Function }} records - the keyed reads
+ * @param {{ find: Function, get?: Function, query?: Function }} records - the keyed reads, and the read of all records
  * @returns {Promise<ReturnType<typeof readRecordRows>>}
  */
 export async function recordsOfZone(key, records) {
@@ -185,7 +188,9 @@ export async function recordsOfZone(key, records) {
 	const had = members.get(key);
 	if (had && typeof records.get === "function") {
 		const found = new Set(rows.map((row) => row.id));
-		const missing = await Promise.all(had.filter((id) => !found.has(id)).map((id) => records.get("rrset", id)));
+		const ids = had.filter((id) => !found.has(id));
+		const all = ids.length > SINGLE_READS && typeof records.query === "function";
+		const missing = all ? await records.query("rrset") : await Promise.all(ids.map((id) => records.get("rrset", id)));
 		// A read by id may answer with the record the asked one became, which the read by zone can already have given.
 		for (const row of missing) {
 			if (!row || row.deletedAt != null || found.has(row.id) || zoneKeyOfRecord(row) !== key) continue;

@@ -31,7 +31,7 @@
  * S-new-3) — the record rules refuse a re-create of the zone's name until the sweep has run.
  */
 
-import { compileZone, foldKey, readZoneRows, storedKey, readRecordRows } from "./compiler.mjs";
+import { compileZone, foldKey, readZoneRows, storedKey, readRecordRows, refuseDamagedZone } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 import { zoneValueOf } from "./records.mjs";
@@ -319,7 +319,7 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 		// review's S5) — never a full read of the rrset table with a `foldKey` per row, which cost O(total rows) per pass
 		// in zones' own code however few zones were dirty.
 		if (only && typeof find === "function") {
-			const keyed = await Promise.all([...only].map(async (key) => [key, await recordsOfZone(key, { find, get })]));
+			const keyed = await Promise.all([...only].map(async (key) => [key, await recordsOfZone(key, { find, get, query })]));
 			rrsetRows = [];
 			for (const [key, read] of keyed) {
 				byZone.set(key, read.readable);
@@ -409,9 +409,7 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 					break;
 				}
 				// Never compiled under its key alone: the rules of a zone that doesn't compile apply to it (section 4.6).
-				if (damaged.has(zone.id)) {
-					throw new ZoneError(ZoneErrorCode.BAD_ZONE, `the stored name of zone "${zone.name}" can't be read`, { zone: zone.name, field: "name" });
-				}
+				if (damaged.has(zone.id)) refuseDamagedZone(zone.name, damaged.get(zone.id));
 				const snap = compileZone(value, mine, previous, { ...options, privateTable, aside: true, unread });
 				// THE VISIBILITY LOG (§10.5): each change of effective visibility, with its reason, against the in-memory
 				// previous snapshot — after a restart the first compile logs the current state as "initial", not a flip
@@ -688,6 +686,8 @@ async function compileAllOnce({ query, apply, find, get, options, snapshots, mar
 	for (const key of swept) {
 		if (mayWrite() && typeof snapshots.names === "function" && typeof snapshots.forget === "function") snapshots.forget(key);
 	}
+	// Its records are gone, so nobody looks for them by their ids any more.
+	if (live()) for (const key of suspects) if (!stored.has(key)) remember(key, []);
 	// A zone that is no longer stored has had its turn: the holds on it end with the push that no longer has it.
 	for (const key of heldGone) if (!stored.has(key)) settleAt(key);
 	// The marks of zones that are no longer stored go (section 4.6, clause R15): a filtered pass clears the names it was

@@ -130,9 +130,7 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		// A row with no name is named by its id there, not its place: the list may not depend on the order of the rows.
 		const refusal = judge(() => {
 			// A record of this zone only by its `owner` (CLDMV/digby#120): its name is closed like that of any refused record.
-			if (options.unread?.has(rr?.id)) {
-				refuse(ZoneErrorCode.BAD_ZONE, `the zone "${rr.name}" names can't be read: ${JSON.stringify(options.unread.get(rr.id))}`, { zone: zone.name, owner: rr.name, type: rr.type, view: rr.view ?? null, field: "zone" });
-			}
+			if (options.unread?.has(rr?.id)) refuseUnreadRecord(zone.name, rr, options.unread.get(rr.id));
 			validateRrset(zone, zoneLabels, zoneKey, rr, aside ? String(rr?.id ?? "?") : i);
 		});
 		if (refusal) aside.bad.set(rr, refusal);
@@ -1305,6 +1303,38 @@ export function storedKey(name) {
  */
 export function zoneKeyOfRow(row) {
 	return storedKey(row?.key) ?? storedKey(row?.name);
+}
+
+/**
+ * The keys of the zones a stored zone record may be: its `key`'s, then its name's when that is another one. Nobody can
+ * tell which of two is the wrong one, so a save may put the record right under either (CLDMV/digby#120).
+ * @param {object} row
+ * @returns {string[]} empty when neither can be read
+ */
+export function zoneKeysOfRow(row) {
+	return [...new Set([storedKey(row?.key), storedKey(row?.name)])].filter((key) => key !== null);
+}
+
+/**
+ * Refuse a damaged zone record: the pass and `check` say the same about it.
+ * @param {string} name - the name it stands under
+ * @param {object} stored - the record as it is stored
+ * @throws {ZoneError} always
+ */
+export function refuseDamagedZone(name, stored) {
+	const wrong = storedKey(stored.name) === null ? "can't be read" : `says another zone than its key: ${JSON.stringify(stored.name)}`;
+	refuse(ZoneErrorCode.BAD_ZONE, `the stored name of zone "${name}" ${wrong}`, { zone: name, field: "name" });
+}
+
+/**
+ * Refuse a record that is in its zone only by its `owner`: the pass and `check` say the same about it.
+ * @param {string} name - the zone's name
+ * @param {object} rr
+ * @param {unknown} value - the `zone` it is stored with
+ * @throws {ZoneError} always
+ */
+export function refuseUnreadRecord(name, rr, value) {
+	refuse(ZoneErrorCode.BAD_ZONE, `the zone "${rr.name}" names can't be read: ${JSON.stringify(value)}`, { zone: name, owner: rr.name, type: rr.type, view: rr.view ?? null, field: "zone" });
 }
 
 /**

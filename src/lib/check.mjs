@@ -47,7 +47,7 @@
 
 import { TYPE, typeToString } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
-import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, splitLabels, validateZone } from "./compiler.mjs";
+import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, refuseDamagedZone, refuseUnreadRecord, splitLabels, validateZone } from "./compiler.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { parseStoredRrset } from "./records.mjs";
 
@@ -60,7 +60,9 @@ import { parseStoredRrset } from "./records.mjs";
  * stored record that does not parse is COLLECTED as that group's error — reported, never thrown.
  * @param {object} zone - the zone value (see `zoneValueOf`)
  * @param {object[]} [rrsets] - the zone's rrset values or stored rows
- * @param {{ privateRanges?: string[] }} [options] - the raw `privateRanges` setting (the leaf reads it through its
+ * @param {{ privateRanges?: string[], damaged?: object|null, unread?: Array<[object, unknown]> }} [options] - `damaged`: the
+ *   stored zone record when its name is damaged; `unread`: the records in the zone by their `owner` alone, each with the
+ *   `zone` it is stored with (CLDMV/digby#120). The pass refuses both, so the check reports both; - the raw `privateRanges` setting (the leaf reads it through its
  *   own-settings read): the range warnings are the check's to report beside the zone's own, and the visibility
  *   report derives from the same table
  * @returns {{ zone: string|undefined, ok: boolean, errors: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, warnings: Array<{ code: string, owner?: string, type?: number, view?: string|null, message: string }>, visibility?: { setting: string, effective: string, reason: string, detail: string|null } }}
@@ -73,6 +75,9 @@ export function checkZone(zone, rrsets, options = {}) {
 		result.ok = false;
 		return result;
 	}
+	// What the pass refuses although the content is fine (CLDMV/digby#120).
+	if (options.damaged && !collect(result, () => refuseDamagedZone(zone.name, options.damaged)).ok) result.ok = false;
+	for (const [rr, value] of options.unread ?? []) if (!collect(result, () => refuseUnreadRecord(zone.name, rr, value)).ok) result.ok = false;
 	// THE PRIVATE-RANGE WARNINGS (§15.2, "pass, check"): the same parse the pass logs — an entry that does not parse
 	// is BAD_PRIVATE_RANGE, an empty table NO_PRIVATE_RANGES — reported beside the zone's own findings. They ride
 	// after the zone value's own verdict (a malformed zone reports that one error and stops), and the table is what

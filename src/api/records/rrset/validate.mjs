@@ -98,7 +98,7 @@ export async function validate(mutation, current, by) {
 				}
 			}
 			// The privacy switch reads the whole zone's records, as every reader of one zone does (CLDMV/digby#120).
-			const reader = { find: self.host.records.find, get: self.host.records.get };
+			const reader = { find: self.host.records.find, get: self.host.records.get, query: self.host.records.query };
 			find = async (type, filter) => (type === "rrset" && filter.zone !== undefined ? (await recordsOfZone(filter.zone, reader)).readable : reader.find(type, filter));
 			const reads = [find("zone", { key: zoneKey }), find("rrset", { owner: ownerKey })];
 			if (priorKey !== null) reads.push(find("rrset", { owner: priorKey }));

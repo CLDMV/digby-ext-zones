@@ -126,16 +126,18 @@ function notes(row, t) {
  * @returns {{ title: string, items: Array<{ label: string, value: string, wide?: boolean }> }}
  */
 export function card(row, t) {
-	if (row.lost === "zone")
+	if (row.lost === "zone") {
+		const note = row.state === "kept" && row.disabled ? "off" : row.state === "spare" && row.differs ? "elsewhere" : row.state;
 		return {
 			title: t(row.differs ? "reason.lost.differs" : "reason.lost.zone"),
 			items: [
 				...(row.under ? [{ label: t("field.name"), value: row.under, wide: true }] : []),
 				{ label: t("field.zone"), value: row.zone, wide: true },
-				{ label: t("field.note"), value: t(row.state === "kept" && row.disabled ? "note.lost.off" : `note.lost.${row.state}`), wide: true },
+				{ label: t("field.note"), value: t(`note.lost.${note}`), wide: true },
 				{ label: t("field.details"), value: row.message, wide: true }
 			]
 		};
+	}
 	const items = [
 		{ label: t("field.name"), value: row.owner, wide: true },
 		{ label: t("field.type"), value: row.type },

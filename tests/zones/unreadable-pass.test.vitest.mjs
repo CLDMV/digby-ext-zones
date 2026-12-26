@@ -24,7 +24,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { compileAll } from "../../src/lib/compile-run.mjs";
 import { asideRows, asideStatus, clearAside } from "../../src/lib/aside-state.mjs";
-import { clearSnapshots, failures, older, snapshotOf } from "../../src/lib/state.mjs";
+import { clearSnapshots, failures, older, recordsOfZone, snapshotOf } from "../../src/lib/state.mjs";
 import { readRecordRows, zoneByKey } from "../../src/lib/compiler.mjs";
 import { card, headline } from "../../src/view/zones/page.mjs";
 
@@ -158,6 +158,34 @@ describe("a record whose zone can't be read", () => {
 		await pass(s, { zones: [GOOD] });
 		await pass(s, { zones: [GOOD] });
 		expect([setAside(), s.queries.filter((type) => type === "rrset").length], "U10").toEqual([[[bad.id, GOOD, "BAD_ZONE"]], 1]);
+	});
+
+	it("row U11: after many records are deleted, the next pass by zone reads all records once, not each by its id", async () => {
+		const s = store();
+		for (let i = 0; i < 300; i++) s.rrsets.push(text(GOOD, `h${i}.${GOOD}`));
+		await pass(s);
+		s.rrsets = s.rrsets.slice(0, 1);
+		s.queries.length = 0;
+		let single = 0;
+		const get = s.get;
+		s.get = (...args) => (single++, get(...args));
+		const reads = () => [single, s.queries.filter((type) => type === "rrset").length];
+		await pass(s, { zones: [GOOD] });
+		expect(reads(), "U11 one read").toEqual([0, 1]);
+		await pass(s, { zones: [GOOD] });
+		expect(reads(), "U11 none after that").toEqual([0, 1]);
+	});
+
+	it("row U12: the records of a removed zone aren't looked for by their ids once they are swept", async () => {
+		const s = store();
+		s.zones.push(zoneRow("z-gone", GONE));
+		s.rrsets.push(apexNs(GONE));
+		await pass(s);
+		s.zones.pop();
+		await pass(s, { zones: [GONE] });
+		let single = 0;
+		await recordsOfZone(GONE, { find: s.find, get: async () => (single++, null) });
+		expect([s.deleted.length, single], "U12").toEqual([1, 0]);
 	});
 
 	it("row U9: a name with a bar in it is cut off the end of the owner", async () => {
@@ -326,7 +354,7 @@ describe("a zone whose name can't be read and whose key can", () => {
 		s.zones.find((z) => z.id === "z-d").name = OTHER;
 		s.rrsets.push(text(OTHER, `a.${OTHER}`));
 		const results = await pass(s);
-		expect(of(results), "K6 it stands under its key").toMatchObject([{ ok: false, code: "BAD_ZONE" }]);
+		expect(of(results), "K6 it stands under its key").toMatchObject([{ ok: false, code: "BAD_ZONE", message: expect.stringContaining("says another zone than its key") }]);
 		expect([failures().has(DAMAGED), failures().has(OTHER)], "K6 both are answered").toEqual([true, true]);
 		expect(s.deleted, "K6 nothing is deleted").toEqual([]);
 		expect(listed(), "K6 listed").toEqual([["z-d", "kept", DAMAGED, OTHER]]);
@@ -427,6 +455,8 @@ describe("the page", () => {
 	it("row V3: a switched-off zone and a name that doesn't fit its key have their own texts", () => {
 		const off = card({ ...kept, disabled: true }, lookup);
 		expect(off.items.find((item) => item.label === "Note").value, "V3 switched off").toBe("This zone is switched off. Saving the zone again under its name repairs it.");
+		const extra = card({ ...spare, differs: true }, lookup);
+		expect(extra.items.find((item) => item.label === "Note").value, "V3 an extra entry").toContain("Deleting it also deletes the records");
 		expect(card({ ...kept, differs: true }, lookup).title, "V3 another zone").toBe("The stored name of this zone doesn't fit its key.");
 	});
 });

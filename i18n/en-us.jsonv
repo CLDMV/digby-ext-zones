@@ -70,6 +70,7 @@
 					out: "Digby keeps the last version it made of this zone until it restarts. After that the zone isn't served. Digby deletes no left-over records until this is fixed.",
 					kept: "Digby keeps answering with the last version it made of this zone, or with an error if it has none. Saving the zone again under its name repairs it.",
 					spare: "Another entry for this zone is used instead. The zone can't be saved until this one is deleted.",
+					elsewhere: "Another entry is used for this zone. If this entry is a zone of its own, save it again under its name. Deleting it also deletes the records of the zone its name says.",
 					off: "This zone is switched off. Saving the zone again under its name repairs it."
 				}
 			},

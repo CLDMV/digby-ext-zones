@@ -201,7 +201,7 @@ describe("stored rows that can't be read", () => {
 		expect((await h.t.api.zones.get(BAD)).rrsets.length, "C6 saved, changed, deleted").toBe(2);
 		expect((await h.t.api.zones.get(BAD)).damaged, "C6 zones.get shows the stored text").toBe(LONG);
 		expect((await h.t.api.zones.list()).map((row) => row.damaged), "C6 zones.list shows it").toEqual([LONG]);
-		expect(await h.t.api.zones.check(BAD), "C6 check").toMatchObject({ errors: [] });
+		expect(await h.t.api.zones.check(BAD), "C6 check").toMatchObject({ ok: false, errors: [{ code: "BAD_ZONE" }] });
 		const draft = { zone: BAD, name: `v.${BAD}`, type: 16, records: ['"text"'] };
 		expect((await h.t.api.zones.visibility({ zone: BAD, change: { op: "set", rrset: draft } })).zone, "C6 visibility").toBe(BAD);
 		const file = await h.t.actions.act("zones.export.file", [BAD], ADMIN);
@@ -272,9 +272,30 @@ describe("stored rows that can't be read", () => {
 		await settle();
 		expect((await h.t.api.zones.visibility({ zone: BAD, change })).before, "C12 visibility").toEqual(before);
 		expect(h.ask("lan", `in.${BAD}`).rcode, "C12 an error").toBe(SERVFAIL);
+		expect((await h.t.api.zones.check(BAD)).errors.map((entry) => [entry.code, entry.owner]), "C12 check").toEqual([["BAD_ZONE", `in.${BAD}`]]);
 		stillOurs(`in.${BAD}`, outside, "C12");
 		await restart();
 		stillOurs(`in.${BAD}`, outside, "C12 restarted");
+	}, 120_000);
+
+	it("row C14: a zone whose key is the damaged one is repaired under its name, and keeps its records", async () => {
+		const { id } = await privateZone();
+		await h.quiet();
+		rewrite("zone", id, { key: "other.example.com." });
+		await settle();
+		expect(heldNow(), "C14 nothing is held before").toEqual([]);
+		const go = h.holdQueue();
+		await h.set({ id, name: BAD, ...value });
+		expect(heldNow().map((hold) => hold.zone), "C14 held like a new zone").toEqual([BAD]);
+		go();
+		const results = await settle();
+		expect(results.find((r) => r.zone === BAD), "C14 compiles").toMatchObject({ ok: true });
+		expect([(await h.t.api.zones.get(BAD)).id, stored("zone", id).key, live()], "C14 the same zone with its records").toEqual([id, BAD, 2]);
+		// The same with no key at all.
+		rewrite("zone", id, { key: null });
+		await h.set({ id, name: BAD, ...value });
+		await settle();
+		expect([stored("zone", id).key, live()], "C14 without a key").toEqual([BAD, 2]);
 	}, 120_000);
 
 	it("row C13: a record damaged under a running host is found by the next pass by zone", async () => {

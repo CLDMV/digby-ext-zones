@@ -33,11 +33,15 @@ import { rrsetValueOf, zoneValueOf } from "../../lib/records.mjs";
 export default async function check(name) {
 	if (typeof name !== "string" || name.length === 0) return null;
 	const key = foldKey(name);
-	const zone = zoneByKey(await self.host.records.find("zone", { key }))?.zone ?? null;
-	if (!zone) return null;
-	const rows = (await recordsOfZone(key, self.host.records)).readable;
+	const found = zoneByKey(await self.host.records.find("zone", { key }));
+	if (!found) return null;
+	const { readable: rows, damaged } = await recordsOfZone(key, self.host.records);
 	// The raw `privateRanges` setting — the leaf runs as this extension (an identity-scoped read), the table the
 	// check's warnings and the visibility report derive from.
 	const privateRanges = await self.host.settings.get("privateRanges");
-	return checkZone(zoneValueOf(zone), rows.map((row) => rrsetValueOf(row)), { privateRanges });
+	return checkZone(zoneValueOf(found.zone), rows.map((row) => rrsetValueOf(row)), {
+		privateRanges,
+		damaged: found.damaged ? found.stored : null,
+		unread: rows.filter((row) => damaged.has(row.id)).map((row) => [row, damaged.get(row.id)])
+	});
 }
