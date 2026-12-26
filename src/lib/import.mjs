@@ -50,7 +50,7 @@
 import { UUID } from "@cldmv/rummage/uuid";
 import { isAnswer } from "@cldmv/rummage/answer";
 import { formatRdata, isNameParseFailure, typeToString } from "./codec.mjs";
-import { foldKey } from "./compiler.mjs";
+import { foldKey, storedKey } from "./compiler.mjs";
 import { safeText, typeName } from "./aside-state.mjs";
 import { checkZone, entryOf, previewAside } from "./check.mjs";
 import { parseZoneFile } from "./reader.mjs";
@@ -397,21 +397,12 @@ function finalState(mode, current, diff, storedRows, zoneValue, zoneName) {
 
 /**
  * The derived unique key of a stored row, or null when the row's names do not parse — such a row matches nothing and
- * is never touched by the diff. The parse gate is the checker's allowlist shape: only a name-parse failure is
- * swallowed, everything else propagates.
+ * is never touched by the diff.
  * @param {object} row
  * @returns {string|null}
  */
 function keyOfRow(row) {
-	if (typeof row?.zone !== "string" || typeof row?.name !== "string") return null;
-	try {
-		foldKey(row.zone);
-		foldKey(row.name);
-	} catch (err) {
-		if (!isNameParseFailure(err)) throw err;
-		return null;
-	}
-	return rrsetKeyOf(row);
+	return storedKey(row?.zone) === null || storedKey(row?.name) === null ? null : rrsetKeyOf(row);
 }
 
 /**

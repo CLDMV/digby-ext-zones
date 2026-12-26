@@ -47,7 +47,8 @@
 
 import { TYPE, typeToString } from "./codec.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
-import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, refuseDamagedZone, refuseUnreadRecord, splitLabels, validateZone } from "./compiler.mjs";
+import { IMPLICIT_VIEW, forwardVisibility, below, compileZone, foldKey, refuseDamagedZone, refuseUnreadRecord, splitLabels, storedKey, validateZone } from "./compiler.mjs";
+import { safeText } from "./aside-state.mjs";
 import { parsePrivateRanges } from "./private.mjs";
 import { parseStoredRrset, previewZone } from "./records.mjs";
 
@@ -102,7 +103,13 @@ export function checkZone(zone, rrsets, options = {}) {
 	const checked = { ...zone, disabled: false }; // a disabled zone checks as if enabled (R9)
 	const groups = new Map();
 	for (const rrset of Array.isArray(rrsets) ? rrsets : []) {
-		const key = foldKey(rrset.name);
+		// A record whose name can't be read is in no group: it is listed, and the rest is checked (CLDMV/digby#151).
+		const key = storedKey(rrset?.name);
+		if (key === null) {
+			result.errors.push(entryOf(unreadNameError(zone.name, rrset)));
+			result.ok = false;
+			continue;
+		}
 		let group = groups.get(key);
 		if (!group) groups.set(key, (group = []));
 		group.push(rrset);
@@ -134,6 +141,24 @@ export function checkZone(zone, rrsets, options = {}) {
 		if (full.value.visibility) result.visibility = full.value.visibility;
 	}
 	return result;
+}
+
+/**
+ * The refusal of a record whose stored name can't be read (CLDMV/digby#151): `check` lists it and a view removal that
+ * would have to write it says the same. It names the zone and the record, and the name only shortened and made safe.
+ * @param {string} zoneName
+ * @param {object} rr
+ * @returns {ZoneError}
+ */
+export function unreadNameError(zoneName, rr) {
+	const name = safeText(rr?.name);
+	return new ZoneError(ZoneErrorCode.BAD_ZONE, `the name of record ${safeText(rr?.id ?? "with no id")} in zone "${zoneName}" can't be read: "${name}"`, {
+		zone: zoneName,
+		owner: name,
+		type: rr?.type,
+		view: rr?.view ?? null,
+		field: "name"
+	});
 }
 
 /**

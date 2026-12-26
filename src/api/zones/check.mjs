@@ -41,7 +41,7 @@ export default async function check(name) {
 	// The raw `privateRanges` setting — the leaf runs as this extension (an identity-scoped read), the table the
 	// check's warnings and the visibility report derive from.
 	const privateRanges = await self.host.settings.get("privateRanges");
-	const result = checkZone(zoneValueOf(found.zone), rows.map((row) => rrsetValueOf(row)), {
+	const result = checkZone(zoneValueOf(found.zone), rows.map((row) => ({ ...rrsetValueOf(row), id: row.id })), {
 		privateRanges,
 		damaged: found.damaged ? found.stored : null,
 		unread: rows.filter((row) => damaged.has(row.id)).map((row) => [row, damaged.get(row.id)])

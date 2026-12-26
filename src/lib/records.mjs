@@ -811,16 +811,7 @@ export function rrsetKeyOf(rrset) {
  */
 export function rowOwnerKey(row) {
 	if (typeof row?.owner === "string" && row.owner) return row.owner;
-	if (typeof row?.zone !== "string" || typeof row?.name !== "string") return null;
-	try {
-		return rrsetOwnerOf(row);
-	} catch (err) {
-		// Fail closed like every other catch (digby#59 part 3, the r2 review's N4): only a wire error whose code is a
-		// name-parse failure is a stored row whose names do not parse — it reads as no owner (it can never match a
-		// write's owner group). A TypeError from a broken wire leaf propagates.
-		if (!isNameParseFailure(err)) throw err;
-		return null;
-	}
+	return storedKey(row?.zone) === null || storedKey(row?.name) === null ? null : rrsetOwnerOf(row);
 }
 
 /**

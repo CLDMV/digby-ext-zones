@@ -12,12 +12,13 @@
  * drop may empty it to `[]` (RS-4 is gone — nothing widens); a `["*"]` list never names `view`, so it is untouched.
  */
 
-import { foldKey, IMPLICIT_VIEW } from "./compiler.mjs";
+import { foldKey, storedKey, IMPLICIT_VIEW } from "./compiler.mjs";
+import { safeText } from "./aside-state.mjs";
 // The view-name grammar, duplicated here as everywhere in zones (views' names.mjs is the source; the regex is
 // 1–32 characters, a lowercase letter first, no trailing hyphen — IMPLICIT_VIEW's "all" is never a view).
 const VIEW_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const isViewName = (name) => typeof name === "string" && VIEW_NAME.test(name);
-import { previewAside, previewRefusal } from "./check.mjs";
+import { previewAside, previewRefusal, unreadNameError } from "./check.mjs";
 import { judge, previewRemaining, rrsetValueOf, zoneValueOf } from "./records.mjs";
 import { ZoneError, ZoneErrorCode } from "./errors.mjs";
 // The builder's refusals go out as ANSWERS (an action that says no ran correctly — reverted with the reason, never
@@ -88,6 +89,8 @@ const isSeen = (r) => r !== null && typeof r === "object" && typeof r.id === "st
 /** What the admin is shown of a record: every field a choice can overwrite or delete. */
 const shown = (row) => ({ id: row.id, version: row.rowVersion, ttl: row.ttl ?? null, records: [...(row.records ?? [])], comment: row.comment ?? null });
 const shownIn = (rows) => rows.map((row) => ({ owner: row.name, type: row.type, source: row.source ?? "manual", ...shown(row) }));
+/** A stored record's name for a refusal: as it is, and made safe when it can't be read (CLDMV/digby#151). */
+const ownerOf = (row) => (storedKey(row.name) === null ? safeText(row.name) : row.name);
 /** THE RULE: what a choice carries back is what would be shown for it now. Every shown field counts; absent reads as null. */
 function sameShown(given, now) {
 	if (now === null || typeof now !== "object") return (given ?? null) === now;
@@ -214,9 +217,18 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 		const conflictsHere = [];
 		const unresolved = [];
 		if (action === "replace") {
-			// The target view's rows, looked up once: a row's slot is its owner, type and source.
-			const slot = (row) => `${foldKey(row.name)}|${row.type}|${row.source}`;
-			const targets = new Map(rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === to).map((row) => [slot(row), row]));
+			// A record whose name can't be read can't be written, so it can't be moved (CLDMV/digby#151).
+			for (const row of moving.filter((row) => storedKey(row.name) === null)) {
+				const { code, message } = unreadNameError(zoneName, row);
+				refusals.push({ code, message: `${message}; it can't be moved to another view`, owner: ownerOf(row) });
+			}
+			// The target view's rows, looked up once: a row's slot is its owner, type and source. A name that can't be read
+			// has none.
+			const slot = (row) => {
+				const name = storedKey(row.name);
+				return name === null ? null : `${name}|${row.type}|${row.source}`;
+			};
+			const targets = new Map(rrsetRows.filter((row) => row?.zone === zoneRow.key && row?.view === to && slot(row) !== null).map((row) => [slot(row), row]));
 			for (const moved of moving) {
 				const existing = targets.get(slot(moved));
 				if (!existing) continue;
@@ -253,7 +265,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			const conflict = conflictsHere.find((c) => same(c, givenChoice));
 			if (refused.has(conflict)) continue;
 			if (!conflict) {
-				const left = action === "replace" ? moving.find((row) => foldKey(row.name) === foldKey(givenChoice.owner) && row.type === givenChoice.type && (row.source ?? "manual") === givenChoice.source) : null;
+				const left = action === "replace" ? moving.find((row) => storedKey(row.name) === foldKey(givenChoice.owner) && row.type === givenChoice.type && (row.source ?? "manual") === givenChoice.source) : null;
 				if (left) {
 					if (!unresolved.some((u) => u.existing === null && same(u, givenChoice))) unresolved.push({ zone: zoneName, owner: left.name, type: left.type, source: left.source ?? "manual", moved: shown(left), existing: null, choices: [], changed: true });
 				} else ignored.push(givenChoice);
@@ -284,7 +296,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			if (!sameShown({ rows: byId(entry.rows), forward: entry.forward }, compared)) unresolved.push({ zone: zoneName, action: "drop", changed: true, ...now });
 		}
 		const touched = [...moving, ...[...applied.values()].filter((a) => a.choice !== "keep").map((a) => a.existingRow)];
-		for (const row of touched) if ((row.source ?? "manual") !== "manual") refusals.push({ code: ZoneErrorCode.BAD_SOURCE, message: `"${row.name}" is written by another extension (source "${row.source}"); change it there`, owner: row.name });
+		for (const row of touched) if ((row.source ?? "manual") !== "manual") refusals.push({ code: ZoneErrorCode.BAD_SOURCE, message: `"${ownerOf(row)}" is written by another extension (source "${row.source}"); change it there`, owner: ownerOf(row) });
 		// The rrset writes (§11.5's order): the conflict choices first, then the moves or the tagged deletes. Every
 		// write carries ifRevision from the preflight read.
 		const writes = [];
@@ -334,9 +346,10 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			// row on overwrite (the z1b r2 review's must-fix 1 — without it the compiler joins the two rows and
 			// every CNAME overwrite is refused CNAME_MULTIPLE).
 			const overwritten = new Map([...applied.values()].filter((a) => a.choice === "overwrite").map((a) => [a.existingRow.id, a.movedRow]));
-			const names = new Set(moving.map((row) => foldKey(row.name)));
-			const postRows = rrsetRows
-				.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name)))
+			// A record whose name can't be read is under no name, so no preview holds it (CLDMV/digby#151).
+			const names = new Set(moving.map((row) => storedKey(row.name)).filter((name) => name !== null));
+			const atNames = rrsetRows.filter((row) => row?.zone === zoneRow.key && names.has(storedKey(row.name)));
+			const postRows = atNames
 				.map((row) => {
 					if (overwritten.has(row.id)) return { ...row, records: overwritten.get(row.id).records, ttl: overwritten.get(row.id).ttl, comment: overwritten.get(row.id).comment };
 					if (applied.get(row.id)?.choice === "overwrite") return null;
@@ -363,7 +376,7 @@ export function buildPlan({ view, resolutions = {}, conflicts = [], zones, rrset
 			// The values keep the row's `id`: by it a row is the same one before and after.
 			const valueOf = (row) => ({ ...rrsetValueOf(row), id: row.id });
 			const post = postRows.map(valueOf);
-			const stored = rrsetRows.filter((row) => row?.zone === zoneRow.key && names.has(foldKey(row.name))).map(valueOf);
+			const stored = atNames.map(valueOf);
 			// A drop only takes away, so it is judged as what stays behind the touched names (CLDMV/digby#77); a replace is
 			// judged as a save, by what it makes worse. It writes the rows it moves and the ones a choice changes.
 			if (action === "drop") previewRemaining(zoneValue, stored, post, previewRefusal, unread);

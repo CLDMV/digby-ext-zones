@@ -1386,13 +1386,15 @@ export function foldKey(name) {
 }
 
 /**
- * The key of a name as a stored row holds it (a zone record's `name`, an rrset record's `zone`): which zone the row
- * belongs to, or null when that can't be read (CLDMV/digby#120). Whatever goes through all stored rows asks here, so one
- * row written past the rules leaves out only itself. A caller's own name goes through {@link foldKey}, which throws.
+ * The key of a name as a stored row holds it (a zone record's `name`, an rrset record's `zone` and `name`), or null when
+ * it can't be read (CLDMV/digby#120, #151): the one place that answers that. Whatever goes through all stored rows asks
+ * here, so one row written past the rules leaves out only itself. A caller's own name goes through {@link foldKey}, which
+ * throws.
  * @param {unknown} name
  * @returns {string|null}
  */
 export function storedKey(name) {
+	if (typeof name !== "string") return null;
 	try {
 		return foldKey(name);
 	} catch (err) {

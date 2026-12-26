@@ -26,7 +26,7 @@ import { recordsOfZone } from "../../lib/state.mjs";
 import { self } from "@cldmv/rummage/runtime";
 import { answer } from "@cldmv/rummage/answer";
 import { previewAside, previewRefusal } from "../../lib/check.mjs";
-import { foldKey, unknownEffective, zoneByKey } from "../../lib/compiler.mjs";
+import { foldKey, storedKey, unknownEffective, zoneByKey } from "../../lib/compiler.mjs";
 import { visibilityNow } from "../../lib/privacy.mjs";
 import { judgeSave, previewRemaining, requireZoneName, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
@@ -99,7 +99,7 @@ function applyDraft(rows, change, zoneKey) {
 	const matches = (row) => {
 		if (typeof draft.id === "string" && draft.id) return row.id === draft.id;
 		// A stored row whose name can't be read is set aside and is no draft's: it has no key to compare.
-		if (rowOwnerKey({ zone: row.zone, name: row.name }) === null) return false;
+		if (storedKey(row.name) === null) return false;
 		const key = rrsetKeyOf({ zone: row.zone, name: row.name, type: row.type, view: row.view ?? null, source: row.source ?? "manual" });
 		return key === draftKey();
 	};
