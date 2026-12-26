@@ -161,4 +161,17 @@ describe("the joined zones branches", () => {
 		expect(await said(h.t.actions.act("zones.view.resolve", [input], ADMIN)), "J8 the real run").toBe("BAD_ZONE");
 		expect(stored("rrset", moved).view, "J8 it stays").toBe("office");
 	}, 120_000);
+
+	it("row J9: a record whose zone is stored in capitals counts as a use of its view and is moved (CLDMV/digby#152)", async () => {
+		await zone(GOOD);
+		const moved = await save(GOOD, "t", { view: "office" });
+		await h.barrier();
+		rewrite("rrset", moved, { zone: GOOD.toUpperCase() });
+		expect(await h.t.api.zones.view.references(), "J9 view.references").toEqual([{ view: "office", zones: [GOOD], forwards: [] }]);
+		const input = { view: "office", resolutions: { [GOOD]: { replace: "guest" } } };
+		const plan = await h.t.api.zones.view.resolve({ ...input, dryRun: true });
+		expect(plan.zones.map((entry) => [entry.zone, entry.rrsets, entry.refusals]), "J9 the dry run").toEqual([[GOOD, 1, []]]);
+		expect(await said(h.t.actions.act("zones.view.resolve", [input], ADMIN)), "J9 the real run").toBe("accepted");
+		expect(stored("rrset", moved).view, "J9 it is moved").toBe("guest");
+	}, 120_000);
 });
