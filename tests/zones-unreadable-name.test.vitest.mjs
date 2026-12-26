@@ -211,8 +211,8 @@ describe("a stored record with a name that can't be read", () => {
 
 	it("row U12: a drop deletes a record that has no name at all", async () => {
 		await twoZones();
-		const bad = await unreadable({ view: "office" }, undefined);
-		// `undefined` takes the default name above, so the name is taken out here.
+		const bad = await unreadable({ view: "office" });
+		// The name is taken out altogether.
 		rewrite(bad, { name: undefined });
 		await h.barrier();
 		const first = await resolveDry({ view: "office", resolutions: { [GOOD]: { drop: true }, [OTHER]: { drop: true } } });
