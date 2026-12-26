@@ -63,11 +63,11 @@ export async function startRangesHost(ranges) {
 			],
 			ADMIN
 		);
-	/** Compile, and wait until the push that follows has gone through the same queue. */
+	/** Compile twice and wait out the queue: a push asked for by the first pass runs before the second, one asked for by the second before this returns. */
 	h.pushed = async () => {
 		await t.api.zones.recompile();
-		await enqueue(() => {});
 		await t.api.zones.recompile();
+		await enqueue(() => {});
 	};
 	/** Push until no hold is left, so the server serves what was compiled last. */
 	h.settled = async () => {
