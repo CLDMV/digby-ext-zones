@@ -61,6 +61,8 @@ export async function validate(mutation, current, by) {
 	let zoneRow = null;
 	let ownerRows = [];
 	let priorRows = [];
+	// The damaged ones among these rows (CLDMV/digby#120): the rules set them aside as the pass does.
+	let unread;
 	if (typeof zoneName === "string" && zoneName.length > 0 && typeof ownerName === "string" && ownerName.length > 0) {
 		// The write's names parse first — the ONE failure this leaf swallows: a zone or owner name the codec refuses
 		// (a wire error whose code is a name-parse failure, the `isNameParseFailure` allowlist) reads nothing, and
@@ -105,8 +107,11 @@ export async function validate(mutation, current, by) {
 			const [zoneRows, ownerRead, priorRead] = await Promise.all(reads);
 			zoneRow = zoneByKey(zoneRows)?.zone ?? null;
 			zoneOf = () => zoneRow;
-			ownerRows = readRecordRows(ownerRead).readable;
-			priorRows = readRecordRows(priorRead ?? []).readable;
+			const owned = readRecordRows(ownerRead);
+			const prior = readRecordRows(priorRead ?? []);
+			ownerRows = owned.readable;
+			priorRows = prior.readable;
+			unread = new Map([...owned.damaged, ...prior.damaged]);
 			// The owner read returns the owner's stored rows; the lib's owner-group filter is a no-op over them (and
 			// keeps the preview honest for the unit stores, which hand it the whole zone).
 			rrsetsOf = () => ownerRows;
@@ -115,7 +120,7 @@ export async function validate(mutation, current, by) {
 	}
 	let result;
 	try {
-		result = validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, refusalOf: previewRefusal, lookOf: previewAside, ...(priorRowsOf ? { priorRowsOf } : {}) });
+		result = validateRrsetWrite(mutation, current, by, { zoneOf, rrsetsOf, refusalOf: previewRefusal, lookOf: previewAside, unread, ...(priorRowsOf ? { priorRowsOf } : {}) });
 	} catch (err) {
 		throw toAnswer(err);
 	}

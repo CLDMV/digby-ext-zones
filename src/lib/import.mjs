@@ -49,7 +49,7 @@
 
 import { UUID } from "@cldmv/rummage/uuid";
 import { isAnswer } from "@cldmv/rummage/answer";
-import { isNameParseFailure, typeToString } from "./codec.mjs";
+import { formatRdata, isNameParseFailure, typeToString } from "./codec.mjs";
 import { foldKey } from "./compiler.mjs";
 import { safeText, typeName } from "./aside-state.mjs";
 import { checkZone, entryOf, previewAside } from "./check.mjs";
@@ -117,6 +117,9 @@ export async function importZoneFile(text, options = {}, deps) {
 	// The zone value's soa stays parsed: it is a value with names and numbers, no bytes. Below the cap (R2) — a file
 	// past the cap is refused before any per-record work.
 	for (const rrset of merged) {
+		// A master file writes a DNAME (39) in the generic form only, and normalizeValue takes no parsed DNAME but
+		// { data }: the reader's value goes back to that text first, or an exported DNAME could not be imported again.
+		if (rrset.type === 39) rrset.records = rrset.records.map((value) => formatRdata(rrset.type, value));
 		rrset.records = rrset.records.map((value) => normalizeValue(rrset.type, value, { zone: zoneName, owner: rrset.name }));
 	}
 

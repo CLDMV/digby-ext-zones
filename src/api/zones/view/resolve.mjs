@@ -46,7 +46,7 @@ export default async function resolve({ view, resolutions = {}, conflicts = [], 
 	const zoneRows = zones.readable;
 	const rrsetRows = records.readable;
 
-	const plan = buildPlan({ view, resolutions, conflicts, zones: zoneRows, rrsets: rrsetRows });
+	const plan = buildPlan({ view, resolutions, conflicts, zones: zoneRows, rrsets: rrsetRows, unread: records.damaged });
 
 	if (dryRun) {
 		// The dry run REPORTS everything and never throws a plan refusal (§11.3): the zone refusals and the plan

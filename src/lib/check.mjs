@@ -143,10 +143,11 @@ export function checkZone(zone, rrsets, options = {}) {
  * (CLDMV/digby#77).
  * @param {object} zoneValue - the zone value (see `zoneValueOf`)
  * @param {object[]} rrsets - the rows to preview
+ * @param {Map<string, unknown>} [unread] - the damaged ones among them, by `id` (CLDMV/digby#120)
  * @returns {ZoneError|null}
  */
-export function previewRefusal(zoneValue, rrsets) {
-	const found = collect({ errors: [] }, () => compileZone(zoneValue, rrsets, null, { preview: true }));
+export function previewRefusal(zoneValue, rrsets, unread) {
+	const found = collect({ errors: [] }, () => compileZone(zoneValue, rrsets, null, { preview: true, unread }));
 	return found.ok ? null : found.refusal;
 }
 
@@ -156,7 +157,7 @@ export function previewRefusal(zoneValue, rrsets) {
  * The save checks take it (`judge` of `records.mjs`); that module can't import this one, so their callers hand it in.
  * @param {object} zoneValue - the zone value (see `zoneValueOf`)
  * @param {object[]} rrsets - the rows to preview
- * @param {{ parse?: (row: object) => boolean, complete?: boolean }} [options]
+ * @param {{ parse?: (row: object) => boolean, complete?: boolean, unread?: Map<string, unknown> }} [options]
  * @returns {{ ok: true, value: object }|{ ok: false, refusal: ZoneError }}
  */
 export function previewAside(zoneValue, rrsets, options = {}) {
