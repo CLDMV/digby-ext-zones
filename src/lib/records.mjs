@@ -488,7 +488,8 @@ export function validateZoneWrite(mutation, current, by, deps = {}) {
 	if (typeof deps.rrsetsOf === "function" && shapeFields.length > 0) {
 		const rows = deps.rrsetsOf(merged.name) ?? [];
 		// A create has no state before: whatever is set aside is its own.
-		judge(zoneValueOf(merged), current ? rows : [], rows, { was: zoneValueOf(current ?? merged), keeps: true, lookOf: deps.lookOf });
+		// The state before is judged under the name written: these are its rows, also where a damaged zone stood under another one.
+		judge(zoneValueOf(merged), current ? rows : [], rows, { was: { ...zoneValueOf(current ?? merged), name: merged.name }, keeps: true, lookOf: deps.lookOf });
 	}
 	return { fields: out };
 }
