@@ -62,6 +62,8 @@ describe("the record lookups on sqlite (CLDMV/digby#58)", () => {
 		expect(indexedBy(await find("rrset", { owner: `${ZONE}|www.${ZONE}` }))).toEqual([INDEX.rrsetOwner]);
 		expect(indexedBy(await find("rrset", { zone: ZONE }))).toEqual([INDEX.rrsetZone]);
 
+		// A pass that ran while the seed's removed rrset still stood leaves its id to be asked for once; the pass after it doesn't.
+		await t.api.zones.recompile();
 		const got = await plans(raw, () => t.api.zones.get(ZONE));
 		expect(indexedBy(got)).toEqual([INDEX.zoneKey, INDEX.rrsetZone].sort());
 		expect(got.filter((c) => !c.sql.includes("json_extract("))).toEqual([]);
