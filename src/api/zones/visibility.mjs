@@ -28,7 +28,7 @@ import { answer } from "@cldmv/rummage/answer";
 import { previewAside, previewRefusal } from "../../lib/check.mjs";
 import { foldKey, storedKey, unknownEffective, zoneByKey } from "../../lib/compiler.mjs";
 import { visibilityNow } from "../../lib/privacy.mjs";
-import { judgeSave, previewRemaining, requireZoneName, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
+import { isOwnedBy, judgeSave, previewRemaining, requireZoneName, rowOwnerKey, rrsetKeyOf, toAnswer, zoneValueOf } from "../../lib/records.mjs";
 
 /**
  * @param {{ zone: string, change: { op: "set"|"delete", rrset: object } }} what - the zone's name and the draft:
@@ -68,7 +68,7 @@ export default async function visibility(what) {
  * A name that can't be read has no rows: a draft with one is refused by itself.
  */
 function judgeDraft(value, rows, applied, { op, rrset: draft }, zoneKey, unread) {
-	const at = (list, name) => list.filter((row) => row !== draft && name !== null && rowOwnerKey(row) === name);
+	const at = (list, name) => list.filter((row) => row !== draft && name !== null && isOwnedBy(row, name));
 	const name = op === "set" ? rowOwnerKey({ zone: zoneKey, name: draft.name }) : null;
 	if (op === "set") judgeSave(value, at(rows, name), [...at(applied, name), draft], draft, { unread, repairs: true, lookOf: previewAside });
 	const kept = new Set(applied);

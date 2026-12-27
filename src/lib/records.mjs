@@ -675,7 +675,7 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 			if (!isNameParseFailure(err)) throw err;
 		}
 		if (ownerKey !== null) {
-			const owned = deps.rrsetsOf(merged.zone).filter((r) => rowOwnerKey(r) === ownerKey);
+			const owned = deps.rrsetsOf(merged.zone).filter((r) => isOwnedBy(r, ownerKey));
 			const group = owned
 				.filter((r) => !(isDelete && current && r.id === current.id))
 				.map((r) => (!isDelete && current && r.id === current.id ? previewRow : r));
@@ -703,7 +703,7 @@ export function validateRrsetWrite(mutation, current, by, deps = {}) {
 		const priorKey = rowOwnerKey(current);
 		if (priorKey !== null) {
 			const priorRows = typeof deps.priorRowsOf === "function" ? deps.priorRowsOf(priorKey) : deps.rrsetsOf(merged.zone);
-			const departing = (Array.isArray(priorRows) ? priorRows : []).filter((r) => rowOwnerKey(r) === priorKey);
+			const departing = (Array.isArray(priorRows) ? priorRows : []).filter((r) => isOwnedBy(r, priorKey));
 			previewRemaining(zoneValueOf(zone), departing, departing.filter((r) => r.id !== current.id), deps.refusalOf, deps.unread);
 		}
 	}
@@ -812,8 +812,25 @@ export function rrsetKeyOf(rrset) {
  */
 export function rowOwnerKey(row) {
 	if (storedKey(row?.name) === null) return null;
-	if (typeof row.owner === "string" && row.owner) return row.owner;
-	return storedKey(row.zone) === null ? null : rrsetOwnerOf(row);
+	return saidOwner(row) ?? (storedKey(row.zone) === null ? null : rrsetOwnerOf(row));
+}
+
+/** The owner a stored row's `owner` field says, or null when it has none. */
+function saidOwner(row) {
+	return typeof row?.owner === "string" && row.owner ? row.owner : null;
+}
+
+/**
+ * Whether a stored row is under this owner key: `rowOwnerKey(row) === ownerKey`. The visibility preview asks it of every row of
+ * a zone, and so does a write whose caller hands in the whole zone (the validate leaf hands in the owner's rows alone), so a row
+ * that says another owner is answered without reading its names.
+ * @param {object} row
+ * @param {string} ownerKey
+ * @returns {boolean}
+ */
+export function isOwnedBy(row, ownerKey) {
+	const said = saidOwner(row);
+	return (said === null || said === ownerKey) && rowOwnerKey(row) === ownerKey;
 }
 
 /**

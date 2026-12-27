@@ -48,7 +48,8 @@ function rewrite(id, patch) {
 /** The live stored row, or undefined once it is deleted. */
 const stored = (id) => {
 	const found = h.t.storage.raw.prepare("SELECT data FROM store__records WHERE record_type = 'rrset' AND id = ? AND deleted_at IS NULL").get(id);
-	return found && JSON.parse(found.data);
+	// The SQLite engine answers null for no row.
+	return found ? JSON.parse(found.data) : undefined;
 };
 const zone = async (name) => {
 	await h.set({ name, ...PRIMARY });
