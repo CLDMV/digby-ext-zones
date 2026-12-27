@@ -166,14 +166,24 @@ export function isPrivate(table, bytes) {
 }
 
 /**
- * Whether an address makes an automatic zone visible: a public one that a person or a key entered, or that came with a
- * zone transfer. A device's address, or one from any other source, never does.
+ * Whether an address from this source may make a zone visible at all: one a person or a key entered, or one that came
+ * with a zone transfer. The one place that knows the sources.
+ * @param {string} source
+ * @returns {boolean}
+ */
+export function mayOpen(source) {
+	return source === "manual" || source === "transfer";
+}
+
+/**
+ * Whether an address makes an automatic zone visible: a public one from a source that {@link mayOpen}. A device's
+ * address, or one from any other source, never does.
  * @param {Array<{ family: 4|6, network: Uint8Array, mask: Uint8Array, length: number }>} table
  * @param {{ bytes: Uint8Array, source: string }} address - as {@link addressRecords} reports it
  * @returns {boolean}
  */
 export function opensZone(table, { bytes, source }) {
-	return (source === "manual" || source === "transfer") && !isPrivate(table, bytes);
+	return mayOpen(source) && !isPrivate(table, bytes);
 }
 
 /** The masked-prefix equality against each range, so a /24 range matches exactly its 256 addresses. */
@@ -199,15 +209,18 @@ function listHolds(table, bytes) {
  * SVCB/HTTPS record is parsed here before its hints are read: every code path summarises the same addresses. A
  * stored record the codec refuses (only data written outside the validate leaf can put one there) is SKIPPED here,
  * never thrown, so the visibility derivation and the stripping decision cannot fault the pass. Each address carries the
- * `source` of its rrset (`"manual"` if none) and is reported once per (owner, type, address, source); a hint address carries the record that holds it as `carrier`, so the
+ * `source` it came from (`"manual"` if none) and is reported once per (owner, type, address, source): where rows of several
+ * sources share one rrset, the variant's `sources` says it record by record, since the rrset names only one of them. A
+ * hint address carries the record that holds it as `carrier`, so the
  * visibility report names SVCB/HTTPS, not the hint's family.
  *
  * A record that is set aside still counts (digby#77): a variant's `closed` groups hold the rows that left no rrset,
- * and their addresses are read too. `onUnreadable` hears of every value or type that can't be read: in a closed group,
+ * and their addresses are read too. `onUnreadable` hears the source of every value or type that can't be read: in a closed group,
  * and in the rrsets of a disabled zone, whose stored values no compile has judged.
- * @param {object} variants - the compiled variants (`{ [variant]: { nodes, closed? } }`); a closed group is
- *   `{ owner, type, rows, outside? }`, `outside` for a row with no name in the zone
- * @param {() => void} [onUnreadable] - called for each row, or address in it, that can't be read
+ * @param {object} variants - the compiled variants (`{ [variant]: { nodes, closed?, sources? } }`); a closed group is
+ *   `{ owner, type, rows, outside? }`, `outside` for a row with no name in the zone; `sources` maps an rrset to the
+ *   source of each of its records
+ * @param {(source: string) => void} [onUnreadable] - called for each row, or address in it, that can't be read
  * @returns {Array<{ owner: string, type: number, source: string, carrier?: number, address: string, bytes: Uint8Array, outside?: true }>}
  */
 export function addressRecords(variants, onUnreadable = () => {}) {
@@ -224,7 +237,7 @@ export function addressRecords(variants, onUnreadable = () => {}) {
 		return true;
 	};
 	/** One A, AAAA, SVCB or HTTPS record of the owner; false when something in it can't be read. */
-	const read = (owner, type, record, source = "manual", outside = false) => {
+	const read = (owner, type, record, source, outside = false) => {
 		const extra = outside ? { source, outside: true } : { source };
 		if (type === TYPE.A || type === TYPE.AAAA) return add(owner, type, record, extra);
 		const parsed = wireValue(type, record);
@@ -246,21 +259,26 @@ export function addressRecords(variants, onUnreadable = () => {}) {
 			for (const [typeText, rrset] of Object.entries(node?.rrsets ?? {})) {
 				const type = Number(typeText);
 				if (type !== TYPE.A && type !== TYPE.AAAA && type !== TYPE.SVCB && type !== TYPE.HTTPS) continue;
-				for (const record of rrset?.records ?? []) if (!read(owner, type, record, rrset?.source ?? undefined)) onUnreadable();
+				const sources = variant.sources?.get(rrset);
+				for (const [i, record] of (rrset?.records ?? []).entries()) {
+					const source = sources?.[i] ?? rrset.source ?? "manual";
+					if (!read(owner, type, record, source)) onUnreadable(source);
+				}
 			}
 		}
 		for (const { owner, type, rows, outside } of variant?.closed ?? []) {
 			for (const row of rows) {
 				// A row in a group of no readable type, or outside the zone, may have any type of its own.
 				const of = outside ? row?.type : type;
+				const source = row?.source ?? "manual";
 				if (!Number.isInteger(of) || of < 0 || of > 0xffff) {
-					onUnreadable();
+					onUnreadable(source);
 					continue;
 				}
 				if (of !== TYPE.A && of !== TYPE.AAAA && of !== TYPE.SVCB && of !== TYPE.HTTPS) continue;
 				const records = Array.isArray(row.records) ? row.records : [];
-				if (records.length === 0) onUnreadable();
-				for (const record of records) if (!read(owner, of, record, row.source ?? undefined, outside === true)) onUnreadable();
+				if (records.length === 0) onUnreadable(source);
+				for (const record of records) if (!read(owner, of, record, source, outside === true)) onUnreadable(source);
 			}
 		}
 	}

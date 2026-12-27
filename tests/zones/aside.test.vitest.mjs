@@ -308,7 +308,7 @@ describe("records that clash, and what must not come out (section 5)", () => {
 		expect(got(hidden, db, lan())).toEqual([PRIVATE]);
 		expect(hidden.aside.map((entry) => entry.where)).toEqual([[]]);
 		const web = "web.example.com.";
-		const closed = compile([apexNs(), rr(web, A, [PUBLIC_2], { source: "machines" }), rr(web, A, ["10.0.10.9"], { source: "acme", ...BAD })]);
+		const closed = compile([apexNs(), rr(web, A, [PUBLIC_2], { source: "transfer" }), rr(web, A, ["10.0.10.9"], { source: "acme", ...BAD })]);
 		expect(closed.visibility.effective).toBe("all");
 	});
 
@@ -533,7 +533,7 @@ describe("the list and the mark", () => {
 		const hidden = compile([apexNs(), rr(db, A, [PRIVATE]), rr(db, A, [PUBLIC_2], { source: "machines", ...BAD }), rr("ns1.example.com.", A, ["10.0.10.1"]), www(PRIVATE_2)]);
 		expect(rcode(hidden, WWW, A, guest())).toBe(REFUSED);
 		const web = "web.example.com.";
-		const closed = compile([apexNs(), rr(web, A, [PUBLIC_2], { source: "machines" }), rr(web, A, ["10.0.10.9"], { source: "acme", ...BAD }), rr("ns1.example.com.", A, ["10.0.10.1"])]);
+		const closed = compile([apexNs(), rr(web, A, [PUBLIC_2], { source: "transfer" }), rr(web, A, ["10.0.10.9"], { source: "acme", ...BAD }), rr("ns1.example.com.", A, ["10.0.10.1"])]);
 		expect([rcode(closed, Z, NS, guest()), rcode(closed, "ns1.example.com.", A, guest()), rcode(closed, web, A, guest())]).toEqual([OK, NXDOMAIN, SERVFAIL]);
 	});
 

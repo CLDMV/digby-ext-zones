@@ -8,7 +8,7 @@
 import "./helpers/real-wire.mjs";
 
 import { describe, expect, it } from "vitest";
-import { compileZone } from "../src/lib/compiler.mjs";
+import { compileZone, visibilityOf } from "../src/lib/compiler.mjs";
 import { TYPE } from "../src/lib/codec.mjs";
 import { isPrivate, parsePrivateRanges, recordBytes } from "../src/lib/private.mjs";
 
@@ -145,5 +145,32 @@ describe("a device never makes a zone visible (CLDMV/digby#103)", () => {
 	it("row 8c: the same public address from a device in one view and by hand in another opens the zone", () => {
 		const rows = [a("www.example.com.", "203.0.113.9", device("lan")), a("www.example.com.", "203.0.113.9", { view: "tailnet" })];
 		expect(visibility(rows), "R8c: two sources").toEqual(visible("www.example.com."));
+	});
+
+	it("row 8i: transferred and device records at one name count each by their own source, in either order", () => {
+		const orders = (transferred, own) => {
+			const rows = [a("www.example.com.", transferred, { source: "transfer" }), a("www.example.com.", own, device())];
+			return [rows, [...rows].reverse()];
+		};
+		const closed = orders("10.0.10.5", "203.0.113.9");
+		const open = orders("203.0.113.9", "10.0.10.5");
+		const twice = (value) => [value, value];
+		expect(closed.map((rows) => visibility(rows)), "R8i: the device's is public").toEqual(twice(devices(2)));
+		expect(open.map((rows) => visibility(rows)), "R8i: the transferred one is public").toEqual(twice(visible("www.example.com.")));
+		expect(closed.map((rows) => visibility(rows, { disabled: true })), "R8i: switched off").toEqual(twice(devices(2)));
+		const zone = { name: Z, kind: "primary", soa: SOA, defaultTtl: 3600 };
+		expect(closed.map((rows) => visibilityOf(zone, [NS, ...rows], []).effective), "R8i: as a save looks at it").toEqual(twice("private"));
+		expect(Object.keys(compile(closed[0]).variants.all), "R8i: nothing new in the snapshot").toEqual(["nodes"]);
+	});
+
+	it("row 8j: a device's address that can't be read doesn't hold a zone whose other address is private", () => {
+		const unreadable = (over) => rr("db.example.com.", TYPE.A, ["not-an-address"], over);
+		const pass = (...rows) => compileZone({ name: Z, kind: "primary", soa: SOA, defaultTtl: 3600 }, [NS, ...rows], null, { now: 0, privateRanges: [], aside: true });
+		const said = (snap) => [snap.visibility.effective, snap.visibility.reason, snap.held ?? null];
+		const held = ["all", "AUTO_UNKNOWN", "outside"];
+		expect(said(pass(home, unreadable(device()))), "R8j: from a device").toEqual(["private", "AUTO_ALL_PRIVATE", null]);
+		expect(said(pass(home, unreadable())), "R8j: by hand").toEqual(held);
+		expect(said(pass(unreadable(device()))), "R8j: no other address").toEqual(held);
+		expect(pass(a("www.example.com.", "203.0.113.9"), unreadable(device())).stripped, "R8j: a copy for outside is made").not.toBeNull();
 	});
 });

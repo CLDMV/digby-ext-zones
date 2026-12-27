@@ -29,7 +29,7 @@ import { TYPE, formatName, isNameParseFailure, isWireError, parseName, typeToStr
 import { ZoneError, ZoneErrorCode, refuse } from "./errors.mjs";
 import { ipFamily } from "./ip.mjs";
 import { parseStoredRrset } from "./records.mjs";
-import { addressRecords, isPrivate, opensZone, parsePrivateRanges, recordBytes } from "./private.mjs";
+import { addressRecords, isPrivate, mayOpen, opensZone, parsePrivateRanges, recordBytes } from "./private.mjs";
 
 /** The rrset source values (#14). `manual` outranks the others inside one view. */
 export const SOURCES = Object.freeze(["manual", "machines", "transfer", "acme"]);
@@ -254,8 +254,8 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 		return { variants: previewVariants };
 	}
 
-	// `compiled` carries beside its nodes the rows of the closed groups, for the privacy decision only; they are not
-	// part of the snapshot.
+	// `compiled` carries beside its nodes the rows of the closed groups and the sources of merged records, for the
+	// privacy decision only; they are not part of the snapshot.
 	const compiled = {};
 	const variants = {};
 	for (const view of variantNames) {
@@ -268,9 +268,9 @@ export function compileZone(zone, rrsets, previous, options = {}) {
 	// the stripped copies are derived from it. The serial and the fingerprint cover `variants` only (§10.10): the
 	// stripped copies and a privateRanges change alter what non-LAN clients receive WITHOUT a serial bump.
 	const table = resolveTable(options);
-	const { addresses, unknown } = countAddresses(compiled, outside);
+	const { addresses, unknown, unread } = countAddresses(compiled, outside);
 	const visibility = deriveVisibility(zone, addresses, table, unknown);
-	const stripped = stripVariants(zone, compiled, addresses, table, unknown);
+	const stripped = stripVariants(zone, compiled, addresses, table, unread);
 	const list = aside ? asideList(aside) : [];
 
 	const serial = nextSerial(zone, variants, previous, now);
@@ -541,16 +541,24 @@ function asideList(aside, given) {
 
 /**
  * Every address that counts for the zone's privacy: what the variants serve, the closed groups, and the rows outside
- * the zone. `unknown` says that an address or a type among the last two can't be read.
+ * the zone. `unread` says that an address or a type among the last two can't be read, and `unknown` that this leaves
+ * nobody able to say whether the zone is private: the value may be one that makes it visible, or it is all there is. A
+ * device's never makes a zone visible, so beside another address it leaves nothing open (CLDMV/digby#103).
  * @param {object} variants - compiled variants, with their `closed` groups
  * @param {object[]} outside - the rows with no name in this zone
- * @returns {{ addresses: object[], unknown: boolean }}
+ * @returns {{ addresses: object[], unknown: boolean, unread: boolean }}
  */
 function countAddresses(variants, outside) {
+	let unread = false;
 	let unknown = false;
+	const onUnreadable = (source) => {
+		unread = true;
+		if (mayOpen(source)) unknown = true;
+	};
 	const rows = outside.length > 0 ? { nodes: {}, closed: outside.map((row) => ({ owner: String(row?.name), type: row?.type, rows: [row], outside: true })) } : null;
-	const addresses = addressRecords(rows ? [...Object.values(variants), rows] : variants, () => (unknown = true));
-	return { addresses, unknown };
+	const addresses = addressRecords(rows ? [...Object.values(variants), rows] : variants, onUnreadable);
+	if (addresses.length === 0) unknown = unread;
+	return { addresses, unknown, unread };
 }
 
 /**
@@ -697,11 +705,12 @@ export function visibilityDetail(zoneValue, rrsets, privateRanges, { strict = fa
  * @param {object} variants - the compiled variants
  * @param {Array<{ owner: string, type: number, address: string, bytes: Uint8Array }>} addresses - the summary
  * @param {Array<object>} table - the parsed private table
+ * @param {boolean} unread - whether an address can't be read, whatever its source: the copy is made then too
  * @returns {{ [variant]: { nodes: object } } | null}
  */
-function stripVariants(zone, variants, addresses, table, unknown) {
+function stripVariants(zone, variants, addresses, table, unread) {
 	if ((zone.privateAddresses ?? "local") !== "local") return null;
-	if (!unknown && !addresses.some((a) => isPrivate(table, a.bytes))) return null;
+	if (!unread && !addresses.some((a) => isPrivate(table, a.bytes))) return null;
 	const stripped = {};
 	for (const [name, variant] of Object.entries(variants)) stripped[name] = { nodes: stripNodes(variant.nodes, table, zoneKeyOf(zone), variant.closed ?? []) };
 	return deepFreeze(stripped);
@@ -1219,8 +1228,9 @@ function fold(c) {
  * @param {object} soa - the synthesized apex SOA (shared frozen object, placed on the apex node of every variant)
  * @param {{ requireApexNs?: boolean, aside?: object|null }} [opts] - `requireApexNs: false` relaxes the one COMPLETENESS
  *   rule (a disabled zone's content check runs everything else; the r2 review's M4); `aside` sets refused rows aside
- *   (digby#77) and then the answer carries `closed` too; `standing` adds the rows that have a place in the variant
- * @returns {{ nodes: object, closed?: Array<{ owner: string, type: number|string, rows: object[] }>, standing?: Set<object> }}
+ *   (digby#77) and then the answer carries `closed` too; `standing` adds the rows that have a place in the variant.
+ *   `sources` is there when rows of several sources were merged: the rrset, and the source of each of its records
+ * @returns {{ nodes: object, sources?: Map<object, string[]>, closed?: Array<{ owner: string, type: number|string, rows: object[] }>, standing?: Set<object> }}
  */
 function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true, aside = null, standing = false } = {}) {
 	// 1. Group the rrsets VISIBLE in this variant, per owner, split into the tagged entries (tagged `view` exactly)
@@ -1282,6 +1292,7 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 
 	// 4. Merge the surviving entries of each group into one snapshot rrset.
 	const nodes = { [zoneKey]: { ent: false, delegation: false, glue: false, rrsets: { [TYPE.SOA]: soa } } };
+	const sources = new Map();
 	for (const group of groups.values()) {
 		let node = nodes[group.name];
 		if (!node) nodes[group.name] = node = { ent: false, delegation: false, glue: false, rrsets: {} };
@@ -1294,6 +1305,9 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 			source: manual.length > 0 ? "manual" : group.entries[0].source ?? "manual",
 			comment: group.entries.map((e) => e.comment ?? null).find((c) => c !== null) ?? null
 		};
+		// The rrset names one source. Whose each record is decides whether it may make the zone visible (CLDMV/digby#103).
+		const from = group.entries.flatMap((e) => e.records.map(() => e.source ?? "manual"));
+		if (new Set(from).size > 1) sources.set(node.rrsets[group.type], from);
 	}
 
 	// The marks: what the server answers with an error. A name with only closed groups still exists.
@@ -1328,7 +1342,8 @@ function compileView(zone, zoneKey, view, rrsetList, soa, { requireApexNs = true
 	//    and never at or below a zone cut, where the child zone owns the name space.
 	markEmptyNonTerminals(nodes, zoneKey);
 
-	return aside ? { nodes: deepFreeze(nodes), closed, ...(placed ? { standing: placed } : {}) } : { nodes: deepFreeze(nodes) };
+	const compiled = { nodes: deepFreeze(nodes), ...(sources.size > 0 ? { sources } : {}) };
+	return aside ? { ...compiled, closed, ...(placed ? { standing: placed } : {}) } : compiled;
 }
 
 /**
