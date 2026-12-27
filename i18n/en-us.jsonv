@@ -17,6 +17,12 @@
 	zones: {
 		displayName: "Zones",
 		description: "The DNS zones Digby answers for, and the records it has set aside.",
+		settings: {
+			privateRanges: {
+				label: "Private address ranges",
+				description: "The address ranges Digby treats as private, not open to the internet."
+			}
+		},
 		aside: {
 			loading: "Loading…",
 			unread: "The list can't be read right now.",
