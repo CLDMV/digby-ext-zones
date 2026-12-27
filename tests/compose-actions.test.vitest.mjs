@@ -17,9 +17,9 @@
  * @fileoverview The record model's write path with the ATOMIC ACTIONS on (`actions: { transactions, effects, queue }`,
  * rummage docs/testing.md "The data client") — the suite the r2 review's S4 asked for and the r1 suites never ran: the
  * batch is all-or-none inside its one action (a refusal mid-batch rolls the whole batch back), and two writes fired
- * against the same name at once are SERIALIZED by the action queue (the second one's validate sees the first one's
- * committed row, so a concurrent CNAME and A cannot both pass), and a client device's write through the real data
- * facade (`t.data`) reverts with its field when the rules refuse it — never parked.
+ * against the same name at once on one device are SERIALIZED by its queue, in the order it made them (the second one's
+ * validate sees the first one's committed row, so a concurrent CNAME and A cannot both pass), and a client device's write
+ * through the real data facade (`t.data`) reverts with its field when the rules refuse it — never parked.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -70,6 +70,22 @@ const settle = (p) =>
 /** One client write through the real command bus, as the signed-in identity — the records.apply command. */
 const applyAs = (who, mutation) => settle(t.as(who).invoke("records.apply", { opId: uuid(), ...mutation }));
 
+const A = { type: 1, records: [{ address: "10.0.0.2" }] };
+const CNAME = { type: 5, records: ["y.example."] };
+
+/** Two new records for one name, made at once on one device through its real data client: the rows stored and the codes of the refused. */
+async function atOnce(name, first, second) {
+	const before = t.storage.raw.prepare("select coalesce(max(rowid), 0) as last from host__actions").get().last;
+	const c = await t.data({ identity: ANN });
+	const rrsets = c.data.records("rrset");
+	await Promise.all([rrsets.create({ zone: "example.", name, ...first }), rrsets.create({ zone: "example.", name, ...second })]);
+	await expect.poll(() => c.outbox(), { timeout: 10_000, interval: 50 }).toEqual([]);
+	await t.actions.journal.rejectionsWritten();
+	const refused = t.storage.raw.prepare("select errors from host__actions where state = 'rejected' and rowid > ? order by rowid").all(before);
+	const rows = (await t.api.zones.get("example.")).rrsets.filter((x) => x.name === name);
+	return { rows, refused: refused.map((x) => JSON.parse(x.errors)[0].code) };
+}
+
 describe("the record store under the atomic actions (the r2 review's S4)", () => {
 	it("a batch is all-or-none: the refused item rolls the whole batch back", async () => {
 		const r = await applyAs(ANN, {
@@ -87,19 +103,20 @@ describe("the record store under the atomic actions (the r2 review's S4)", () =>
 		expect(got.rrsets.filter((x) => x.name === "batch.example.")).toEqual([]);
 	});
 
-	it("two writes fired against the same name at once are SERIALIZED: the second sees the first's committed row and is refused", async () => {
-		// Both invokes leave before either settles — the action queue runs them one after another, so the CNAME's
-		// validate reads the A the first action committed (a read-then-write inside one action cannot interleave).
-		const [a, cname] = await Promise.all([
-			applyAs(ANN, { recordType: "rrset", op: "create", id: uuid(), fields: { zone: "example.", name: "race.example.", type: 1, records: [{ address: "10.0.0.2" }] } }),
-			applyAs(ANN, { recordType: "rrset", op: "create", id: uuid(), fields: { zone: "example.", name: "race.example.", type: 5, records: ["y.example."] } })
-		]);
-		const outcomes = [a, cname].map((r) => (r.ok ? "applied" : r.code)).sort();
-		expect(outcomes).toEqual(["CNAME_COEXISTENCE", "applied"]);
-		const got = await t.api.zones.get("example.");
-		const rows = got.rrsets.filter((x) => x.name === "race.example.");
+	it("two writes a device makes at once are SERIALIZED in the order it made them: the second sees the first's committed row and is refused", async () => {
+		// Both leave before either settles, through the device's own queue, which sends them one after another: the CNAME's
+		// validate reads the A the first action committed.
+		const { rows, refused } = await atOnce("race.example.", A, CNAME);
+		expect(refused).toEqual(["CNAME_COEXISTENCE"]);
 		expect(rows).toHaveLength(1);
 		expect(rows[0].type).toBe(1);
+	});
+
+	it("the other way round the CNAME is stored and the A is refused", async () => {
+		const { rows, refused } = await atOnce("race-back.example.", CNAME, A);
+		expect(refused).toEqual(["CNAME_COEXISTENCE"]);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].type).toBe(5);
 	});
 
 	it("a client device's write through the real data facade lands — and a refused one reverts with its field, never parked", async () => {
