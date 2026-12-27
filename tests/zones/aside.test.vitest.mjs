@@ -407,6 +407,7 @@ describe("which refusals set a record aside, and which stay the zone's (section 
 			ttl: wire.ttl,
 			type: wire.type,
 			class: wire.class,
+			address: wire.address,
 			rdata: { parse, format: wire.rdata.format, encode: wire.rdata.encode, decode: wire.rdata.decode }
 		});
 		try {
