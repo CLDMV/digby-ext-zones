@@ -74,6 +74,7 @@ function surface(dname) {
 			key: (...args) => wire.domain.key(...args)
 		},
 		ttl: { parse: (...args) => wire.ttl.parse(...args) },
+		address: { private: (...args) => wire.address.private(...args), inner: (...args) => wire.address.inner(...args) },
 		rdata: { parse: rdata("parse"), format: rdata("format"), encode: rdata("encode"), decode: rdata("decode") },
 		type: { mnemonic: (...args) => wire.type.mnemonic(...args) },
 		class: { mnemonic: (...args) => wire.class.mnemonic(...args) }
