@@ -109,6 +109,7 @@ describe("a write on the version the caller read", () => {
 		await h.ready(ALPHA);
 		const seen = [];
 		h.t.fault("host.records.apply", {
+			promise: true, // the leaf hands on the record service's promise without being declared async
 			answer: (value, args) => {
 				seen.push(structuredClone(args[0]));
 				return value;
@@ -255,8 +256,8 @@ describe("a write on the version the caller read", () => {
 	}
 
 	row("row 12: an unusable revision, and a number without an id, are refused before anything is read", async (h) => {
-		await h.create(ALPHA);
-		await h.set(entry("www", 1));
+		// Settled first: the change listener reads each written record by id, a moment after the write returns.
+		await h.ready(ALPHA);
 		const read = find(h, "www");
 		const stored = [h.live("zone"), h.live("rrset")];
 		const calls = counted(h, "get", "findByFields", "versions", "applyMutation");
@@ -277,8 +278,8 @@ describe("a write on the version the caller read", () => {
 	});
 
 	row("row 12b: a misspelled or misplaced revision is refused, never written unchecked", async (h) => {
-		await h.create(ALPHA);
-		await h.set(entry("www", 1));
+		// Settled first: the change listener reads each written record by id, a moment after the write returns.
+		await h.ready(ALPHA);
 		const read = find(h, "www");
 		const stored = [h.live("zone"), h.live("rrset")];
 		const calls = counted(h, "get", "findByFields", "versions", "applyMutation");
