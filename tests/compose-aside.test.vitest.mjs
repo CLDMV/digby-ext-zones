@@ -124,24 +124,30 @@ describe("zones switched off and on while a pass runs", () => {
 		// Behind the old pass, ahead of anything the new activation asks for.
 		const second = h.holdQueue();
 		expect((await h.t.setEnabled(ext, true)).ok).toBe(true);
-		return { first, second, done };
+		// The new activation can take no hold until the server has accepted its first push, so a row ends only then.
+		const started = async () => {
+			const before = h.pushes.length;
+			second();
+			await h.nextPush(before);
+		};
+		return { first, started, done };
 	}
 
 	it("row 44: that pass writes nothing", async () => {
-		const { first, second, done } = await heldPass("switched.example.com.");
+		const { first, started, done } = await heldPass("switched.example.com.");
 		first();
 		await done;
 		expect([asideStatus().ready, asideRows()]).toEqual([false, []]);
-		second();
+		await started();
 	}, 120_000);
 
 	it("row 44: its rejection doesn't say the new activation is failing", async () => {
-		const { first, second, done } = await heldPass("rejected.example.com.");
+		const { first, started, done } = await heldPass("rejected.example.com.");
 		h.ctl.failRead = () => true;
 		first();
 		await done.catch(() => {});
 		expect([asideStatus().ready, asideStatus().failing]).toEqual([false, false]);
 		h.ctl.failRead = null;
-		second();
+		await started();
 	}, 120_000);
 });
