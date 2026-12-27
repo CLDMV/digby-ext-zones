@@ -821,8 +821,9 @@ function saidOwner(row) {
 }
 
 /**
- * Whether a stored row is under this owner key: `rowOwnerKey(row) === ownerKey`. Every write asks it of every row of the zone,
- * so a row that says another owner is answered without reading its names.
+ * Whether a stored row is under this owner key: `rowOwnerKey(row) === ownerKey`. The visibility preview asks it of every row of
+ * a zone, and so does a write whose caller hands in the whole zone (the validate leaf hands in the owner's rows alone), so a row
+ * that says another owner is answered without reading its names.
  * @param {object} row
  * @param {string} ownerKey
  * @returns {boolean}
